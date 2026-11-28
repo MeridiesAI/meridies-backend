@@ -20,7 +20,8 @@ const REVIEWED = [
   // lib/invoiceAgreement.ts: the contract's PDF is read from the private bucket for the email attachment, after the
   // caller's own RLS client returned the contract row (or the dispatcher's checks passed).
   // lib/parentNotice.ts: inside a student's own POST/PATCH /me/guardians; the service role reads their counselor's
-  // name and email (for the notice and its Reply-To) and records the delivery. No counselor acts, so no approval check.
+  // name and email (for the notice and its Reply-To), records the delivery, and mints the parent link for the
+  // student's own id (studentId = request.auth.userId; see lib/parentInvites.ts). No counselor acts, so no approval check.
   "lib/parentNotice.ts",
   // lib/profileUpdateDocument.ts: inside a student's own request; the service role only reads their counselor's
   // practice switch (documentReadingAllowed) to decide whether AI may read the file. The file itself is read on
@@ -127,7 +128,11 @@ const REVIEWED = [
   // address of the caller's own counselor (profiles.counselor_id from the row authenticate loaded, never a request
   // value) after asking isCounselorApproved, and writes or reads only inbound_messages rows keyed by the caller's id.
   "lib/studentToCounselor.ts",
-  // lib/parentInvites.ts (parent accounts, 20261123000002): only redeemParentInvite, from the public POST
+  // lib/parentInvites.ts (parent accounts, 20261123000002): mintParentInvite, inside the caller's own request (the
+  // counselor's POST /parent-invites, or a student adding their own parent), always for request.auth.userId:
+  // parent_invite_create_as (service role only, 20261204000001) re-checks that actor's relationship to the guardian
+  // row, and the token it records leaves the server only in the parent's email (bug sweep 2026-11-28, A3). Then
+  // redeemParentInvite, from the public POST
   // /parent-invites/accept. It acts for no counselor. It creates an auth user for exactly the address the
   // database's parent_invite_preview returned for that token's hash (the token only reached that inbox), then calls
   // parent_invite_redeem (EXECUTE to service_role only), which re-checks everything in one transaction; on any

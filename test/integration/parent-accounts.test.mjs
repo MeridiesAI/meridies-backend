@@ -3,7 +3,7 @@
 // and an attacker trying the same paths straight through PostgREST.
 //
 // MAILPIT_URL: where the API's DEV_MAIL_URL delivers.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { ANON, API, CLIENT, SB, call, check, rest, sql, user } from "./harness.mjs";
 import { studentOf } from "./imports-helpers.mjs";
 
@@ -66,6 +66,28 @@ check("…and no longer says there's nothing to sign up for", !/nothing to sign 
 check("the delivery record keeps the email without its link", (await sql(`select count(*) from public.message_deliveries where student_id = '${s.id}' and template = 'parent-added' and body like '%join-parent%'`)) === "0");
 check("only the token's hash is stored, tied to the guardian row and the student", (await sql(`select count(*) from public.parent_invites where token_hash = '${sha(token ?? "")}' and guardian_id = '${gid}' and student_id = '${s.id}' and email = '${parentEmail}' and expires_at > now() + interval '29 days'`)) === "1");
 check("no table holds the token itself", (await sql(`select count(*) from public.parent_invites where token_hash = '${token}'`)) === "0");
+
+// ---- a client can't mint a link whose token it knows (bug sweep 2026-11-28, A3) ----------------------------------
+// The attack: add a "parent" with an address you don't own, record a token YOU chose for it straight through
+// PostgREST, redeem it at the public accept route, and read every student whose guardian row has that address.
+const victimEmail = `not-mine-${tag}@family.test`;
+const addVictim = await call(s.token, "POST", "/me/guardians", { name: "Not Mine", relationship: "Guardian", email: victimEmail });
+const victimGid = addVictim.body?.guardian?.id;
+check("(setup) the student adds a parent with an address they don't own", addVictim.status === 201 && Boolean(victimGid), `${addVictim.status}`);
+const chosen = randomBytes(32).toString("base64url");
+const oldRpc = await rest(s.token, "POST", "/rest/v1/rpc/parent_invite_create", { p_guardian: victimGid, p_token_hash: sha(chosen) });
+check("PostgREST: a student can't record a token they chose (parent_invite_create)", oldRpc.status >= 400, `${oldRpc.status} ${JSON.stringify(oldRpc.body).slice(0, 120)}`);
+const newRpc = await rest(s.token, "POST", "/rest/v1/rpc/parent_invite_create_as", { p_actor: s.id, p_guardian: victimGid, p_token_hash: sha(chosen) });
+check("PostgREST: …nor through parent_invite_create_as (service role only)", newRpc.status >= 400, `${newRpc.status} ${JSON.stringify(newRpc.body).slice(0, 120)}`);
+const counselorRpc = await rest(c.token, "POST", "/rest/v1/rpc/parent_invite_create", { p_guardian: victimGid, p_token_hash: sha(chosen) });
+check("PostgREST: …and neither can the counselor", counselorRpc.status >= 400, `${counselorRpc.status}`);
+check("…so no invitation carries the chosen token", (await sql(`select count(*) from public.parent_invites where token_hash = '${sha(chosen)}'`)) === "0");
+const chosenPreview = await pub("/parent-invites/preview", { token: chosen });
+check("…and the chosen token opens nothing", chosenPreview.status === 200 && chosenPreview.body?.valid === false, JSON.stringify(chosenPreview.body));
+const chosenAccept = await pub("/parent-invites/accept", { token: chosen, fullName: "Not Mine", password: `Pw-${tag}-attacker` });
+check("…and makes no account", chosenAccept.status >= 400 && (await sql(`select count(*) from auth.users where lower(email) = '${victimEmail}'`)) === "0", `${chosenAccept.status}`);
+await call(s.token, "DELETE", `/me/guardians/${victimGid}`);
+await sql(`delete from public.parent_invites where email = '${victimEmail}'`);
 
 // ---- the join page ---------------------------------------------------------------------------------------------
 const pv = await pub("/parent-invites/preview", { token });

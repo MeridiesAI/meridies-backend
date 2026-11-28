@@ -942,8 +942,8 @@ forget it.
   **The parent notice** (`lib/parentNotice.ts`): when a student adds a parent or changes their email, that address gets
   one short email: "{Student} added you as a parent on Meridies; {counselor} is their counselor and may email you
   updates about {first}'s college applications", and, since parent accounts (`20261123000002`, "Parent accounts"
-  below), a **Create your parent account** button to a tokenized `/join-parent/<token>` link minted on the student's
-  own client (`mintParentInvite`), or **Open your parent view** when the address already has a parent account. Before
+  below), a **Create your parent account** button to a tokenized `/join-parent/<token>` link the API mints for
+  the student (`mintParentInvite` with the student's own id), or **Open your parent view** when the address already has a parent account. Before
   that migration, or for an address that already has a student or counselor account, it keeps the old words ("nothing
   to sign up for") and no link, because then they are true. The delivery record never holds the link (`recordText`).
   Reply-To is the counselor's routed address (`replyAddressFor`, party parent) or their own email; with no
@@ -967,9 +967,14 @@ forget it.
   **Invite to Meridies** / **Resend invite** (`POST /parent-invites { guardianId }`: counselor, edit access, 40 an
   hour, 3 a day per parent row; template `parent-invite`, Reply-To the counselor's routed address). The token is 32
   random bytes; `parent_invites` holds only its sha256, the student, the guardian row it was sent for, the address, who
-  sent it, when it expires (30 days) and when it was used. `parent_invite_create` runs on the CALLER's client and lets
-  the guardian's own student or a counselor who manages that student's parents (`can_manage_guardians`) mint one;
-  it refuses an address that already has a parent account (`has_account`: the email then says "Open your parent
+  sent it, when it expires (30 days) and when it was used. `parent_invite_create_as` (`20261204000001`,
+  EXECUTE to service_role only) lets the guardian's own student or a counselor who manages that student's parents
+  (`can_manage_guardians`) mint one, judged for the CALLER's id from their verified token (`request.auth.userId`, never
+  a request value). **No client may record a token** (bug sweep 2026-11-28, A3): when the older `parent_invite_create`
+  was a client RPC taking the hash, a student could mint a link with a token they chose for a "parent" with any
+  address, redeem it, and see every student whose switched-on guardian row has that address. That function has no
+  client grant now and goes in a later PR. The function
+  refuses an address that already has a parent account (`has_account`: the email then says "Open your parent
   view"), one that is a student's or counselor's sign-in (`other_account`, 409 `parent_email_taken`) and a parent the
   counselor added and switched off (`guardian_off`). A new link for the same student and address revokes the unused
   earlier ones. The join page posts the token in the BODY (`POST /parent-invites/preview`, `/accept`; 60 and 10 an hour

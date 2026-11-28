@@ -2,15 +2,20 @@
  * Parent account invitations (migration 20261123000002): minting a link, the counselor's Invite / Resend, the
  * status a chip shows, and turning a good link into an account.
  *
- * Who may invite is the database's answer: `parent_invite_create` runs on the CALLER's client and accepts the
- * guardian's own student or a counselor who manages that student's parents (and refuses an address that already
- * has an account, or a parent the counselor switched off). The token is made here and only its sha256 goes to the
- * database; the delivery record keeps the email without its link (`recordText`).
+ * Who may invite is the database's answer: `parent_invite_create_as` accepts the guardian's own student or a
+ * counselor who manages that student's parents (and refuses an address that already has an account, or a parent the
+ * counselor switched off), judged for the CALLER's id from their verified token. The token is made here, only its
+ * sha256 goes to the database, and the token itself leaves the server only in the parent's email; the delivery
+ * record keeps the email without its link (`recordText`). No client may record a token: one a client chose is one a
+ * client can redeem, so a student could hold a parent account for any address (bug sweep 2026-11-28, A3;
+ * 20261204000001).
  *
- * AUTHORIZATION, where the service role is used: only `redeemParentInvite`, which creates the auth user
- * for exactly the address the invitation was emailed to (the token, which only that inbox received, is the proof
- * the address is theirs) and then lets `parent_invite_redeem` (service role only) decide, in one transaction,
- * whether that brand-new account becomes a parent account. If it refuses, the user is deleted again.
+ * AUTHORIZATION, where the service role is used: `mintParentInvite`, whose actor is always `request.auth.userId`
+ * (the counselor's Invite route, or the student adding their own parent), and the function re-checks that actor's
+ * relationship to the guardian row; and `redeemParentInvite`, which creates the auth user for exactly the address
+ * the invitation was emailed to (the token, which only that inbox received, is the proof the address is theirs) and
+ * then lets `parent_invite_redeem` (service role only) decide, in one transaction, whether that brand-new account
+ * becomes a parent account. If it refuses, the user is deleted again.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -50,10 +55,20 @@ export type Minted =
   | { kind: "unavailable" }
   | { kind: "refused"; code: string; message: string };
 
-/** A new link for one guardian row, as the caller (a student for their own parent, or their counselor). */
-export async function mintParentInvite(db: SupabaseClient, guardianId: string): Promise<Minted> {
+/**
+ * A new link for one guardian row, for `actorId`: ALWAYS the signed-in caller's own id from their verified token
+ * (`request.auth.userId`; a student for their own parent, or a counselor who manages that student's parents), never
+ * a value from the request. The database function runs on the service role (no client may record a token, A3) and
+ * re-checks that actor's relationship to the row.
+ */
+export async function mintParentInvite(actorId: string, guardianId: string, svc: SupabaseClient | null = serviceClient()): Promise<Minted> {
+  if (!svc) return { kind: "unavailable" };
   const token = newInviteToken();
-  const { data, error } = await db.rpc("parent_invite_create", { p_guardian: guardianId, p_token_hash: hashInviteToken(token) });
+  const { data, error } = await svc.rpc("parent_invite_create_as", {
+    p_actor: actorId,
+    p_guardian: guardianId,
+    p_token_hash: hashInviteToken(token),
+  });
   if (error) {
     if (parentSchemaMissing(error)) return { kind: "unavailable" };
     const hint = hintOf(error);
@@ -106,8 +121,9 @@ export async function loadParentAccounts(db: SupabaseClient, studentIds: string[
 export type CounselorInviteResult = { parentAccount: ParentAccount; emailed: boolean };
 
 /**
- * The counselor's "Invite to Meridies" / "Resend invite" for one parent row. The caller's client decides whether
- * they may (parent_invite_create); a parent who already has an account gets the "it's on your parent view" email.
+ * The counselor's "Invite to Meridies" / "Resend invite" for one parent row. The database decides whether they may
+ * (parent_invite_create_as, for `counselorId`, which the route takes from request.auth.userId); a parent who already
+ * has an account gets the "it's on your parent view" email.
  */
 export async function counselorInvite(args: {
   db: SupabaseClient;
@@ -116,7 +132,8 @@ export async function counselorInvite(args: {
   counselorName: string | null;
   counselorEmail: string | null;
   log?: Log;
-  deps?: { send?: typeof sendEmail };
+  // `svc`: the service client the link is minted on (tests pass a fake, or null for "not configured").
+  deps?: { send?: typeof sendEmail; svc?: SupabaseClient | null };
 }): Promise<CounselorInviteResult> {
   const { db, guardianId, log } = args;
   const send = args.deps?.send ?? sendEmail;
@@ -126,7 +143,8 @@ export async function counselorInvite(args: {
   const guardian = g as Row;
   const studentId = String(guardian.student_id);
 
-  const minted = await mintParentInvite(db, guardianId);
+  const svc = args.deps && "svc" in args.deps ? (args.deps.svc ?? null) : serviceClient();
+  const minted = await mintParentInvite(args.counselorId, guardianId, svc);
   if (minted.kind === "unavailable") throw parentAccountsUnavailable();
   if (minted.kind === "refused") throw new HttpError(409, minted.message, minted.code);
 

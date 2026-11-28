@@ -11,8 +11,10 @@
  * already bounced at (or that marked one as spam) gets none.
  *
  * It invites the parent to make a parent account (20261123000002): a "Create your parent account" button to a
- * tokenized /join-parent link minted on the STUDENT's own client (`mintParentInvite`, which the database lets a
- * student do for their own parent only), or "Open your parent view" when the address already has a parent account.
+ * tokenized /join-parent link the API mints for the student (`mintParentInvite` with the student's own id: the
+ * database lets a student do it for their own parent only, and only the service role may record a token, so the
+ * token reaches the parent's inbox and nowhere else), or "Open your parent view" when the address already has a
+ * parent account.
  * Before that migration, or for an address that already has another kind of account, the email keeps its old words
  * ("There's nothing to sign up for"), because then they are true.
  *
@@ -180,7 +182,8 @@ export async function sendParentNotice(a: SendParentNoticeArgs): Promise<NoticeO
     let minted: Minted = { kind: "unavailable" };
     try {
       if (a.deps?.mint) minted = await a.deps.mint(a.guardianId);
-      else if (a.db) minted = await mintParentInvite(a.db, a.guardianId);
+      // The actor is the student adding their own parent: studentId is the route's request.auth.userId.
+      else if (a.db) minted = await mintParentInvite(a.studentId, a.guardianId);
     } catch (err) {
       a.log?.warn({ err: err instanceof Error ? err.message : String(err) }, "parent notice: no account link");
     }
