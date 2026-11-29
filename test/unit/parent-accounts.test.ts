@@ -73,7 +73,7 @@ test("the student's notice now invites the parent; without a link it keeps its o
   assert.equal(old.cta, undefined);
 });
 
-test("the notice mints its link on the student's client and records the email without the link", async () => {
+test("the notice mints its link for the student and records the email without the link", async () => {
   const sent: { html: string; text: string; recordText?: string }[] = [];
   const linked: string[] = [];
   const svc = {
@@ -228,4 +228,85 @@ test("only an account the path itself just made counts as fresh", () => {
   assert.equal(isFreshAccount({ ...base, roleConfirmed: true }), false);
   assert.equal(isFreshAccount({ ...base, createdAt: null }), false);
   assert.equal(isFreshAccount({ ...base, createdAt: "2026-11-12T12:10:00Z" }), false, "a clock in the future isn't trusted");
+});
+
+// ---- minting a link (bug sweep 2026-11-28, A3) --------------------------------------------------------------------
+// The token must reach only the parent's inbox. When the database function took the hash from a CLIENT, a student
+// could mint a link with a token they chose for a "parent" with any address, redeem it, and read every student whose
+// switched-on guardian row carries that address. Now the API makes the token and records its hash on the service role.
+
+type RpcCall = { name: string; args: Record<string, unknown> };
+function fakeService(answer: { data?: unknown; error?: { code?: string; hint?: string; message?: string } | null }) {
+  const calls: RpcCall[] = [];
+  const svc = {
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      return { data: answer.data ?? null, error: answer.error ?? null };
+    },
+  } as unknown as SupabaseClient;
+  return { svc, calls };
+}
+
+test("a link is minted on the service role for the caller's own id, and the token never goes to the database", async () => {
+  const { mintParentInvite } = await import("../../src/lib/parentInvites.js");
+  const { svc, calls } = fakeService({
+    data: [{ id: "i1", student_id: "s1", email: "ana@example.test", expires_at: "2026-12-28T00:00:00Z", via: "student" }],
+  });
+  const minted = await mintParentInvite("actor-1", "g1", svc);
+  assert.equal(minted.kind, "join");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.name, "parent_invite_create_as", "never the old client RPC");
+  assert.equal(calls[0]?.args.p_actor, "actor-1");
+  assert.equal(calls[0]?.args.p_guardian, "g1");
+  if (minted.kind !== "join") return;
+  assert.equal(calls[0]?.args.p_token_hash, hashInviteToken(minted.token));
+  assert.ok(!JSON.stringify(calls).includes(minted.token), "only the hash reaches the database");
+  assert.deepEqual([minted.inviteId, minted.studentId, minted.email], ["i1", "s1", "ana@example.test"]);
+});
+
+test("without a service client there is no link, and the database's refusals read as before", async () => {
+  const { mintParentInvite } = await import("../../src/lib/parentInvites.js");
+  assert.deepEqual(await mintParentInvite("actor-1", "g1", null), { kind: "unavailable" });
+  // Code deployed before 20261204000001: the function isn't there yet, which reads as "not switched on".
+  assert.deepEqual(await mintParentInvite("actor-1", "g1", fakeService({ error: { code: "PGRST202" } }).svc), { kind: "unavailable" });
+  assert.deepEqual(await mintParentInvite("a", "g1", fakeService({ error: { code: "P0001", hint: "has_account" } }).svc), { kind: "signin" });
+  const off = await mintParentInvite("a", "g1", fakeService({ error: { code: "P0001", hint: "guardian_off" } }).svc);
+  assert.equal(off.kind === "refused" && off.code, "guardian_off");
+  const notMine = await mintParentInvite("a", "g1", fakeService({ error: { code: "P0002" } }).svc);
+  assert.equal(notMine.kind === "refused" && notMine.code, "guardian_not_found");
+});
+
+test("the counselor's Invite mints for the counselor's own id", async () => {
+  const { counselorInvite } = await import("../../src/lib/parentInvites.js");
+  const { svc, calls } = fakeService({
+    data: [{ id: "i1", student_id: "s1", email: "ana@example.test", expires_at: "2026-12-28T00:00:00Z", via: "counselor" }],
+  });
+  const rows: Record<string, unknown> = {
+    guardians: { id: "g1", student_id: "s1", full_name: "Ana Lee", email: "ana@example.test" },
+    profiles: { full_name: "Maya Lee" },
+  };
+  const db = {
+    from: (table: string) => {
+      const q = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: rows[table] ?? null, error: null }) };
+      return q;
+    },
+    rpc: async () => ({ data: null, error: null }),
+  } as unknown as SupabaseClient;
+  const sent: string[] = [];
+  const out = await counselorInvite({
+    db,
+    guardianId: "g1",
+    counselorId: "counselor-1",
+    counselorName: "Jordan Park",
+    counselorEmail: null,
+    deps: { svc, send: async (m) => (sent.push(m.html), { id: "re", sent: true, deliveryId: null, error: null }) },
+  });
+  assert.equal(calls[0]?.name, "parent_invite_create_as");
+  assert.equal(calls[0]?.args.p_actor, "counselor-1");
+  assert.equal(out.emailed, true);
+  assert.ok(sent[0]?.includes("/join-parent/"), "the email carries the link");
+  await assert.rejects(
+    counselorInvite({ db, guardianId: "g1", counselorId: "counselor-1", counselorName: null, counselorEmail: null, deps: { svc: null } }),
+    (e: { statusCode?: number; code?: string }) => e.statusCode === 503 && e.code === "parent_accounts_unavailable"
+  );
 });
