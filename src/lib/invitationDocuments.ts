@@ -12,6 +12,7 @@
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { HttpError, fromPostgrest } from "./errors.js";
+import { sameStudentName } from "./imports/heldAddresses.js";
 import { isResultsNotApplied } from "./resultsAvailability.js";
 import { DOCUMENTS_BUCKET } from "./storagePath.js";
 
@@ -124,11 +125,32 @@ export async function documentCountsByInvitation(request: FastifyRequest, ids: s
 }
 
 /**
- * A new invitation replaces the pending one to the same address (a resend, or a second send): the staged
- * files follow it, or they would stay on the revoked row where nobody looks. Best effort; the files are
- * never lost (they stay on the old invitation, which still exists).
+ * Which replaced invitations' staged files follow the new one: the card's Resend (`resendOf`) and any whose name and
+ * the new one's are both non-blank and equal under `sameStudentName` (the rule `pickInfoToCarry` and
+ * `accept_invitation` use). Parents often share one address, so a sibling invited there later (a different name, or
+ * none) must never receive another child's transcript or IEP (bug sweep 2026-11-28, A1). A blank name on either
+ * side counts as someone else: those files stay on the replaced invitation rather than risk the wrong student.
  */
-export async function moveStagedDocuments(request: FastifyRequest, fromIds: string[], toId: string): Promise<void> {
+export function stagedDocumentSources(
+  superseded: { id: string; full_name: string | null }[],
+  { newFullName, resendOf }: { newFullName: string | null; resendOf?: string }
+): string[] {
+  return superseded.filter((r) => r.id === resendOf || sameStudentName(r.full_name, newFullName)).map((r) => r.id);
+}
+
+/**
+ * A new invitation replaces the pending one to the same address (a resend, or a second send): the same student's
+ * staged files follow it (`stagedDocumentSources`), or they would stay on the revoked row where nobody looks.
+ * Another student's stay where they are. Best effort; the files are never lost (they stay on the old invitation,
+ * which still exists).
+ */
+export async function moveStagedDocuments(
+  request: FastifyRequest,
+  superseded: { id: string; full_name: string | null }[],
+  toId: string,
+  match: { newFullName: string | null; resendOf?: string }
+): Promise<void> {
+  const fromIds = stagedDocumentSources(superseded, match);
   if (fromIds.length === 0 || !(await invitationDocumentsReady(request))) return;
   const { error } = await request.db
     .from("invitation_documents")
