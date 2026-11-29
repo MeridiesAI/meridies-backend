@@ -70,7 +70,7 @@ test("a zip bomb costs nothing: only the zip's directory is read, nothing is inf
   const ms = performance.now() - t;
   assert.ok(ms < 100, `took ${ms.toFixed(0)} ms`);
   // The verdict is the directory's, as for any zip listing word/document.xml. Nothing on the server ever unpacks a
-  // contract (a family downloads it, and their Word refuses a corrupt file), so the bomb is inert once stored.
+  // contract (a family downloads the bytes as they are), so the bomb is inert once stored.
   assert.equal(type, DOCX);
 });
 
