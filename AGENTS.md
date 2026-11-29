@@ -3102,6 +3102,17 @@ error is held, not sent. Every run writes one `audit_log` row
 (`accountability.sweep.{manual,cron,interval}`). Without
 `SUPABASE_SERVICE_ROLE_KEY` a scheduled run logs and skips.
 
+**Which flags escalate, and who stops one** (bug sweep 2026-11-28, A8). The sweep takes only `open` flags whose
+`escalate_at` has passed (a task that moved resolves its flag instead). A counselor stops one with `PATCH
+/accountability/red-flags/:id { status: "acknowledged" | "resolved" | "cancelled" }` (AxIS's
+`accountability.update_red_flag` is the same call): "acknowledged" means "seen it, don't escalate", so the sweep never
+takes it. A student can't change a flag through the API at all (403, refused before the flag is read): their
+"acknowledged" used to switch off the parent alert their counselor set up, and the app has no student button for it.
+**Still open:** the database lets a student do the same straight through PostgREST (`red_flags_acknowledge_self` and
+`private.red_flags_student_update_guard`, `20260923000005`, allow their own open or escalated flag -> `acknowledged`).
+Closing that needs a migration, in a later PR: drop the policy and have the guard refuse any student update. Tests:
+`test/unit/red-flag-acknowledge.test.ts`, `test/integration/red-flag-acknowledge.test.mjs`.
+
 **The AxIS trash purge rides on the sweep.** After a scheduled run (cron or
 interval, not the dashboard button) `purgeAxisTrash` (`lib/axisTrash.ts`)
 deletes AxIS trash past 30 days (`axis_trash_purge`, `20261108000003`) and
