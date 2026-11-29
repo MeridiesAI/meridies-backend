@@ -53,6 +53,7 @@ export type BudgetSubject = { userId: string; role?: "student" | "counselor" } |
 export function userSubject(userId: string, role: string | null | undefined): BudgetSubject {
   return { userId, role: role === "counselor" ? "counselor" : "student" };
 }
+
 export type CallEstimate = { model: string; maxOutputTokens: number; promptTokens: number; webSearches?: number; module?: string };
 
 type Metric = "calls" | "output_tokens" | "input_weighted" | "spend_usd";
