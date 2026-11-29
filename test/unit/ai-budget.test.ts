@@ -17,6 +17,7 @@ import {
   type ReserveResult,
   type SettleLine,
   usageAfterError,
+  userSubject,
 } from "../../src/lib/aiBudget.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { HttpError } from "../../src/lib/errors.js";
@@ -196,6 +197,21 @@ test("a student at $1 of daily spend is refused with the daily message; a counse
   assert.match(err.message, DAILY);
   await reserve({ userId: V }, EST, log);
   await reserve({ userId: V, role: "counselor" }, EST, log);
+});
+
+test("userSubject: a student is budgeted as a student, a counselor as a counselor, anyone else at the lower limits", () => {
+  assert.deepEqual(userSubject(U, "student"), { userId: U, role: "student" });
+  assert.deepEqual(userSubject(U, "counselor"), { userId: U, role: "counselor" });
+  for (const role of ["parent", "", null, undefined]) assert.deepEqual(userSubject(U, role), { userId: U, role: "student" }, String(role));
+});
+
+test("a request's subject carries the caller's limits through to the reservation", async () => {
+  const { b, log } = setup();
+  await reserve(userSubject(U, "student"), EST, log);
+  await reserve(userSubject(V, "counselor"), EST, log);
+  const limitOf = (i: number, metric: string) => b.reserves[i]!.find((l) => l.subject.startsWith("user:") && l.metric === metric)!.limit;
+  assert.deepEqual([limitOf(0, "calls"), limitOf(0, "spend_usd")], [40, 1]);
+  assert.deepEqual([limitOf(1, "calls"), limitOf(1, "spend_usd")], [300, 10]);
 });
 
 test("a student past 40 calls in a day is refused; the 300-call counselor limit is unchanged", async () => {
