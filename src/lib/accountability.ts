@@ -10,6 +10,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
 import { fromPostgrest } from "./errors.js";
 import { unsignedAvatarUrl } from "./studentAvatar.js";
 import { loadFamilyVisibility } from "./familyVisibility.js";
@@ -92,18 +93,45 @@ export async function loadSettings(
   return { ...DEFAULT_SETTINGS, ...ALERT_DEFAULTS, ...((chosen ?? {}) as object) };
 }
 
+/** Whether this server's Intl can read the zone (the browser that offered it may know zones this Node doesn't). */
+function knownZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `timezone` on PUT /accountability/settings: a zone this server can read, so quiet hours can be told in it. */
+export const settingsTimeZone = z.string().trim().min(1).max(60).refine(knownZone, "That isn't a time zone we know");
+
+/**
+ * The zone quiet hours are read in: the saved one, or the default when this server can't read it. Never a throw.
+ * `accountability_settings.timezone` is free text the counselor's own client can write (the table takes any
+ * string), and the scheduled-message dispatcher and the student reminders read it inside one loop over every
+ * practice's rows, so a RangeError here stopped the run for every practice behind that row, on every run.
+ */
+export function quietHoursZone(tz: string | null | undefined): string {
+  const zone = typeof tz === "string" ? tz.trim() : "";
+  return zone && knownZone(zone) ? zone : DEFAULT_SETTINGS.timezone;
+}
+
 /** True when we're inside the counselor's configured quiet hours. */
 export function inQuietHours(settings: AccountabilitySettings, now = new Date()): boolean {
   const { quiet_hours_start: start, quiet_hours_end: end } = settings;
   if (start == null || end == null) return false;
 
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: settings.timezone,
-      hour: "numeric",
-      hour12: false,
-    }).format(now)
-  );
+  // h23, read from the parts: `hour12: false` wrote the midnight hour as 24 on Node 20, which a window starting
+  // at 0 never matched.
+  const part = new Intl.DateTimeFormat("en-US", {
+    timeZone: quietHoursZone(settings.timezone),
+    hour: "numeric",
+    hourCycle: "h23",
+  })
+    .formatToParts(now)
+    .find((p) => p.type === "hour");
+  const hour = Number(part?.value) % 24;
 
   // A window like 21 -> 8 wraps midnight.
   return start <= end ? hour >= start && hour < end : hour >= start || hour < end;
@@ -445,7 +473,7 @@ export function nextSendWindow(
 ): string {
   const target = ((settings.quiet_hours_end ?? 8) + 1) % 24;
   const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone: settings.timezone,
+    timeZone: quietHoursZone(settings.timezone),
     hour: "numeric",
     minute: "numeric",
     hourCycle: "h23",
@@ -453,7 +481,7 @@ export function nextSendWindow(
   const local = (t: number) => {
     const parts = fmt.formatToParts(new Date(t));
     const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
-    return { hour: get("hour"), minute: get("minute") };
+    return { hour: get("hour") % 24, minute: get("minute") };
   };
   // Quarter-hour steps cover every real UTC offset (…:30, …:45 zones too).
   const step = 15 * 60_000;
