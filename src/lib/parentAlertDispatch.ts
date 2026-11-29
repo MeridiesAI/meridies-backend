@@ -358,15 +358,21 @@ async function record(
 
 /**
  * Send the parent alerts that are due (see the header). Service-role client: every rule is applied here, per row.
- * `now` and `deliver` are for the tests.
+ * `now`, `deliver` and `consume` are for the tests.
  */
 export async function dispatchParentAlerts(
   svc: SupabaseClient,
   log: Log,
-  opts: { now?: () => Date; deliver?: typeof deliverParentAlert; max?: number } = {}
+  opts: {
+    now?: () => Date;
+    deliver?: typeof deliverParentAlert;
+    consume?: typeof consumeRateLimit;
+    max?: number;
+  } = {}
 ): Promise<ParentAlertTally> {
   const clock = opts.now ?? (() => new Date());
   const deliver = opts.deliver ?? deliverParentAlert;
+  const consume = opts.consume ?? consumeRateLimit;
   const tally: ParentAlertTally = {
     ran: false,
     sent: 0,
@@ -469,7 +475,7 @@ export async function dispatchParentAlerts(
 
         // The day's allowance, spent only on a row this run holds. Over it, the claim is given back with an hour's
         // wait; nothing is dropped.
-        if (!(await consumeRateLimit(parentAlertCapKey(counselorId), PARENT_ALERT_DAILY_CAP, 86_400))) {
+        if (!(await consume(parentAlertCapKey(counselorId), PARENT_ALERT_DAILY_CAP, 86_400))) {
           const { error: backErr } = await svc
             .from("parent_alerts")
             .update({ status: row.status, scheduled_for: new Date(clock().getTime() + RETRY_MS).toISOString() })
