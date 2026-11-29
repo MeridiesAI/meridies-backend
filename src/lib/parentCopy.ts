@@ -27,7 +27,7 @@ export const normPhone = (v: string | null | undefined): string | null => {
 /** The longest first name `safeFirstName` gives. */
 export const SAFE_FIRST_NAME_MAX = 30;
 /** A word that can stand as a name: letters of any script with their marks, hyphens, apostrophes (and the invisible joiners some scripts need). */
-const NAME_WORD = /^[\p{L}\p{M}'’‌‍-]+$/u;
+const NAME_WORD = /^[\p{L}\p{M}'’\u200C\u200D-]+$/u;
 
 /**
  * A first name safe to put in an email to someone who didn't ask to hear from Meridies (bug sweep 2026-11-28, R1-1).
@@ -41,7 +41,7 @@ export function safeFirstName(raw: string | null | undefined): string {
   const words = String(raw ?? "")
     .normalize("NFC")
     // Invisible format characters (bidi overrides, zero-width spaces) go; the joiners stay.
-    .replace(/\p{Cf}/gu, (ch) => (ch === "‌" || ch === "‍" ? ch : ""))
+    .replace(/\p{Cf}/gu, (ch) => (ch === "\u200C" || ch === "\u200D" ? ch : ""))
     .split(/\s+/);
   const first = words.find((w) => NAME_WORD.test(w) && /\p{L}/u.test(w)) ?? "";
   return Array.from(first).slice(0, SAFE_FIRST_NAME_MAX).join("");

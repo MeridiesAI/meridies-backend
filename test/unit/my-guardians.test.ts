@@ -122,7 +122,7 @@ test("a name safe for someone else's inbox: one first name, letters only, never 
   assert.equal(safeFirstName("Maya!"), "");
   // Real names: accents, any script, hyphens and apostrophes.
   assert.equal(safeFirstName("José Álvarez"), "José");
-  assert.equal(safeFirstName("José"), "José", "a decomposed accent is composed");
+  assert.equal(safeFirstName("Jose\u0301"), "José", "a decomposed accent is composed");
   assert.equal(safeFirstName("Zoë"), "Zoë");
   assert.equal(safeFirstName("Jean-Luc Picard"), "Jean-Luc");
   assert.equal(safeFirstName("O'Brien"), "O'Brien");
@@ -133,8 +133,8 @@ test("a name safe for someone else's inbox: one first name, letters only, never 
   assert.equal(safeFirstName("محمد علي"), "محمد");
   assert.equal(safeFirstName("प्रिया शर्मा"), "प्रिया", "a script's vowel signs stay");
   // Invisible characters: a bidi override or zero-width space never hides a domain, and never costs a real name.
-  assert.equal(safeFirstName("‮tset.live"), "");
-  assert.equal(safeFirstName("Ma​ya"), "Maya");
+  assert.equal(safeFirstName("\u202Etset.live"), "");
+  assert.equal(safeFirstName("Ma\u200Bya"), "Maya");
   // At most 30 characters; nothing usable is empty, for the caller's own words.
   assert.equal(safeFirstName("A".repeat(100)), "A".repeat(30));
   for (const empty of ["", "   ", null, undefined]) assert.equal(safeFirstName(empty), "");
