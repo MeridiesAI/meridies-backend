@@ -171,8 +171,8 @@ function forwardWindow(t: string, today: Date): DateWindow | null {
     return span(days, `next ${days} days`);
   }
   if (/\bthis weekend\b/.test(t)) {
-    const sat = nextWeekday(today, 6);
-    return { from: iso(today), to: iso(addDays(sat, 1)), label: "this weekend" };
+    // Through the coming Sunday. On a Sunday that is today: counting from the next Saturday took in all of next week.
+    return { from: iso(today), to: iso(nextWeekday(today, 0)), label: "this weekend" };
   }
   if (/\bnext week\b/.test(t)) {
     const monday = addDays(nextWeekday(addDays(today, 1), 1), 0);
