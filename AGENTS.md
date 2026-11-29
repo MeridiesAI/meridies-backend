@@ -1802,13 +1802,19 @@ the database (`20261010*`):
   `ensure_student_folder`, files each staged row as a `documents` row in it (owner and uploader the counselor, `source
   'upload'`; financial, IEP/504 and counselor-only kinds are kept out of AI and not queued for extraction, the rest are
   queued), and deletes the staged rows; the object never moves. **A resend or a second send** revokes the pending
-  invitation and inserts a new one, so `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`).
+  invitation and inserts a new one, and `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`) only
+  from the Resend's own invitation (`POST /invites/:id/resend` passes `resendOf`) or from a replaced invitation whose
+  name and the new one's are both non-blank and equal under `sameStudentName` (`stagedDocumentSources`, the rule the
+  info carry below uses). Otherwise they stay on the revoked invitation (bug sweep 2026-11-28, A1): parents often share
+  one address, and a sibling invited there later (a different name, or none) must never receive another child's
+  transcript or IEP/504. The supersede returns each replaced row's `full_name` for this.
   **The student guard** `private.documents_guard_student_restricted` is redefined in the same migration to hold only the
   `authenticated` and `anon` roles: `accept_invitation` runs in the STUDENT's session, so without that the trigger's own
   insert was refused (it queues extraction and files restricted kinds under the counselor). Not in `REQUIRED_SCHEMA`;
   without the file the routes answer 503 `invitation_documents_unavailable` (`invitationDocumentsReady`) and
-  `documentCount` reads 0. **Not done:** staged files of a revoked or dismissed invitation stay in Storage; nothing
-  creates essay or activity rows from them. Tests: `test/unit/invitation-documents.test.ts`,
+  `documentCount` reads 0. **Not done:** staged files of a revoked or dismissed invitation stay in Storage (a sibling's
+  case above leaves them there too, and a later invite or Resend replaces only a still-pending invitation, so it never
+  brings them back); nothing creates essay or activity rows from them. Tests: `test/unit/invitation-documents.test.ts`,
   `test/integration/invitation-documents.test.mjs`.
 - **A counselor can fill in a student's info before the student joins** (`20261127000001`; `lib/invitationInfo.ts`,
   `routes/invites.ts`). `invitations.info` (jsonb, `{}` by default, a check keeps it an object with `pg_column_size(info) <= 40000`) holds
