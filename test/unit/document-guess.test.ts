@@ -160,3 +160,42 @@ test("auto-sort: a sensitive phrase still wins over the new signals", () => {
   assert.equal(g("Jordan ECs.xlsx", `${ACTIVITY_SHEET}\nFAFSA submitted`).kind, "financial");
   assert.equal(g("essay.docx", `${ESSAY_LABELLED}\nMy IEP taught me`).keepOut, true);
 });
+
+// ---- bug sweep 2026-11-28, C4: the guess must stay linear on hostile text ------------------------------------------
+// One 20 KB upload of blank lines (any signed-in user, POST /files/documents/guess) used to hold the event loop for
+// about an hour: the resume-heading pattern ran `^\s*…\s*$` with `m` across every line break, cubic in the text.
+
+const timed = (text: string, filename = "x.csv", mimeType = "text/csv") => {
+  const t0 = performance.now();
+  const out = guessKind({ filename, mimeType, text });
+  return { out, ms: performance.now() - t0 };
+};
+
+test("C4: blank lines, CRLF and U+2028 at the size cap are read in milliseconds, not hours", () => {
+  const head = "a".repeat(20); // just enough text for textFound
+  for (const [label, sep] of [["\\n", "\n"], ["\\r\\n", "\r\n"], ["\\r", "\r"], ["U+2028", "\u2028"], ["U+2029", "\u2029"], ["spaces + \\n", " \n"]] as const) {
+    const text = head + sep.repeat(Math.ceil(20_000 / sep.length));
+    const { out, ms } = timed(text);
+    assert.equal(out.textFound, true, label);
+    assert.ok(ms < 250, `${label}: took ${ms.toFixed(0)} ms`);
+  }
+});
+
+test("C4: the essay-prompt rule is linear too (whitespace that never reaches 'prompt')", () => {
+  const lines = timed("a".repeat(20) + "\n   ".repeat(5_000));
+  assert.ok(lines.ms < 250, `took ${lines.ms.toFixed(0)} ms`);
+  const oneLine = timed("a".repeat(20) + "\n" + " ".repeat(19_000) + "x");
+  assert.ok(oneLine.ms < 250, `took ${oneLine.ms.toFixed(0)} ms`);
+});
+
+test("C4: headings are still found one per line, with blank lines, indents, colons and any line ending", () => {
+  const spaced = ["Jordan Lee", "", "   EDUCATION:", "", "Westlake High School", "\t", "Work Experience", "Robotics captain", "", "Skills & Interests  ", "Python"];
+  for (const sep of ["\n", "\r\n", "\r", "\u2028"]) {
+    assert.equal(g("x.pdf", spaced.join(sep)).matched, "resume sections", JSON.stringify(sep));
+  }
+  // Two headings are not a resume; a heading inside a sentence is not a heading.
+  assert.equal(g("x.pdf", "Notes\nEducation\nsome text\nSkills\nmore text here to read").matched, null);
+  assert.notEqual(g("x.pdf", "My education was great.\nMy experience too.\nSkills are fine.\nAwards galore.").matched, "resume sections");
+  // The essay-prompt label still matches on its own line, indented or not.
+  assert.equal(g("x.docx", "   Essay Prompt: Describe a challenge you faced and how you grew.").kind, "essay");
+});
