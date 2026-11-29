@@ -3129,6 +3129,17 @@ conditional `scheduled -> queued` update before it is sent, so overlapping
 runs can't send it twice; one inside its counselor's quiet hours is moved to
 the next window. There is no in-process interval for this one.
 
+**Quiet hours never throw.** `accountability_settings.timezone` is free text (the
+app offers the browser's zone list, and the table takes any string), and this
+dispatcher and the student reminders read it inside one loop over every
+practice's rows. `inQuietHours` and `nextSendWindow` read the zone through
+`quietHoursZone` (lib/accountability.ts): the saved zone when this server's Intl
+knows it, else America/New_York, so one counselor's unreadable zone can't stop
+the run for the practices behind it. `PUT /accountability/settings` refuses a
+zone the server can't read (400, `settingsTimeZone`). The hour is read as h23
+from the parts (`hour12: false` wrote midnight as 24 on Node 20). Tests:
+`test/unit/quiet-hours-zone.test.ts`.
+
 **The third cron: import sweep.** `POST /internal/imports/sweep`, same bearer
 token, every 5-15 minutes (see "Import pipeline"):
 ```bash
