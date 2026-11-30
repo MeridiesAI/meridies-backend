@@ -3145,10 +3145,11 @@ error is held, not sent. Every run writes one `audit_log` row
 `accountability.update_red_flag` is the same call): "acknowledged" means "seen it, don't escalate", so the sweep never
 takes it. A student can't change a flag through the API at all (403, refused before the flag is read): their
 "acknowledged" used to switch off the parent alert their counselor set up, and the app has no student button for it.
-**Still open:** the database lets a student do the same straight through PostgREST (`red_flags_acknowledge_self` and
-`private.red_flags_student_update_guard`, `20260923000005`, allow their own open or escalated flag -> `acknowledged`).
-Closing that needs a migration, in a later PR: drop the policy and have the guard refuse any student update. Tests:
-`test/unit/red-flag-acknowledge.test.ts`, `test/integration/red-flag-acknowledge.test.mjs`.
+**Nor through PostgREST** (`20261205000001`): the student UPDATE policy `red_flags_acknowledge_self` is gone (a
+student's direct PATCH changes 0 rows) and `private.red_flags_student_update_guard` refuses any change by the flag's
+own student (42501) as a second line; counselors (`red_flags_write_counselor`) and the service role are unchanged.
+Tests: `test/unit/red-flag-acknowledge.test.ts`, `test/integration/red-flag-acknowledge.test.mjs` (the API refusal,
+the direct PostgREST attempt, the counselor's unchanged acknowledge, and the sweep).
 
 **The AxIS trash purge rides on the sweep.** After a scheduled run (cron or
 interval, not the dashboard button) `purgeAxisTrash` (`lib/axisTrash.ts`)
