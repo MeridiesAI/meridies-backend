@@ -58,6 +58,18 @@ test("the counselor's invitation: a Create button, what the view shows, read-onl
   assert.ok(!nasty.subject.includes("\n") && !nasty.subject.includes("\r"));
 });
 
+test("the counselor's invitation names the student and parent by a safe first name only (sweep 2026-11-28, R1-1)", () => {
+  const e = parentInviteEmail({ studentName: "meridies-verify.test Maya", parentName: "evil.example/login Ana", counselorName: "Jordan Park", kind: "join", url: "https://app.test/join-parent/x" });
+  assert.equal(e.subject, "Jordan Park invited you to follow Maya's college applications on Meridies");
+  assert.equal(e.paragraphs[0], "Dear Ana,");
+  assert.doesNotMatch([e.subject, e.heading, ...e.paragraphs, e.footnote].join("\n"), /meridies-verify|evil\.example/);
+  const signin = parentInviteEmail({ studentName: "ACTION REQUIRED: verify at evil.example", parentName: "", counselorName: "Jordan Park", kind: "signin", url: "https://app.test/login" });
+  assert.equal(signin.subject, "ACTION is on your Meridies parent view");
+  const blank = parentInviteEmail({ studentName: "evil.example", parentName: "x@evil.example", counselorName: "Jordan Park", kind: "signin", url: "u" });
+  assert.equal(blank.subject, "Your child is on your Meridies parent view");
+  assert.equal(blank.paragraphs[0], "Hello,");
+});
+
 test("the student's notice now invites the parent; without a link it keeps its old, still-true words", () => {
   const join = parentAddedEmail({ studentName: "Maya Lee", parentName: "Ana Ruiz", counselorName: "Jordan Park", invite: { kind: "join", url: "https://app.test/join-parent/t" } });
   const words = join.paragraphs.join("\n");

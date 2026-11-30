@@ -86,7 +86,7 @@ src/
 │   ├── publicBookingStore.ts # the public booking link's migration probe and the busy time its bookings add
 │   ├── publicBookingCancel.ts # a counselor cancels a public-link booking: rules, write order, the CANCEL email (injected I/O)
 │   ├── studentMessages.ts # Communication composer: frozen recipients, gated delivery
-│   ├── parentCopy.ts      # what a parent is told (email + text wording), who is reachable; pure
+│   ├── parentCopy.ts      # what a parent is told (email + text wording), who is reachable, safeFirstName; pure
 │   ├── replyRouting.ts    # the r-<token>@REPLY_DOMAIN Reply-To for a (counselor, family member); never throws
 │   ├── inboundEmail.ts    # a family's emailed reply: decode, strip the quote, place it, copy the counselor
 │   ├── inboundSms.ts      # a family's text reply: keywords (STOP/START), whose number, place it
@@ -940,8 +940,8 @@ forget it.
   switched on yet"). The composer's `family[]` and `/guardians/roster` rows carry `addedByStudent` (absent before the
   migration: both fall back to the old columns on 42703), which the app shows as "Added by {first}".
   **The parent notice** (`lib/parentNotice.ts`): when a student adds a parent or changes their email, that address gets
-  one short email: "{Student} added you as a parent on Meridies; {counselor} is their counselor and may email you
-  updates about {first}'s college applications", and, since parent accounts (`20261123000002`, "Parent accounts"
+  one short email, subject "{first} added you as a parent on Meridies": "{counselor} is {first}'s counselor and may
+  email you updates about {first}'s college applications", and, since parent accounts (`20261123000002`, "Parent accounts"
   below), a **Create your parent account** button to a tokenized `/join-parent/<token>` link the API mints for
   the student (`mintParentInvite` with the student's own id), or **Open your parent view** when the address already has a parent account. Before
   that migration, or for an address that already has a student or counselor account, it keeps the old words ("nothing
@@ -953,10 +953,20 @@ forget it.
   (`recipient_kind` guardian) so the delivery webhook tracks it. **Once per address per student:** any earlier
   `parent-added` row to that address for this student that reached the provider (queued, sent, delivered, bounced)
   means no new email, so remove-and-re-add or a name fix sends nothing; a send that failed before leaving may be
-  retried. An address this student's messages bounced at or that marked one as spam gets none. At most 8 notices a
-  student a day; Resend's Idempotency-Key covers two adds racing. It never fails the add (`notice: sent |
-  already_sent | not_sent` in the answer). Tests: `test/unit/my-guardians.test.ts` (rules, the email's words, the
-  routes on a memory store: validation, ownership, no double email, the rate limit), `test/integration/my-guardians.test.mjs`
+  retried. An address this student's messages bounced at or that marked one as spam gets none. **Nothing checks the
+  address is really a parent's**, so the email is built not to be worth abusing (bug sweep 2026-11-28, R1-1: a
+  self-signup student's display name put "ACTION REQUIRED: verify your Meridies account at ..." into the subject).
+  **Names are a safe first name only**, in the subject and the body: `safeFirstName` (`lib/parentCopy.ts`) keeps the
+  first word made only of letters (any script, accents and marks), hyphens and apostrophes, at most 30 characters, and
+  skips any word with a dot, @, slash, colon, digit or other symbol, so no domain, link or address survives; with
+  nothing left the student is "A student" ("the student" inside a sentence) and the parent's greeting is "Hello,". The
+  counselor's Invite email (`parentInviteEmail`) names both the same way. **Caps:** at most 8 notices a student a day,
+  and **at most 3 a day to one inbox across all students** (`PARENT_NOTICES_PER_ADDRESS_PER_DAY`, the DB-backed
+  `consumeRateLimit` on `recipientCapKey`: a sha256 of the address with a +tag dropped and Gmail's dots ignored, so
+  aliases share one count and the counter never holds the address; counted after the student's own cap). Over either:
+  no email and `not_sent`, never an error. Resend's Idempotency-Key covers two adds racing. It never fails the add
+  (`notice: sent | already_sent | not_sent` in the answer). Tests: `test/unit/my-guardians.test.ts` (rules, the email's
+  words, the safe name, the per-address cap, the routes on a memory store: validation, ownership, no double email, the rate limit), `test/integration/my-guardians.test.mjs`
   (RLS and the trigger straight through PostgREST, the counselor's views, the email once), `hardening.test.mjs`.
 - **Parent accounts: a read-only Parent view** (`20261123000002`; `lib/parentAccounts.ts`, `lib/parentInvites.ts`,
   `lib/parentToCounselor.ts`, `routes/parent.ts`, `routes/parentInvites.ts`). **This replaces the old rule "there is no

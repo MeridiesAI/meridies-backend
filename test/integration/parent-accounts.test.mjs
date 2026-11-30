@@ -246,11 +246,13 @@ const afterRemove = await call(pTok, "GET", `/parent/children/${sib.id}`);
 check("the counselor removes the parent: access ends on the next request", [200, 204].includes(sibRemove.status) && afterRemove.status === 404, `${sibRemove.status}/${afterRemove.status}`);
 // the student removes a parent they added (and the counselor hasn't switched on): a second child added by a student
 const sib2 = await studentOf(c, "pa-sib2");
+// The notice names a student by a safe first name only (letters, no digits), so give this one a real name.
+await sql(`update public.profiles set full_name = 'Lia Lee' where id = '${sib2.id}'`);
 const sAdd = await call(sib2.token, "POST", "/me/guardians", { name: "Ana Lee", relationship: "Mother", email: parentEmail });
 let list = await call(pTok, "GET", "/parent/children");
 check("a student adds an address that already has a parent account: on the view at once", list.body?.children?.some((k) => k.id === sib2.id), JSON.stringify(list.body));
-const [signinMail] = await mailTo(parentEmail, "pa-sib2 added you");
-check("…and that parent's email says Open your parent view (no new account link)", !signinMail || (/Open your parent view/.test(signinMail.HTML ?? "") && !tokenIn(signinMail)));
+const [signinMail] = await mailTo(parentEmail, "Lia added you");
+check("…and that parent's email says Open your parent view (no new account link)", Boolean(signinMail) && /Open your parent view/.test(signinMail.HTML ?? "") && !tokenIn(signinMail), signinMail?.Subject);
 await call(sib2.token, "DELETE", `/me/guardians/${sAdd.body?.guardian?.id}`);
 list = await call(pTok, "GET", "/parent/children");
 check("the student removes them: gone", !list.body?.children?.some((k) => k.id === sib2.id));
