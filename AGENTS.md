@@ -5022,7 +5022,13 @@ step 1's and is never gated.
   inflates `word/document.xml` to `MAX_XML_BYTES` (2 MB) at most, reads a .txt
   up to `MAX_TEXT_FILE_BYTES` (1 MB), and treats text past `MAX_TEXT_CHARS`
   (200,000) as unreadable, because a 37 KB archive used to expand to 19 MB and
-  cost over a second of parsing per request. `documents.size_bytes` is the
+  cost over a second of parsing per request. A zip entry is never inflated
+  just to see that it is there: a contract's DOCX check (`sniffContract`) finds
+  `word/document.xml` in the central directory with `zipEntry`
+  (`lib/fileSniff.ts`) and inflates nothing, because fflate's `unzipSync`
+  decodes a whole entry whatever size it declares (an entry declaring 1,000
+  bytes that inflated to 256 MiB took 0.6 s, about 20 s at the 10 MB cap; bug
+  sweep 2026-11-28, C5). `documents.size_bytes` is the
   client's word: read a Storage object with `downloadCapped`
   (`lib/storageDownload.ts`), which streams and stops past the cap, never with
   `download()`, which buffers the whole object (up to the bucket's 50 MB)
