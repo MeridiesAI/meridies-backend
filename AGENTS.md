@@ -62,6 +62,7 @@ src/
 │   ├── pdfText.ts         # PDF text in a capped worker thread (+ pdfText.extract / .options / .worker); unpdf 1.8.1. Line breaks are kept (`pageTextFromItems`: PDF.js `hasEOL`, else a changed baseline), so a resume reads as its lines, not one blob
 │   ├── serialize.ts       # rows -> the DTOs meridies-app declares
 │   ├── parentAlertDelivery.ts # carries a queued parent alert; records what happened
+│   ├── parentAlertDispatch.ts # the dispatch cron's sender for queued / due scheduled parent alerts; never one over 48 hours old
 │   ├── massInvite.ts      # Mass invite: deterministic parse first, AxIS sorts second
 │   ├── outcomes.ts        # admission outcomes read per high school; CDS flags only with data
 │   ├── pastStudents.ts    # GET /alumni/analysis: alumni + GPA/scale, scores, activities, schools and results (pure)
@@ -3105,7 +3106,8 @@ build pushes a group as soon as it sees it, which only makes groups shorter. Tes
 
 The escalation sweep (`runEscalationSweep` in `lib/accountability.ts`) turns red
 flags whose timer expired into parent alerts (a flag about a task that isn't
-shared with the student is skipped, with a reason). One implementation, three
+shared with the student is skipped, with a reason); the dispatch cron sends them
+(see "Parent alerts ride the second cron" below). One implementation, three
 triggers:
 
 - **The dashboard button** — `POST /accountability/sweep`, the caller's own
@@ -3170,10 +3172,49 @@ Railway cron, every 5–15 minutes:
 curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" \
   "https://<api-host>/communication/internal/dispatch"
 ```
-Without it scheduled messages never go out. Each row is claimed with a
+Without it scheduled messages and parent alerts never go out. Each row is claimed with a
 conditional `scheduled -> queued` update before it is sent, so overlapping
 runs can't send it twice; one inside its counselor's quiet hours is moved to
 the next window. There is no in-process interval for this one.
+
+**Parent alerts ride the second cron** (`lib/parentAlertDispatch.ts`; bug sweep 2026-11-28, J1; no migration).
+Before this nothing sent a parent alert that was left for later, so "Send escalations to parents automatically" and
+alerts held for quiet hours did nothing. Now `POST /communication/internal/dispatch` runs `dispatchParentAlerts` after
+the composer's messages, under the `parent-alert-dispatch` lease; its answer's `parentAlerts` is the run's tally
+(`sent`, `failed`, `retrying`, `held`, `cancelled`, `suppressed`, `waiting`, `expired`), it never fails the dispatch,
+and it reports under the `message-dispatch` heartbeat.
+- **Who writes what.** The sweep writes `queued` when automatic sending is on and it is outside quiet hours, and
+  `scheduled` for the next send window inside them. With automatic sending off it writes `scheduled` with **no send
+  time** and `suppressed_reason` "Waiting for you: ..." (`WAITS_FOR_COUNSELOR`): the app's switch says "Off: the alert
+  is written and waits for you", so the cron never sends it (no screen sends it yet either). `POST
+  /accountability/parent-alerts` still delivers in-request; held by quiet hours it is `scheduled` for the next window.
+- **Nothing over 48 hours old is ever sent** (`ALERT_MAX_AGE_HOURS`). Each run first cancels every `queued` row and
+  every `scheduled` row with a send time written more than 48 hours ago, with `suppressed_reason` "Not sent: it waited
+  more than 48 hours, so it was cancelled rather than sent late", and the due read never reaches past that. On the
+  first run after this shipped that is every alert the bug had left waiting, so families don't get weeks of old alerts
+  at once. A row waiting for the counselor is left as it is.
+- **Due** is `scheduled` with its time come, or `queued` at least 10 minutes old (`QUEUED_GRACE_MS`: younger, the
+  request that wrote it is still delivering it) whose claim or retry time, if any, has come; 100 a run, oldest first.
+- **Re-checked when it goes, failing closed** (what the manual send checks): the counselor still approved
+  (`approvedCounselorIds`), the student still on their roster and not archived, alerts still on and the throttle clear
+  (`alertBlockedReason`: the days between alerts count sends from either path), outside quiet hours (else moved to the
+  next window), the guardian still this student's with alerts on and the parents still switched on (`copy_parents`),
+  and the student's copy still on (`copy_student`). Recipients are only dropped, never added. The address is the
+  guardian's on file when it goes: the row keeps none, and a student can't change an alerts-on guardian's email or
+  phone (`20261122000001`). An escalation also needs automatic sending still on (else it is parked waiting for the
+  counselor), its red flag not resolved or cancelled (a student's "acknowledged" does not stop it), its task still
+  shared and not moved since (`deliverableMoved`, the sweep's own test), and tasks still shown to the parents. A
+  refusal ends the row with the reason in `suppressed_reason` (`suppressed` for the throttle or alerts switched off, as
+  the manual send does; `cancelled` otherwise); a read error leaves the row for the next run.
+- **Claimed, capped, retried.** A row is claimed with a conditional update on the status and send time it was read
+  with (to `queued`, `scheduled_for` = now + 15 minutes, so a crash mid-send is picked up again after that), so two
+  runs or a caseload transfer can't act on it at once. At most 50 a day per counselor (`PARENT_ALERT_DAILY_CAP`, the
+  manual route's allowance; over it the row waits an hour). `deliverParentAlert` sends it with the counselor as the
+  sender, and every email carries Resend's idempotency key `parent-alert:<alert>:<recipient kind>:<recipient id>` (the
+  in-request send too), so a retry never mails anyone twice. A provider failure is tried again an hour later, 3 rounds
+  at most (counted from the alert's `message_deliveries` rows), then `failed` with the error; nobody reachable, or a
+  text-only alert while no text provider is set up, is `failed` at once. Tests:
+  `test/unit/parent-alert-dispatch.test.ts`, `test/integration/parent-alert-dispatch.test.mjs`.
 
 **The third cron: import sweep.** `POST /internal/imports/sweep`, same bearer
 token, every 5-15 minutes (see "Import pipeline"):

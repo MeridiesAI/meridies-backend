@@ -15,8 +15,10 @@
  *   POST /messages/:messageId/cancel   cancel a scheduled message
  *   POST /:id/file-as-report     file the draft as a family report to approve
  *   POST /internal/dispatch      CRON_SECRET: deliver scheduled messages that are due,
- *                                then the students' own due-tomorrow task reminders, then
- *                                draft (never send) the weekly family digests
+ *                                then the parent alerts the escalation sweep or quiet hours
+ *                                left for later (lib/parentAlertDispatch.ts), then the
+ *                                students' own due-tomorrow task reminders, then draft
+ *                                (never send) the weekly family digests
  *
  * Counselor-only throughout: the composer is the counselor's, and so is
  * everything it wrote. Family contacts are added and removed through the
@@ -64,6 +66,7 @@ import {
   suggestionsFor,
   type MessageRow,
 } from "../lib/studentMessages.js";
+import { dispatchParentAlerts } from "../lib/parentAlertDispatch.js";
 import { sendStudentReminders } from "../lib/studentReminders.js";
 import { runWeeklyDigest } from "../lib/weeklyDigest.js";
 import { serviceClient } from "../lib/supabase.js";
@@ -734,6 +737,13 @@ export default async function communicationRoutes(app: FastifyInstance) {
       try {
         const tally = await dispatchDueMessages(svc, request.log);
         await beat("message-dispatch", true, undefined, request.log);
+        // Parent alerts the escalation sweep or quiet hours left for later. Only
+        // ones written in the last 48 hours are sent; older ones are cancelled,
+        // never sent. Never fails the dispatch it follows.
+        const parentAlerts = await dispatchParentAlerts(svc, request.log).catch((err: unknown) => {
+          request.log.error({ err }, "parent alert dispatch failed");
+          return { ran: false, reason: "error" };
+        });
         // The students' own due-date reminders ride the same cron. Their
         // failure never fails the dispatch it follows.
         const reminders = await sendStudentReminders(svc, request.log).catch((err: unknown) => {
@@ -750,7 +760,7 @@ export default async function communicationRoutes(app: FastifyInstance) {
           request.log.error({ err }, "weekly digest failed");
           return { ran: false, reason: "error" };
         });
-        return { ran: true, ...tally, reminders, translations, weeklyDigest };
+        return { ran: true, ...tally, parentAlerts, reminders, translations, weeklyDigest };
       } catch (err) {
         await beat("message-dispatch", false, err instanceof Error ? err.message : "failed", request.log);
         throw err;

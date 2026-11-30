@@ -16,8 +16,14 @@
  *   address for the channel.
  *
  * Works with the caller's RLS-bound client or the service client, so a
- * scheduled sender can reuse it. The recipient ids come from the alert row, not
- * from a client, so there is no id here to verify.
+ * scheduled sender can reuse it (`lib/parentAlertDispatch.ts`, which records
+ * the outcome itself: `recordStatus: false`). The recipient ids come from the
+ * alert row, not from a client, so there is no id here to verify.
+ *
+ * Each email carries a stable Resend idempotency key
+ * (`parent-alert:<alert>:<recipient kind>:<recipient>`): one alert reaches one
+ * person once, so a retry, or a dispatcher picking up a row whose request died
+ * mid-send, is answered from the first send instead of mailing again.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -71,12 +77,19 @@ function smsBody(alert: ParentAlertRow): string {
   return `Meridies: ${alert.body.trim()}`;
 }
 
+/** Resend's idempotency key for one alert to one person (see the header). */
+export function alertEmailKey(alertId: string, kind: "guardian" | "student", recipientId: string): string {
+  return `parent-alert:${alertId}:${kind}:${recipientId}`;
+}
+
 export async function deliverParentAlert(
   ctx: { db: SupabaseClient },
   alert: ParentAlertRow,
   logger?: Logger,
   /** Who is sending: their name signs the email and their address takes the replies. */
-  sender?: { id?: string; name: string | null; email: string | null }
+  sender?: { id?: string; name: string | null; email: string | null },
+  /** `recordStatus: false`: leave the row as it is; the caller writes the outcome (the dispatcher's retries). */
+  opts: { recordStatus?: boolean } = {}
 ): Promise<AlertDeliveryResult> {
   const recipients: Recipient[] = [];
 
@@ -165,6 +178,7 @@ export async function deliverParentAlert(
           text: brandedText(template),
           ...(replyTo ? { replyTo } : {}),
           fromName: sender?.name ?? null,
+          idempotencyKey: alertEmailKey(alert.id, r.kind, r.id),
         });
         attempts.push({
           recipient: r.kind,
@@ -200,7 +214,7 @@ export async function deliverParentAlert(
       ? "queued"
       : "failed";
 
-  if (status !== "queued") {
+  if (status !== "queued" && opts.recordStatus !== false) {
     const update: Record<string, unknown> = { status };
     if (status === "sent") update.sent_at = new Date().toISOString();
     const { error } = await ctx.db
