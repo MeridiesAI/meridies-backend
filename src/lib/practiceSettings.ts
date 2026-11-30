@@ -5,8 +5,8 @@
  *
  * One row per practice: the firm's, or a solo counselor's. No row means the
  * defaults. Students have no practice of their own; their requests read the
- * row of the counselor they belong to (studentPracticeSettings) wherever a
- * gated AI module runs for them.
+ * row of the counselor they belong to (studentPracticeSettings) wherever any
+ * AI module runs for them, and get no AI without one.
  */
 
 import type { FastifyRequest } from "fastify";
@@ -14,7 +14,7 @@ import { isCounselorApproved } from "./access.js";
 import type { AiModule } from "./anthropic.js";
 import { loadWorkspace } from "./crm.js";
 import { isSchemaMissing } from "./axis/failsafe.js";
-import { forbidden, fromPostgrest } from "./errors.js";
+import { forbidden, fromPostgrest, HttpError } from "./errors.js";
 import { serviceClient } from "./supabase.js";
 
 type Row = Record<string, unknown>;
@@ -24,9 +24,9 @@ export type PrivacySettings = {
   autoParseDocuments: boolean;
   studentsSeeSharedReports: boolean;
   /**
-   * "Let students use AI tools": Build College Lists, Coherence, Activities Build and the scholarship Ask box
-   * for the practice's own students. Unlike the switches above this one is OFF until a practice turns it on
-   * (student AI is billed to a shared company ceiling), so only a literal true counts.
+   * "Let students use AI tools": Build College Lists, Coherence, Activities Build, the scholarship Ask box and the
+   * questionnaire's AI fill for the practice's own students. Unlike the switches above this one is OFF until a
+   * practice turns it on (student AI is billed to a shared company ceiling), so only a literal true counts.
    */
   studentAiTools: boolean;
 };
@@ -97,11 +97,24 @@ const STUDENT_TOOL_MODULES: ReadonlySet<AiModule> = new Set<AiModule>([
   "concierge", // Activities Build
   "college-list", // Build College Lists and its chat bar
   "scholarship-match", // the scholarship Ask box
+  // The questionnaire's AI fill (POST /me/intake/fill): the app calls it only from the student's onboarding and
+  // profile-questions pages (sweep 2026-11-28, X2/A9).
+  "intake-fill",
 ]);
 
 export const isStudentToolModule = (module: AiModule): boolean => STUDENT_TOOL_MODULES.has(module);
 
-const STUDENT_TOOLS_OFF = "Your counselor hasn't turned on AI tools for students yet.";
+/** The two refusals a student's AI can meet, each with a code the app can branch on. */
+export const STUDENT_TOOLS_OFF_CODE = "student_ai_tools_off";
+export const COUNSELOR_NOT_CONNECTED_CODE = "counselor_not_connected";
+const studentToolsOff = () =>
+  new HttpError(403, "Your counselor hasn't turned on AI tools for students yet.", STUDENT_TOOLS_OFF_CODE);
+const counselorNotConnected = () =>
+  new HttpError(
+    403,
+    "Your counselor needs to connect first. AI help opens once your counselor's practice is set up in Meridies.",
+    COUNSELOR_NOT_CONNECTED_CODE
+  );
 
 /** Which Data & privacy switch gates a module, if any. */
 export function aiSwitchFor(module: AiModule): "aiSummaries" | "autoParseDocuments" | null {
@@ -196,35 +209,36 @@ function refuse(module: AiModule, settings: PrivacySettings): void {
 /**
  * Throws when the caller's practice has switched this kind of AI off. A
  * counselor's practice is their own; a student's is their counselor's (a
- * student reaches link digests and submission review), read fail-closed: a
- * student whose practice can't be read gets no gated AI at all. Anyone else
- * (no role yet) gets none of the gated modules either.
+ * student reaches link digests and submission review), read fail-closed.
+ *
+ * A student runs NO AI module, gated or not, without an answer for their practice: no counselor, a counselor
+ * Meridies hasn't approved (or has revoked), or a read that failed all refuse with 403 `counselor_not_connected`.
+ * A student's AI is billed to the shared company ceiling, so an account nobody vouches for (a self-registered
+ * student) must not spend it (sweep 2026-11-28, X2). Anyone else (no role yet) gets none of the gated modules.
  */
 export async function assertAiAllowed(request: FastifyRequest, module: AiModule): Promise<void> {
-  const gated = SUMMARY_MODULES.has(module) || DOCUMENT_MODULES.has(module);
   const role = request.profile?.role;
-  // A student tool module is gated for a student only; everyone else is held (or not) exactly as before.
-  const studentTool = role === "student" && STUDENT_TOOL_MODULES.has(module);
-  if (!gated && !studentTool) return;
+  if (role === "student") {
+    const settings = await ownStudentPracticeSettings(request);
+    refuse(module, settings);
+    // A student tool module is gated for a student only; a counselor's use of it is never held by the switch.
+    if (STUDENT_TOOL_MODULES.has(module) && !settings.studentAiTools) throw studentToolsOff();
+    return;
+  }
+  if (!SUMMARY_MODULES.has(module) && !DOCUMENT_MODULES.has(module)) return;
   if (role === "counselor") {
     const { settings } = await loadPracticeSettings(request);
     refuse(module, settings);
     return;
   }
-  if (role === "student") {
-    const settings = await ownStudentPracticeSettings(request);
-    refuse(module, settings);
-    if (studentTool && !settings.studentAiTools) throw forbidden(STUDENT_TOOLS_OFF);
-    return;
-  }
   throw forbidden("Only counselors and their students can do that");
 }
 
-/** The signed-in student's practice switches, read fail-closed. */
+/** The signed-in student's practice switches, read fail-closed: no answer is 403 `counselor_not_connected`. */
 async function ownStudentPracticeSettings(request: FastifyRequest): Promise<PrivacySettings> {
   const profile = request.profile as { counselor_id?: string | null } | null;
   const settings = await studentPracticeSettings(request.auth.userId, profile?.counselor_id ?? null, request.db);
-  if (!settings) throw forbidden("This AI feature isn't available until your counselor's practice is set up.");
+  if (!settings) throw counselorNotConnected();
   return settings;
 }
 
@@ -236,7 +250,7 @@ async function ownStudentPracticeSettings(request: FastifyRequest): Promise<Priv
 export async function assertStudentAiTools(request: FastifyRequest): Promise<void> {
   if (request.profile?.role !== "student") return;
   const settings = await ownStudentPracticeSettings(request);
-  if (!settings.studentAiTools) throw forbidden(STUDENT_TOOLS_OFF);
+  if (!settings.studentAiTools) throw studentToolsOff();
 }
 
 /** Whether the signed-in student's practice has the tools on. Never throws: any doubt reads off (the app hides them). */

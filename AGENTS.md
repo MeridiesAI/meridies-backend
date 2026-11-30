@@ -1943,8 +1943,12 @@ the database (`20261010*`):
   (`runWebResearch` on `DISCOVERY_MODEL`, module `college-research`, the school's name and town only, no
   student) keeps a URL only when it was cited, seen in the run, reads as a profile, and `checkLink` says
   ok. A catalog school stores it (an empty field only) and `profile_lookup_at`, so a school with no
-  profile isn't searched again for 30 days. 5 an hour per user plus the daily AI quota. A school not in
-  the catalog gets the link back, unstored. Before the migration nothing is remembered.
+  profile isn't searched again for 30 days. 5 an hour per user plus the daily AI budget, a student's at the
+  student limits (`AI_STUDENT_DAILY_*`). A student needs an approved counselor (403 `counselor_not_connected`,
+  `assertAiAllowed`); it is not one of the "Let students use AI tools" switch's tools. A school not in the
+  catalog gets the link back, unstored in the database, and this process remembers the answer (found or not) by
+  the folded name and town for the same 30 days (at most 2,000 schools, lost on restart), so a repeat, by anyone,
+  runs no new search (sweep 2026-11-28, X2). Before the migration a catalog school is not remembered.
 - **Settings is the display name and the theme** (`PATCH /me/settings`). The
   theme defaults to `light` (`20261013000001`); "Device" (`system`) is a
   choice, never the default.
@@ -1978,23 +1982,38 @@ the database (`20261010*`):
 
 ### Students' AI tools (`20261111000020`-`22`)
 
-A student can run Build College Lists, Narrative Coherence, Activities Build and the scholarship Ask box, each the
-counselor's tool with small changes, **only while their practice has switched "Let students use AI tools" on**.
-Decided 2026-11-07 (Brandon), and it replaces the older position that kept students off these tools (the "essay
-restriction" below still holds: nothing here writes essay prose).
+A student can run Build College Lists, Narrative Coherence, Activities Build, the scholarship Ask box and the
+questionnaire's AI fill, each the counselor's tool with small changes, **only while their practice has switched "Let
+students use AI tools" on**. Decided 2026-11-07 (Brandon), and it replaces the older position that kept students off
+these tools (the "essay restriction" below still holds: nothing here writes essay prose).
 
 - **The switch** is `practice_settings.student_ai_tools`, **off by default** (a practice with no row, and every
   existing row, reads off). `lib/practiceSettings.ts` reads it for a student fail-closed (`studentPracticeSettings`:
   no counselor, an unapproved counselor, a read error or an older `my_practice_ai_settings()` all read off), and
   retries its select without the column when the migration isn't applied. `assertAiAllowed` holds a **student** on
-  the four tool modules (`narrative-coherence`, `concierge`, `college-list`, `scholarship-match`: `STUDENT_TOOL_MODULES`),
-  never a counselor; `requireStudentAiTools` / `assertStudentAiTools` gate the routes that spend no model call
-  themselves; `GET /me/ai-tools` answers `{ enabled }` for the app (never an error). Only a firm owner/admin or a solo
-  counselor changes it (`PATCH /settings/privacy { studentAiTools }`).
-- **A lower cap.** A student's daily limits are `AI_STUDENT_DAILY_CALLS` (40) and `AI_STUDENT_DAILY_USD` ($1);
-  `runStructured` passes the caller's role to the budget (`BudgetSubject.role`), so no DB change. The monthly limits and
-  the company ceiling are shared, so many students can still use up the day's ceiling: that is why the switch is off by
-  default. (A combined student-pool line would be the real protection if it is ever on by default.)
+  the five tool modules (`narrative-coherence`, `concierge`, `college-list`, `scholarship-match`, and since
+  2026-11-28 `intake-fill`, `POST /me/intake/fill`, which only the student's onboarding and profile-questions pages
+  call: `STUDENT_TOOL_MODULES`), never a counselor; off is 403 `student_ai_tools_off`. `requireStudentAiTools` /
+  `assertStudentAiTools` gate the routes that spend no model call themselves; `GET /me/ai-tools` answers
+  `{ enabled }` for the app (never an error). Only a firm owner/admin or a solo counselor changes it
+  (`PATCH /settings/privacy { studentAiTools }`).
+- **No approved counselor, no AI** (sweep 2026-11-28, X2/A9). For a student, `assertAiAllowed` reads the practice on
+  **every** module, not only the gated ones: no counselor, an unapproved or revoked one, or a read that failed is 403
+  `counselor_not_connected` ("Your counselor needs to connect first..."), so a self-registered student spends nothing
+  (the school profile lookup, Profile Update and every other ungated module included). A student of an approved
+  counselor still runs the ungated modules (Profile Update, the school profile lookup) whatever the switch says. A
+  counselor's ungated modules read nothing new. `POST /ai/essay-advice` is counselor-only (`requireRole`): no student
+  screen calls it, and its prompt is written for the counselor.
+- **A lower cap.** A student's daily limits are `AI_STUDENT_DAILY_CALLS` (40) and `AI_STUDENT_DAILY_USD` ($1). Every
+  model call a request makes picks its budget subject through `userSubject(userId, role)` (`lib/aiBudget.ts`):
+  `runStructured`, `streamChat`, web research (`researchSubject`), AxIS (`lib/axis/llm.ts`) and the meeting summary's
+  test double. Only a counselor gets the counselor's limits; any other role gets a student's. A job acting for a
+  counselor with no request (`runStructuredUnattended`) keeps `{ userId }`, the counselor's. No DB change.
+  `test/unit/ai-gate-callsites.test.ts` fails on a bare `reserve({ userId ... })`. (Before 2026-11-28 web research
+  passed no role, so a student's school-profile lookup, Sonnet with web search, was charged at the counselor's $10 and
+  300 calls a day.) The monthly limits and the company ceiling are shared, so many students can still use up the
+  day's ceiling: that is why the switch is off by default. (A combined student-pool line would be the real protection
+  if it is ever on by default.)
 - **Build College Lists.** `GET /colleges/list-builder/{schools,defaults}`, `POST /colleges/list-builder` and
   `POST /ai/college-list-chat` accept a student (`requireRoleIn("counselor","student")` + the switch; `resolveStudentId`
   pins them to themselves); `explain` and the alumni-outcome notes stay the counselor's. `POST /colleges/list-builder/add`
@@ -3796,7 +3815,7 @@ notetaker integration stays off; no migration. Tests: `test/unit/transcript-clea
 ### The essay restriction is a hard product constraint
 
 The product stays well clear of writing, or closely approximating, essay prose.
-`/ai/essay-advice` returns bullets only, and so does Narrative Coherence on
+`/ai/essay-advice` (counselor only) returns bullets only, and so does Narrative Coherence on
 the Application page (`routes/applicationAi.ts`), the one v10 surface that
 reads a student's prose: `NO_PROSE_SYSTEM` in, `enforceNoProse()` out.
 
@@ -4234,7 +4253,8 @@ counselor's own practice, or for a student their counselor's
 keyed by the caller's own profile, else `my_practice_ai_settings()` on the
 student's token, `20261024000053`; failing closed without an answer;
 `assertAiAllowed` applies it to every gated module a student reaches,
-submission review included). Students don't see waived recommendation letters, IEP/504 or
+submission review included, and reads it for a student on every other AI module too: no answer is 403
+`counselor_not_connected`, so a student without an approved counselor runs no AI at all). Students don't see waived recommendation letters, IEP/504 or
 counselor-only documents they didn't upload (`documents_student_restricted_select`),
 nor the task-document links of those files (`deliverable_documents_student_restricted_select`),
 nor their names in the activity log (the upload's `progress_events` row omits the filename).

@@ -17,7 +17,7 @@ import type { z } from "zod";
 import { anthropicClient, type AiModule } from "../anthropic.js";
 import { UNTRUSTED_DATA_RULE } from "../context/pack.js";
 import { HttpError } from "../errors.js";
-import { estimatePromptTokens, reserve, settle, usageAfterError, type BudgetSubject, type Hold } from "../aiBudget.js";
+import { estimatePromptTokens, reserve, settle, usageAfterError, userSubject, type BudgetSubject, type Hold } from "../aiBudget.js";
 import { assertAiAllowed } from "../practiceSettings.js";
 import { serviceClient } from "../supabase.js";
 import { emptyUsage, usageFromApi, type CallGate, type MessagesApi, type StreamLike, type Usage } from "./loop.js";
@@ -30,7 +30,7 @@ export function messagesApi(): MessagesApi {
   return { stream: (params, options) => client.beta.messages.stream(params, options) as unknown as StreamLike };
 }
 
-const subjectOf = (request: FastifyRequest): BudgetSubject => ({ userId: request.auth.userId });
+const subjectOf = (request: FastifyRequest): BudgetSubject => userSubject(request.auth.userId, request.profile?.role);
 
 /** How a failed call settles (lib/aiBudget.ts): an HTTP error or a lost connection billed nothing; a stop mid-call may have. */
 const failedUsage = (err: unknown, signal?: AbortSignal): "unused" | null => usageAfterError(err, { signal });

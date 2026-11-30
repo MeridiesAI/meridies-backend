@@ -350,7 +350,9 @@ export default async function aiRoutes(app: FastifyInstance) {
 
   app.post(
     "/essay-advice",
-    { preHandler: [app.authenticate, aiLimit("essay-advice")] },
+    // Counselor-only (sweep 2026-11-28, X2/A9): the advice is written for the counselor, no student screen calls it,
+    // and it sat in no gated module set, so any student (even with no counselor) could spend AI on it.
+    { preHandler: [app.authenticate, requireRole("counselor"), aiLimit("essay-advice")] },
     async (request) => {
       const b = z
         .object({
