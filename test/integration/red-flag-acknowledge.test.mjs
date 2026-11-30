@@ -2,7 +2,7 @@
 // "acknowledged" used to switch off the parent alert their counselor set up, because the sweep escalates only open
 // flags; "acknowledged" stays the counselor's "seen it, don't escalate". Real API, real database (RLS and the
 // red_flags guard trigger included). test/unit/red-flag-acknowledge.test.ts has the same rules on a fake database.
-import { call, check, sql, user } from "./harness.mjs";
+import { call, check, rest, sql, user } from "./harness.mjs";
 import { studentOf } from "./imports-helpers.mjs";
 
 const counselor = await user("ack-guard-counselor");
@@ -30,6 +30,17 @@ for (const status of ["acknowledged", "resolved", "cancelled"]) {
 check("...and their flag is still open and unstamped", (await stateOf(studentTried)) === "open false", await stateOf(studentTried));
 const other = await call(otherStudent.token, "PATCH", `/accountability/red-flags/${studentTried}`, { status: "acknowledged" });
 check("another student is refused the same way (403)", other.status === 403, String(other.status));
+
+// ---- ...and not straight through PostgREST either (20261205000001: no student UPDATE policy, the guard refuses) ----
+for (const status of ["acknowledged", "resolved", "cancelled"]) {
+  const r = await rest(student.token, "PATCH", `/rest/v1/red_flags?id=eq.${studentTried}`, { status }, { Prefer: "return=representation" });
+  const unchanged = (await stateOf(studentTried)) === "open false";
+  check(
+    `PostgREST: the student's own "${status}" changes nothing`,
+    unchanged && (r.status >= 400 || (Array.isArray(r.body) && r.body.length === 0)),
+    `${r.status} ${JSON.stringify(r.body).slice(0, 160)}`
+  );
+}
 
 // ---- The counselor: exactly as before -------------------------------------------------------------------------
 const ack = await call(counselor.token, "PATCH", `/accountability/red-flags/${counselorAcked}`, { status: "acknowledged" });
