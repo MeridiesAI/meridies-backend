@@ -461,7 +461,13 @@ export default async function accountabilityRoutes(app: FastifyInstance) {
     }
   );
 
-  /** Students acknowledge; counselors resolve or cancel. */
+  /**
+   * Counselors acknowledge, resolve or cancel a flag, and each one stops it escalating to the parents: the sweep
+   * escalates only `open` flags, and "acknowledged" is the counselor's "seen it, don't escalate" (AxIS's
+   * update_red_flag says so). A student can't change a flag at all: their "acknowledged" used to switch off the
+   * parent alert their counselor set up, and the app has no student button for it (bug sweep 2026-11-28, A8).
+   * Refused before the flag is read, so the answer says nothing about it.
+   */
   app.patch(
     "/red-flags/:id",
     { preHandler: [app.authenticate, limit("redflags:update", 120, 60)] },
@@ -472,6 +478,10 @@ export default async function accountabilityRoutes(app: FastifyInstance) {
         .strict()
         .parse(request.body);
 
+      if (request.profile.role === "student") {
+        throw forbidden("Only your counselor can change a red flag");
+      }
+
       const { data: existing } = await request.db
         .from("red_flags")
         .select("student_id")
@@ -479,15 +489,7 @@ export default async function accountabilityRoutes(app: FastifyInstance) {
         .maybeSingle();
       if (!existing) throw notFound();
 
-      const isStudent = request.profile.role === "student";
-      if (isStudent) {
-        if (existing.student_id !== request.auth.userId) throw forbidden();
-        if (b.status !== "acknowledged") {
-          throw forbidden("Only your counselor can close a red flag");
-        }
-      } else {
-        await resolveStudentId(request, existing.student_id as string, "edit");
-      }
+      await resolveStudentId(request, existing.student_id as string, "edit");
 
       const update: Record<string, unknown> = { status: b.status };
       if (b.status === "acknowledged") update.acknowledged_at = new Date().toISOString();

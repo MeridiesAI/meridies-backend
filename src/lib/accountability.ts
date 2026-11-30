@@ -482,6 +482,8 @@ export async function runEscalationSweep(
   const now = new Date().toISOString();
   if (opts.studentIds && opts.studentIds.length === 0) return { escalated: 0, skipped: [] };
 
+  // Open flags only: "acknowledged" is the counselor's "seen it, don't escalate", and the API lets only a counselor
+  // set it (routes/accountability.ts, bug sweep 2026-11-28, A8). Escalated, resolved and cancelled flags are done.
   let query = ctx.db
     .from("red_flags")
     .select("*")
