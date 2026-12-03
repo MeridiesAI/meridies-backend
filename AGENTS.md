@@ -35,7 +35,7 @@ src/
 ├── lib/
 │   ├── supabase.ts        # userClient (RLS applies) / serviceClient (bypasses)
 │   ├── access.ts          # counselor approval: the one definition (request gate + jobs)
-│   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required
+│   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261205000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
 │   ├── guards.ts          # requireRole, assertCanView/EditStudent, resolveStudentId
 │   ├── collection.ts      # generates the student-scoped CRUD routes
@@ -430,6 +430,19 @@ Two things the database enforces that the API must not be trusted to:
   The review link's token is stored only as a hash: the delivery record keeps
   the email without its link (`sendEmail`'s `recordText`), and request logs
   drop the token (`lib/requestLog.ts`).
+
+- **Two-step login is enforced in the API and the database** (bug sweep 2026-11-28, P1; `lib/mfaGate.ts`,
+  `20261205000002`). A password or Google sign-in is an `aal1` token; once a user has a VERIFIED factor, only an
+  `aal2` token (the 6-digit code checked) opens anything. The API answers 401 `mfa_required` in `authenticate`,
+  before the profile read (the app sends that to `/login/two-step`). The database has the same rule,
+  `private.mfa_satisfied(viewer)`, in two places: `private.account_open` (so every table's and `storage.objects`'
+  restrictive `approval_gate` hides everything from that token, like a pending counselor) and PostgREST's
+  pre-request check `request_guard.check` (`authenticator`'s `pgrst.db_pre_request`), which answers HTTP 401
+  `mfa_required` (SQLSTATE PT401) before any table or function runs, because SECURITY DEFINER functions skip table
+  policies. It lives in its own schema because anon must be able to run it and has no USAGE on `private`. Anon, the
+  service role, users without a verified factor and aal2 tokens are unaffected. **A migration that sets another
+  `pgrst.db_pre_request` must call `request_guard.check()` from it**; `20261205000002` refuses to overwrite one it
+  didn't set. Tests: `test/unit/mfa-gate.test.ts`, `test/integration/mfa-required.test.mjs`.
 
 ### Three rules the schema encodes, and why they are not the obvious shape
 

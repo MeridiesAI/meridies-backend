@@ -3,7 +3,7 @@
 // is "bad_token"; an outage throws; answers are cached for the TTL and never across users.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hasVerifiedFactor, MfaGate, tokenAal, type FactorLookup } from "../../src/lib/mfaGate.js";
+import { hasVerifiedFactor, isMfaRejectedByDatabase, MfaGate, tokenAal, type FactorLookup } from "../../src/lib/mfaGate.js";
 
 const U = "11111111-1111-4111-8111-111111111111";
 const V = "22222222-2222-4222-8222-222222222222";
@@ -82,4 +82,12 @@ test("answers are reused for the TTL, per user, then asked again", async () => {
   g.evict(U);
   answers[U] = { kind: "ok", verified: false };
   assert.equal(await g.check(U, "t", { aal: "aal1" }), "ok", "evict forgets");
+});
+
+test("isMfaRejectedByDatabase: only the pre-request check's own refusal (PT401, mfa_required)", () => {
+  assert.equal(isMfaRejectedByDatabase({ code: "PT401", message: "mfa_required" }), true);
+  assert.equal(isMfaRejectedByDatabase({ code: "PT401", message: "something else" }), false);
+  assert.equal(isMfaRejectedByDatabase({ code: "PGRST301", message: "mfa_required" }), false);
+  assert.equal(isMfaRejectedByDatabase(null), false);
+  assert.equal(isMfaRejectedByDatabase(undefined), false);
 });

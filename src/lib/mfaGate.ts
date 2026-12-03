@@ -11,6 +11,10 @@
  * refused with 401 `mfa_required`; the app sends that person to the code page.
  * Users without a verified factor are unaffected.
  *
+ * The database enforces the same rule (20261205000002: `private.account_open` in every table's and file's
+ * approval_gate policy, and a PostgREST pre-request check for functions), so a token the API refuses opens
+ * nothing through PostgREST or Storage either.
+ *
  * Whether a user has a verified factor is asked of Supabase Auth with the
  * caller's own token (`GET /auth/v1/user` lists their factors), and kept for
  * `ttlMs`. Only `aal1` tokens ever ask. A stale "no factor" only lasts that
@@ -75,6 +79,14 @@ export class MfaGate {
   evict(userId: string): void {
     this.cache.evict(userId);
   }
+}
+
+/**
+ * The database's own refusal of such a token (20261205000002: `request_guard.check`, PostgREST's pre-request
+ * check, raises SQLSTATE PT401 with the message `mfa_required`).
+ */
+export function isMfaRejectedByDatabase(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  return error?.code === "PT401" && error.message === MFA_REQUIRED;
 }
 
 /** A user object from Supabase Auth: does it list a verified factor? */

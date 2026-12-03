@@ -40,7 +40,7 @@ import { blockedAsParent, blockedAsPending } from "../lib/access.js";
 import { authUnavailable, isTokenFault, isTokenRejectedByDatabase } from "../lib/authFaults.js";
 import { touchLastActive } from "../lib/inactivityAlerts.js";
 import { accountPending, HttpError, parentAccount, unauthorized } from "../lib/errors.js";
-import { hasVerifiedFactor, MFA_FACTOR_CACHE_MS, MFA_REQUIRED, MfaGate, type FactorLookup } from "../lib/mfaGate.js";
+import { hasVerifiedFactor, isMfaRejectedByDatabase, MFA_FACTOR_CACHE_MS, MFA_REQUIRED, MfaGate, type FactorLookup } from "../lib/mfaGate.js";
 import { ProfileCache } from "../lib/profileCache.js";
 import type { AuthProfile } from "../lib/serialize.js";
 
@@ -136,6 +136,19 @@ export default fp(async (app) => {
     // let no request that follows reuse what was read before the change.
     if (!isRead(request.method)) profiles.evict(userId);
 
+    // Two-step login (bug sweep 2026-11-28, P1): a password-only (aal1) token of a user with a verified factor opens
+    // nothing. Asked BEFORE the profile read: the database refuses that token too (20261205000002's pre-request
+    // check), and a refused profile read would otherwise read as "session expired" instead of "enter your code".
+    let verdict;
+    try {
+      verdict = await mfa.check(userId, token, { aal: payload.aal });
+    } catch (err) {
+      request.log.error({ err }, "could not read the user's sign-in factors");
+      throw authUnavailable("We couldn't check your sign-in just now. Try again.");
+    }
+    if (verdict === "bad_token") throw unauthorized("Your session has expired. Sign in again.");
+    if (verdict === "mfa_required") throw mfaRequired();
+
     // The role lives in the database, not the token — a token minted before a
     // role change would otherwise keep its old permissions. Keyed by the
     // token's verified subject, never by anything the client sent.
@@ -158,6 +171,8 @@ export default fp(async (app) => {
     } catch (err) {
       const cause = err instanceof ProfileReadFailed ? err.error : err;
       request.log.error({ err: cause }, "failed to load profile for authenticated user");
+      // The database's two-step check refused it (a factor verified since the gate's cached answer).
+      if (err instanceof ProfileReadFailed && isMfaRejectedByDatabase(err.error)) throw mfaRequired();
       // PostgREST itself refused the token (expired between our check and its own): still a bad session.
       if (err instanceof ProfileReadFailed && isTokenRejectedByDatabase(err.error)) {
         throw unauthorized("Your session has expired. Sign in again.");
@@ -165,18 +180,6 @@ export default fp(async (app) => {
       // The token is good and the database didn't answer: an outage, not a sign-out.
       throw authUnavailable("We couldn't load your account just now. Try again.");
     }
-    // Two-step login (bug sweep 2026-11-28, P1): a password-only (aal1) token of a user with a verified
-    // factor opens nothing. Asked after the profile read, so an outage there still answers 503 first.
-    let verdict;
-    try {
-      verdict = await mfa.check(userId, token, { aal: payload.aal });
-    } catch (err) {
-      request.log.error({ err }, "could not read the user's sign-in factors");
-      throw authUnavailable("We couldn't check your sign-in just now. Try again.");
-    }
-    if (verdict === "bad_token") throw unauthorized("Your session has expired. Sign in again.");
-    if (verdict === "mfa_required") throw mfaRequired();
-
     if (!profile) {
       // The auth user exists but handle_new_user never landed a profile row.
       throw unauthorized("Your account isn't set up yet. Sign in again.");
