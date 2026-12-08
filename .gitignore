@@ -6,3 +6,6 @@ dist
 .DS_Store
 supabase/.temp/
 perf-roster.json
+
+# Signed terms exports (names and emails)
+terms-signatures/

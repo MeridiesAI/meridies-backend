@@ -20,6 +20,7 @@
     "test:imports-load": "node test/integration/imports-load.mjs",
     "test:caseload-load": "node test/integration/caseload-transfer-load.mjs",
     "test:perf": "node test/integration/perf-roster.mjs",
+    "terms:export": "node scripts/terms/export.mjs",
     "seed:e2e": "node scripts/seed/e2e-stack.mjs",
     "ingest:features": "tsx scripts/ingest/college-features.ts",
     "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts"

@@ -5610,3 +5610,11 @@ coherent step that builds on its own (a migration with its route, one screen,
 one fix). A PR the size of the v10 sync (around 20k lines) carries at least 25
 to 40 commits, never one. Squash merge still gives `main` one commit; the steps
 are for whoever reviews the PR.
+
+## Signed platform terms (20261207000001)
+
+`POST /terms/accept` with `signerName` stores the typed name and the whole signed document on
+`platform_terms_acceptances` (`lib/termsDocument.ts`). The text is `legal/<TERMS_VERSION>/`, a copy of
+meridies-landing's `content/legal/`: when the website's text changes, add a new version folder and bump
+`TERMS_VERSION`. The team reads signatures in the Supabase table editor or exports them with
+`npm run terms:export`. A deleted account keeps its record (`user_id` becomes null).
