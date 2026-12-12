@@ -23,6 +23,9 @@
  * code "account_pending") unless the route sets config.allowPending, and a
  * parent account (403, code "parent_account") unless it sets config.allowParent.
  *
+ * A password-only (`aal1`) token of a user who has two-step login on answers
+ * 401 code "mfa_required" (lib/mfaGate.ts): the app sends them to the code page.
+ *
  * Only a token that is no good answers 401. A key set that can't be fetched or
  * a profile read that fails is an outage: 503, code "auth_unavailable"
  * (lib/authFaults.ts), because the app signs a person out on a 401.
@@ -36,7 +39,8 @@ import { userClient } from "../lib/supabase.js";
 import { blockedAsParent, blockedAsPending } from "../lib/access.js";
 import { authUnavailable, isTokenFault, isTokenRejectedByDatabase } from "../lib/authFaults.js";
 import { touchLastActive } from "../lib/inactivityAlerts.js";
-import { accountPending, parentAccount, unauthorized } from "../lib/errors.js";
+import { accountPending, HttpError, parentAccount, unauthorized } from "../lib/errors.js";
+import { hasVerifiedFactor, isMfaRejectedByDatabase, MFA_FACTOR_CACHE_MS, MFA_REQUIRED, MfaGate, type FactorLookup } from "../lib/mfaGate.js";
 import { ProfileCache } from "../lib/profileCache.js";
 import type { AuthProfile } from "../lib/serialize.js";
 
@@ -44,6 +48,24 @@ const ISSUER = `${env.SUPABASE_URL}/auth/v1`;
 const JWKS = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`));
 
 const profiles = new ProfileCache<AuthProfile>({ ttlMs: authProfileCacheMs });
+
+/** Asks Supabase Auth, with the caller's own token, whether they have a verified second factor. */
+async function loadFactors(_userId: string, token: string): Promise<FactorLookup> {
+  const { data, error } = await userClient(token).auth.getUser(token);
+  if (error) {
+    // 401/403: Auth refused the token itself (a revoked session); anything else is an outage.
+    if (error.status === 401 || error.status === 403) return { kind: "bad_token" };
+    throw error;
+  }
+  return { kind: "ok", verified: hasVerifiedFactor(data.user) };
+}
+
+// Cached like the profile row: only a process started as production keeps answers (MFA_FACTOR_CACHE_MS).
+const mfa = new MfaGate({ load: loadFactors, ttlMs: process.env.NODE_ENV === "production" ? MFA_FACTOR_CACHE_MS : 0 });
+
+/** 401 with a code the app sends to the 6-digit code page instead of signing the person out. */
+const mfaRequired = () =>
+  new HttpError(401, "Enter the 6-digit code from your authenticator app to finish signing in.", MFA_REQUIRED);
 
 /**
  * Forget a user's cached profile row, so their next request reads it again.
@@ -114,6 +136,19 @@ export default fp(async (app) => {
     // let no request that follows reuse what was read before the change.
     if (!isRead(request.method)) profiles.evict(userId);
 
+    // Two-step login (bug sweep 2026-11-28, P1): a password-only (aal1) token of a user with a verified factor opens
+    // nothing. Asked BEFORE the profile read: the database refuses that token too (20261205000002's pre-request
+    // check), and a refused profile read would otherwise read as "session expired" instead of "enter your code".
+    let verdict;
+    try {
+      verdict = await mfa.check(userId, token, { aal: payload.aal });
+    } catch (err) {
+      request.log.error({ err }, "could not read the user's sign-in factors");
+      throw authUnavailable("We couldn't check your sign-in just now. Try again.");
+    }
+    if (verdict === "bad_token") throw unauthorized("Your session has expired. Sign in again.");
+    if (verdict === "mfa_required") throw mfaRequired();
+
     // The role lives in the database, not the token — a token minted before a
     // role change would otherwise keep its old permissions. Keyed by the
     // token's verified subject, never by anything the client sent.
@@ -136,6 +171,8 @@ export default fp(async (app) => {
     } catch (err) {
       const cause = err instanceof ProfileReadFailed ? err.error : err;
       request.log.error({ err: cause }, "failed to load profile for authenticated user");
+      // The database's two-step check refused it (a factor verified since the gate's cached answer).
+      if (err instanceof ProfileReadFailed && isMfaRejectedByDatabase(err.error)) throw mfaRequired();
       // PostgREST itself refused the token (expired between our check and its own): still a bad session.
       if (err instanceof ProfileReadFailed && isTokenRejectedByDatabase(err.error)) {
         throw unauthorized("Your session has expired. Sign in again.");
