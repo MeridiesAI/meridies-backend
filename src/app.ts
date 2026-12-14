@@ -1,5 +1,7 @@
 import { AlertTracker, alertText, kindOf } from "./lib/opsAlerts.js";
 import { escapeHtml, sendEmail } from "./lib/email.js";
+import compress from "@fastify/compress";
+import { COMPRESS_OPTIONS } from "./lib/compression.js";
 import cors from "@fastify/cors";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
@@ -180,6 +182,8 @@ export function buildApp() {
     exposedHeaders: ["X-Total-Count", "X-Next-Cursor"],
     maxAge: 600,
   });
+  // JSON answers over 1 KB go out compressed; event streams never (lib/compression.ts).
+  app.register(compress, COMPRESS_OPTIONS);
   app.register(rateLimitPlugin);
   // Interactive API reference at /docs (spec at /docs/json). Registered before
   // the routes so every route lands in the spec. Most routes validate with zod
