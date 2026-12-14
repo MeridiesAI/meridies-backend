@@ -159,6 +159,16 @@ test("relative dates", () => {
   assert.equal(parseWindow("tomorrow", NOW)?.to, "2026-10-12");
 });
 
+test("this weekend runs through Sunday, and on a Sunday it is today alone", () => {
+  const at = (day: string) => parseWindow("what's due this weekend", new Date(`${day}T15:00:00Z`));
+  assert.deepEqual(at("2026-10-07"), { from: "2026-10-07", to: "2026-10-11", label: "this weekend" }, "Wednesday");
+  assert.deepEqual(at("2026-10-09"), { from: "2026-10-09", to: "2026-10-11", label: "this weekend" }, "Friday");
+  assert.deepEqual(at("2026-10-10"), { from: "2026-10-10", to: "2026-10-11", label: "this weekend" }, "Saturday");
+  // Was 2026-10-11 to 2026-10-18: the whole of next week, labelled "this weekend".
+  assert.deepEqual(parseWindow("what's due this weekend", NOW), { from: "2026-10-11", to: "2026-10-11", label: "this weekend" }, "Sunday");
+  assert.deepEqual(at("2026-10-12"), { from: "2026-10-12", to: "2026-10-18", label: "this weekend" }, "Monday");
+});
+
 test("Jaro-Winkler", () => {
   assert.equal(jaroWinkler("sophia", "sophia"), 1);
   assert.ok(jaroWinkler("sofia", "sophia") > 0.85);
