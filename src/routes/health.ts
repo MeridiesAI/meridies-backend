@@ -36,7 +36,38 @@ async function schemaPresent(log: FastifyInstance["log"]): Promise<boolean> {
   return schemaInFlight;
 }
 
+/**
+ * Railway's deploy healthcheck (railway.json). Stricter than "is the process up", looser than /health: a build is
+ * refused only when the schema probe CONFIRMS something it needs is missing (an unapplied migration). An unreachable
+ * or hanging database is inconclusive and lets the build go live, so a database outage can't also block shipping a
+ * fix (2026-12-14: the cron-alert fix could not deploy while Supabase was down because /health answered 503).
+ * Answers within about 3 seconds either way. Monitors should keep watching /health.
+ */
+const DEPLOY_SCHEMA_WAIT_MS = 3000;
+let deploySchemaConfirmed = false;
+
+async function schemaConfirmedMissing(log: FastifyInstance["log"]): Promise<string[] | null> {
+  if (deploySchemaConfirmed || schemaOk) return null;
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), DEPLOY_SCHEMA_WAIT_MS).unref());
+  const missing = await Promise.race([missingSchema(serviceClient() ?? anonClient()).catch(() => null), timeout]);
+  if (missing === null) {
+    log.warn("deploy healthcheck: schema probe inconclusive (database unreachable?); letting the build go live");
+    return null;
+  }
+  if (missing.length === 0) {
+    deploySchemaConfirmed = true;
+    return null;
+  }
+  log.error({ missing }, "deploy healthcheck: the database is missing what this build needs. Apply the migration.");
+  return missing;
+}
+
 export default async function healthRoutes(app: FastifyInstance) {
+  app.get("/health/deploy", async (_request, reply) => {
+    const missing = await schemaConfirmedMissing(app.log);
+    return reply.code(missing ? 503 : 200).send({ status: missing ? "schema_missing" : "ok" });
+  });
+
   app.get("/health", async (_request, reply) => {
     const [database, schema, anthropic] = await Promise.all([
       databaseReachable(app.log),
