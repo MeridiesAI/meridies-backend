@@ -23,6 +23,7 @@
     "terms:export": "node scripts/terms/export.mjs",
     "seed:e2e": "node scripts/seed/e2e-stack.mjs",
     "ingest:features": "tsx scripts/ingest/college-features.ts",
+    "billing:link": "tsx --env-file-if-exists=.env scripts/billing/link-customers.ts",
     "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts"
   },
   "dependencies": {
