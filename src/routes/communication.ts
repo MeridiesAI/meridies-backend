@@ -61,12 +61,12 @@ import {
   planSend,
   recordOutcome,
   recordReferralAsk,
-  requireCronSecret,
   resolveRecipients,
   suggestionsFor,
   type MessageRow,
 } from "../lib/studentMessages.js";
 import { dispatchParentAlerts } from "../lib/parentAlertDispatch.js";
+import { cronErrorHandler, cronGate } from "../lib/cronGuard.js";
 import { sendStudentReminders } from "../lib/studentReminders.js";
 import { runWeeklyDigest } from "../lib/weeklyDigest.js";
 import { serviceClient } from "../lib/supabase.js";
@@ -728,7 +728,8 @@ export default async function communicationRoutes(app: FastifyInstance) {
   app.post(
     "/internal/dispatch",
     {
-      preHandler: [requireCronSecret],
+      preHandler: [cronGate],
+      errorHandler: cronErrorHandler,
       config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     },
     async (request, reply) => {
