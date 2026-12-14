@@ -99,7 +99,7 @@ export async function insertInvitation(
     .eq("counselor_id", request.auth.userId)
     .eq("email", email)
     .eq("status", "pending")
-    .select("id");
+    .select("id, full_name");
   if (supersedeError) throw fromPostgrest(supersedeError);
 
   const token = newInviteToken();
@@ -128,12 +128,17 @@ export async function insertInvitation(
     ({ data, error } = await insert(base));
   }
   if (error) throw fromPostgrest(error);
-  // Documents the counselor staged on the invitation this one replaces come along.
-  const supersededIds = (superseded ?? []).map((r) => String((r as Row).id));
+  // What the counselor staged (files) and drafted (info) on the invitation this one replaces follows a Resend or
+  // the same name, never a sibling at the same address.
+  const supersededRows = ((superseded ?? []) as Row[]).map((r) => ({
+    id: String(r.id),
+    full_name: typeof r.full_name === "string" ? r.full_name : null,
+  }));
+  const supersededIds = supersededRows.map((r) => r.id);
   const newId = String((data as unknown as Row).id);
-  await moveStagedDocuments(request, supersededIds, newId);
-  // What the counselor drafted follows a Resend or the same name, never a sibling at the same address.
-  await carryInvitationInfo(request, supersededIds, newId, input.fullName ?? null, input.resendOf);
+  const newFullName = input.fullName ?? null;
+  await moveStagedDocuments(request, supersededRows, newId, { newFullName, resendOf: input.resendOf });
+  await carryInvitationInfo(request, supersededIds, newId, newFullName, input.resendOf);
   return { row: data as unknown as Row, token };
 }
 

@@ -124,6 +124,9 @@ const REVIEWED = [
   // never replacing what a school has. Queued from GET /colleges/media inside a signed-in request, bounded by a
   // small in-process queue and a week between tries per school.
   "lib/collegeMediaLookup.ts",
+  // lib/dbProbe.ts: /health's HEAD probe of the public catalog (colleges), moved here to share with the cron gate.
+  // No rows are read and nothing about any account is returned.
+  "lib/dbProbe.ts",
   // lib/studentToCounselor.ts: inside a student's own request (authenticate + requireRole("student")): reads the
   // address of the caller's own counselor (profiles.counselor_id from the row authenticate loaded, never a request
   // value) after asking isCounselorApproved, and writes or reads only inbound_messages rows keyed by the caller's id.
@@ -178,6 +181,10 @@ const REVIEWED = [
   // a stored reference is honoured only inside the row's own student folder. Nothing is written. routes/auth.ts
   // (listed below) does the same for the caller's own row in GET and PATCH /auth/me.
   "routes/students.ts",
+  // routes/outcomes.ts: GET /alumni, GET/PATCH /alumni/:id hand the service client to signAvatarUrls (alumAvatars) to
+  // sign read URLs for the photos of exactly the alumni rows the caller's own RLS query returned, as routes/students.ts
+  // does for the roster. Nothing is written.
+  "routes/outcomes.ts",
   // lib/driveExport.ts: only the DRIVE_EXPORT_FAKE test double (refused at boot outside development/test) reads the
   // caller's own integration_tokens row (scopes and account email, keyed on the caller's id from the approved
   // counselor's request, never decrypted) to stand in for Google. The real client goes through lib/oauth.ts.

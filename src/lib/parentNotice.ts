@@ -10,6 +10,11 @@
  * corrected, gets nothing new; a changed email is a new address and gets one. An address this student's messages
  * already bounced at (or that marked one as spam) gets none.
  *
+ * Nothing checks that the address is really the student's parent, so the email is built not to be worth abusing (bug
+ * sweep 2026-11-28, R1-1): the student and the parent are named by a safe first name only (`safeFirstName`: letters,
+ * no domain, link or address), and one inbox gets at most `PARENT_NOTICES_PER_ADDRESS_PER_DAY` a day across every
+ * student (`recipientCapKey`), on top of the student's own `PARENT_NOTICES_PER_DAY`.
+ *
  * It invites the parent to make a parent account (20261123000002): a "Create your parent account" button to a
  * tokenized /join-parent link the API mints for the student (`mintParentInvite` with the student's own id: the
  * database lets a student do it for their own parent only, and only the service role may record a token, so the
@@ -26,7 +31,7 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { env } from "../env.js";
 import { brandedEmail, brandedText, sendEmail } from "./email.js";
-import { normEmail } from "./parentCopy.js";
+import { normEmail, safeFirstName } from "./parentCopy.js";
 import { replyAddressFor } from "./replyRouting.js";
 import { serviceClient } from "./supabase.js";
 import { consumeRateLimit } from "./limits.js";
@@ -38,12 +43,31 @@ type Log = { warn: (obj: unknown, msg?: string) => void; error: (obj: unknown, m
 export const PARENT_NOTICE_TEMPLATE = "parent-added";
 /** Notices one student's additions may send in a day (4 parents, a few corrected addresses). */
 export const PARENT_NOTICES_PER_DAY = 8;
+/**
+ * Notices one inbox may get in a day, whichever students add it (bug sweep 2026-11-28, R1-1): sign-up is open, so the
+ * per-student cap alone lets throwaway accounts pile notices on one address. Three covers triplets added on one day.
+ */
+export const PARENT_NOTICES_PER_ADDRESS_PER_DAY = 3;
 
 export type NoticeOutcome = "sent" | "already_sent" | "not_sent";
 
-const firstWord = (name: string | null | undefined): string => (name ?? "").trim().split(/\s+/)[0] ?? "";
 /** A name as it goes into an email: one line, no more than 80 characters. */
 const oneLine = (s: string | null | undefined, max = 80): string => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/**
+ * The limiter key for one inbox: a +tag dropped (and at Gmail the dots, which Gmail ignores), so aliases of one inbox
+ * share one count, then hashed, so the counter table never holds an address. Pure.
+ */
+export function recipientCapKey(email: string): string {
+  const e = email.trim().toLowerCase();
+  const at = e.lastIndexOf("@");
+  let local = at > 0 ? e.slice(0, at) : e;
+  let domain = at > 0 ? e.slice(at + 1) : "";
+  local = local.split("+")[0] || local;
+  if (domain === "googlemail.com") domain = "gmail.com";
+  if (domain === "gmail.com") local = local.replace(/\./g, "");
+  return `parent-notice-to:${createHash("sha256").update(`${local}@${domain}`).digest("hex").slice(0, 32)}`;
+}
 
 export type ParentNoticeCopy = {
   studentName: string;
@@ -54,7 +78,11 @@ export type ParentNoticeCopy = {
   invite?: { kind: "join" | "signin"; url: string } | null;
 };
 
-/** What the parent reads. Pure. */
+/**
+ * What the parent reads. Pure. It goes to whatever address the student typed, so the student and the parent are named
+ * only by `safeFirstName` (bug sweep 2026-11-28, R1-1): never the free-text display name, which once carried
+ * "ACTION REQUIRED: verify your Meridies account at ..." into the subject. With nothing usable it says "A student".
+ */
 export function parentAddedEmail(c: ParentNoticeCopy): {
   subject: string;
   heading: string;
@@ -62,23 +90,25 @@ export function parentAddedEmail(c: ParentNoticeCopy): {
   footnote: string;
   cta?: { label: string; url: string };
 } {
-  const student = oneLine(c.studentName) || "Your child";
-  const studentFirst = firstWord(student) || student;
-  const parentFirst = firstWord(oneLine(c.parentName));
+  const first = safeFirstName(c.studentName);
+  /** Starting a sentence, and inside one. */
+  const student = first || "A student";
+  const them = first || "the student";
+  const parentFirst = safeFirstName(c.parentName);
   const counselor = oneLine(c.counselorName) || null;
   return {
     subject: `${student} added you as a parent on Meridies`,
-    heading: `${studentFirst} added you on Meridies`,
+    heading: `${student} added you on Meridies`,
     paragraphs: [
       parentFirst ? `Dear ${parentFirst},` : "Hello,",
       `${student} added you as a parent on Meridies, where they and their counselor keep track of college applications.`,
       counselor
-        ? `${counselor} is ${studentFirst}'s counselor and may email you updates about ${studentFirst}'s college applications.`
-        : `Once ${studentFirst} connects with a counselor on Meridies, the counselor may email you updates about ${studentFirst}'s college applications.`,
+        ? `${counselor} is ${them}'s counselor and may email you updates about ${them}'s college applications.`
+        : `Once ${them} connects with a counselor on Meridies, the counselor may email you updates about ${them}'s college applications.`,
       ...(c.invite?.kind === "join"
-        ? [whatParentsSee(studentFirst, counselor), `Create your parent account with the button below. The link works for ${INVITE_DAYS} days and only once.`]
+        ? [whatParentsSee(them, counselor), `Create your parent account with the button below. The link works for ${INVITE_DAYS} days and only once.`]
         : c.invite?.kind === "signin"
-          ? [`${studentFirst} is on your Meridies parent view now. Sign in to see where things stand.`]
+          ? [`${student} is on your Meridies parent view now. Sign in to see where things stand.`]
           : ["There's nothing to sign up for and nothing you need to do."]),
     ],
     ...(c.invite ? { cta: { label: c.invite.kind === "join" ? "Create your parent account" : "Open your parent view", url: c.invite.url } } : {}),
@@ -125,6 +155,8 @@ export type SendParentNoticeArgs = {
     send?: typeof sendEmail;
     replyTo?: (counselorId: string, studentId: string, guardianId: string) => Promise<string | undefined>;
     withinDailyCap?: (studentId: string) => Promise<boolean>;
+    /** Given `recipientCapKey(email)`. */
+    withinAddressCap?: (key: string) => Promise<boolean>;
   };
 };
 
@@ -166,6 +198,15 @@ export async function sendParentNotice(a: SendParentNoticeArgs): Promise<NoticeO
       : await consumeRateLimit(`parent-notice:${a.studentId}`, PARENT_NOTICES_PER_DAY, 86_400);
     if (!withinCap) {
       a.log?.warn({ studentId: a.studentId }, "parent notice skipped: daily cap reached");
+      return "not_sent";
+    }
+    // After the student's own cap, so a student past it can't use up an inbox's count for others.
+    const addressKey = recipientCapKey(email);
+    const addressOk = a.deps?.withinAddressCap
+      ? await a.deps.withinAddressCap(addressKey)
+      : await consumeRateLimit(addressKey, PARENT_NOTICES_PER_ADDRESS_PER_DAY, 86_400);
+    if (!addressOk) {
+      a.log?.warn({ studentId: a.studentId }, "parent notice skipped: that address has had its notices for today");
       return "not_sent";
     }
 

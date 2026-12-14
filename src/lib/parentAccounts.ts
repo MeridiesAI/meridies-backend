@@ -10,6 +10,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { env } from "../env.js";
 import { deliveryReason, type InviteDelivery } from "./inviteDelivery.js";
+import { safeFirstName } from "./parentCopy.js";
 
 type Row = Record<string, unknown>;
 
@@ -61,11 +62,13 @@ export type InviteEmailCopy = {
   url: string;
 };
 
-/** The counselor's "Invite to Meridies" (and Resend). Pure. */
+/**
+ * The counselor's "Invite to Meridies" (and Resend). Pure. The address may be one the student typed, so the student
+ * and the parent are named by `safeFirstName` only, as in the student's own notice (bug sweep 2026-11-28, R1-1).
+ */
 export function parentInviteEmail(c: InviteEmailCopy) {
-  const student = oneLine(c.studentName) || "Your child";
-  const first = firstWord(student) || student;
-  const parentFirst = firstWord(oneLine(c.parentName));
+  const first = safeFirstName(c.studentName) || "Your child";
+  const parentFirst = safeFirstName(c.parentName);
   const counselor = oneLine(c.counselorName) || null;
   const who = counselor ?? `${first}'s counselor`;
   return {

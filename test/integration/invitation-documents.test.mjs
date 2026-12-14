@@ -94,3 +94,40 @@ const viaApi = await call(c.token, "GET", `/files/documents?studentId=${s.id}`);
 check("the counselor lists it through Files", viaApi.status === 200 && viaApi.body.some((d) => d.filename === "transcript.pdf"), `${viaApi.status}`);
 const lateAdd = await call(c.token, "POST", `/invites/${newId}/documents`, { storagePath: pathFor(newId, "after.pdf"), filename: "after.pdf" });
 check("after they join, staging answers 409 so the app uses their folder", lateAdd.status === 409 && lateAdd.body?.code === "invitation_accepted", `${lateAdd.status} ${JSON.stringify(lateAdd.body).slice(0, 120)}`);
+
+// ---- a sibling at the same address (bug sweep 2026-11-28, A1) ---------------------------------------------------
+// Parents often share one address. Mia's transcript is staged on her invitation; inviting her brother Leo at the same
+// address revokes Mia's invitation, and her file must stay on it, never go to Leo.
+const family = await user("invdoc-family", "student");
+const familyEmail = await one(`select email from public.profiles where id = '${family.id}'`);
+const mia = await call(c.token, "POST", "/invites", { email: familyEmail, fullName: "Mia Chen" });
+check("Mia is invited at the family address", mia.status === 201, `${mia.status} ${JSON.stringify(mia.body).slice(0, 120)}`);
+const miaPath = pathFor(mia.body?.id, "mia-transcript.pdf");
+await upload(c, miaPath);
+const miaDoc = await call(c.token, "POST", `/invites/${mia.body?.id}/documents`, { storagePath: miaPath, filename: "mia-transcript.pdf", kind: "transcript" });
+check("Mia's transcript is staged", miaDoc.status === 201, `${miaDoc.status}`);
+
+// A second send with the same name (any spacing or case) is the same student: her file follows it.
+const miaAgain = await call(c.token, "POST", "/invites", { email: familyEmail, fullName: "mia   CHEN" });
+const miaId = miaAgain.body?.id;
+check("a second send to Mia makes a new invitation", miaAgain.status === 201 && Boolean(miaId) && miaId !== mia.body?.id, `${miaAgain.status}`);
+check("...and her staged file follows it", (await count(`select count(*) from public.invitation_documents where invitation_id = '${miaId}'`)) === 1);
+
+// Leo at the same address: Mia's invitation is revoked and her file stays on it.
+const leo = await call(c.token, "POST", "/invites", { email: familyEmail, fullName: "Leo Chen" });
+const leoId = leo.body?.id;
+check("Leo is invited at the same address", leo.status === 201 && Boolean(leoId), `${leo.status} ${JSON.stringify(leo.body).slice(0, 120)}`);
+check("...Mia's invitation is revoked", (await one(`select status from public.invitations where id = '${miaId}'`)) === "revoked");
+check("...her file stays on it", (await count(`select count(*) from public.invitation_documents where invitation_id = '${miaId}'`)) === 1);
+check("...and none moves to Leo's", (await count(`select count(*) from public.invitation_documents where invitation_id = '${leoId}'`)) === 0);
+const leoBuilding = await call(c.token, "GET", "/invites/building");
+const leoCard = Array.isArray(leoBuilding.body) ? leoBuilding.body.find((b) => b.id === leoId) : null;
+check("Leo's Building card counts no files", leoCard?.documentCount === 0, `count ${leoCard?.documentCount}`);
+
+// Leo joins: nothing of Mia's is filed in his folder.
+const leoToken = await one(`select token from public.invitations where id = '${leoId}'`);
+const leoAccept = await call(family.token, "POST", "/invites/accept", { token: leoToken });
+check("Leo accepts", leoAccept.status === 200, `${leoAccept.status} ${JSON.stringify(leoAccept.body).slice(0, 160)}`);
+check("Mia's transcript is not filed as Leo's", (await count(`select count(*) from public.documents where storage_path = '${miaPath}'`)) === 0);
+check("...it is still staged on Mia's invitation",
+  (await count(`select count(*) from public.invitation_documents where storage_path = '${miaPath}' and invitation_id = '${miaId}'`)) === 1);

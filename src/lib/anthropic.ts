@@ -21,7 +21,7 @@ import { env, hasAnthropic } from "../env.js";
 import { createKeyCheck, withDeadline, type KeyCheckLog, type KeyStatus } from "./anthropicKeyCheck.js";
 import type { ContextUsage } from "./context/types.js";
 import { HttpError, unavailable } from "./errors.js";
-import { estimatePromptTokens, reserve, settle, usageAfterError, usageOf, type BudgetSubject } from "./aiBudget.js";
+import { estimatePromptTokens, reserve, settle, usageAfterError, usageOf, userSubject, type BudgetSubject } from "./aiBudget.js";
 import type { CallUsage } from "./aiPricing.js";
 import { assertAiAllowed } from "./practiceSettings.js";
 import { serviceClient } from "./supabase.js";
@@ -332,14 +332,13 @@ function userContent(prompt: string, attachments: AiAttachment[] | undefined): A
 }
 
 /**
- * Who a call is for and where it logs: a request, or a job with no request behind it. A system job has no actor
- * and spends its own system budget (`subject`).
+ * Who a call is for and where it logs: a request, or a job with no request behind it. `subject` is whose budget it
+ * spends: a signed-in caller's (`userSubject`, a student's daily limits for a student), or a system job's (no actor).
+ * Unset: the actor's own, at the counselor's limits (a job acting for a counselor).
  */
 type CallContext = {
   actorId: string | null;
   subject?: BudgetSubject;
-  /** Only picks the daily limits (a student's are lower, lib/aiBudget.ts); unset means a counselor's. */
-  role?: "student" | "counselor";
   log: { warn(obj: unknown, msg?: string): void; error(obj: unknown, msg?: string): void };
 };
 
@@ -347,8 +346,8 @@ export async function runStructured<T>(opts: RunOptions<T>): Promise<T> {
   const { request, ...rest } = opts;
   // The practice's Data & privacy switches come before the budget is spent.
   await assertAiAllowed(request, opts.module);
-  const role = request.profile?.role;
-  return structuredCall(rest, { actorId: request.auth.userId, role: role === "student" || role === "counselor" ? role : undefined, log: request.log });
+  const actorId = request.auth.userId;
+  return structuredCall(rest, { actorId, subject: userSubject(actorId, request.profile?.role), log: request.log });
 }
 
 /**
@@ -395,7 +394,7 @@ async function structuredCall<T>(opts: Omit<RunOptions<T>, "request">, ctx: Call
     temperature: opts.temperature,
   });
   // A programming mistake, not a user error: a call with no actor must name its system budget.
-  const subject: BudgetSubject | null = ctx.subject ?? (actorId ? { userId: actorId, role: ctx.role } : null);
+  const subject: BudgetSubject | null = ctx.subject ?? (actorId ? { userId: actorId } : null);
   if (!subject) throw new Error("structuredCall: no actor and no system budget");
   // Every model call reserves against the budget first (lib/aiBudget.ts) and settles after, whatever happens.
   // The schema counts towards the prompt whether it travels as a tool or as the output format.
@@ -528,7 +527,7 @@ export async function streamChat(opts: {
   const maxTokens = thinks ? withThinkingRoom(opts.maxTokens ?? 1200) : (opts.maxTokens ?? 1200);
   const messages = opts.messages.map((m) => ({ role: m.role, content: m.content }));
   const hold = await reserve(
-    { userId: actorId },
+    userSubject(actorId, request.profile?.role),
     { model, maxOutputTokens: maxTokens, promptTokens: estimatePromptTokens({ system: opts.system, messages }), module: "chat" },
     request.log
   );
@@ -858,9 +857,16 @@ type ResearchOptions = {
 
 type ResearchLog = { warn(o: unknown, m?: string): void; error(o: unknown, m?: string): void };
 
-/** Whose budget a research call spends: the signed-in user's, or the events-discovery system budget for a job. */
-export function researchSubject(actorId: string | null): BudgetSubject {
-  return actorId ? { userId: actorId } : { system: "events-discovery" };
+/** Who a research call is for: the signed-in caller and their role, or nobody (a scheduled job). */
+type ResearchActor = { id: string; role: string | null | undefined } | null;
+
+/**
+ * Whose budget a research call spends: the signed-in user's, at a student's daily limits for a student (sweep
+ * 2026-11-28, X2: a student's school-profile lookup was charged at the counselor's), or the events-discovery system
+ * budget for a job.
+ */
+export function researchSubject(actor: ResearchActor): BudgetSubject {
+  return actor ? userSubject(actor.id, actor.role) : { system: "events-discovery" };
 }
 
 /**
@@ -874,7 +880,7 @@ export async function runWebResearch(opts: ResearchOptions & { request: FastifyR
   }
   const { request, module } = opts;
   await assertAiAllowed(request, module);
-  return research(opts, request.auth.userId, request.log);
+  return research(opts, { id: request.auth.userId, role: request.profile?.role }, request.log);
 }
 
 /**
@@ -889,8 +895,9 @@ export async function runSystemResearch(opts: ResearchOptions, log: ResearchLog)
   return research({ ...opts, studentId: null }, null, log);
 }
 
-async function research(opts: ResearchOptions, actorId: string | null, log: ResearchLog): Promise<ResearchResult> {
+async function research(opts: ResearchOptions, actor: ResearchActor, log: ResearchLog): Promise<ResearchResult> {
   const { module } = opts;
+  const actorId = actor?.id ?? null;
   const domainScope: { allowed_domains?: string[]; blocked_domains?: string[] } =
     opts.domains !== undefined
       ? { allowed_domains: opts.domains }
@@ -941,7 +948,7 @@ async function research(opts: ResearchOptions, actorId: string | null, log: Rese
     const seenUrls = new Set<string>();
     const seenPages = new Map<string, string | null>();
     // Server tools can pause a long turn; resume it a few times at most. Each API call reserves on its own.
-    const subject = researchSubject(actorId);
+    const subject = researchSubject(actor);
     const model = opts.model ?? RESEARCH_MODEL;
     for (let turn = 0; turn < 4; turn++) {
       const hold = await reserve(

@@ -35,6 +35,7 @@ src/
 ├── lib/
 │   ├── supabase.ts        # userClient (RLS applies) / serviceClient (bypasses)
 │   ├── access.ts          # counselor approval: the one definition (request gate + jobs)
+│   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261205000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
 │   ├── guards.ts          # requireRole, assertCanView/EditStudent, resolveStudentId
 │   ├── collection.ts      # generates the student-scoped CRUD routes
@@ -62,6 +63,7 @@ src/
 │   ├── pdfText.ts         # PDF text in a capped worker thread (+ pdfText.extract / .options / .worker); unpdf 1.8.1. Line breaks are kept (`pageTextFromItems`: PDF.js `hasEOL`, else a changed baseline), so a resume reads as its lines, not one blob
 │   ├── serialize.ts       # rows -> the DTOs meridies-app declares
 │   ├── parentAlertDelivery.ts # carries a queued parent alert; records what happened
+│   ├── parentAlertDispatch.ts # the dispatch cron's sender for queued / due scheduled parent alerts; never one over 48 hours old
 │   ├── massInvite.ts      # Mass invite: deterministic parse first, AxIS sorts second
 │   ├── outcomes.ts        # admission outcomes read per high school; CDS flags only with data
 │   ├── pastStudents.ts    # GET /alumni/analysis: alumni + GPA/scale, scores, activities, schools and results (pure)
@@ -86,7 +88,7 @@ src/
 │   ├── publicBookingStore.ts # the public booking link's migration probe and the busy time its bookings add
 │   ├── publicBookingCancel.ts # a counselor cancels a public-link booking: rules, write order, the CANCEL email (injected I/O)
 │   ├── studentMessages.ts # Communication composer: frozen recipients, gated delivery
-│   ├── parentCopy.ts      # what a parent is told (email + text wording), who is reachable; pure
+│   ├── parentCopy.ts      # what a parent is told (email + text wording), who is reachable, safeFirstName; pure
 │   ├── replyRouting.ts    # the r-<token>@REPLY_DOMAIN Reply-To for a (counselor, family member); never throws
 │   ├── inboundEmail.ts    # a family's emailed reply: decode, strip the quote, place it, copy the counselor
 │   ├── inboundSms.ts      # a family's text reply: keywords (STOP/START), whose number, place it
@@ -428,6 +430,19 @@ Two things the database enforces that the API must not be trusted to:
   The review link's token is stored only as a hash: the delivery record keeps
   the email without its link (`sendEmail`'s `recordText`), and request logs
   drop the token (`lib/requestLog.ts`).
+
+- **Two-step login is enforced in the API and the database** (bug sweep 2026-11-28, P1; `lib/mfaGate.ts`,
+  `20261205000002`). A password or Google sign-in is an `aal1` token; once a user has a VERIFIED factor, only an
+  `aal2` token (the 6-digit code checked) opens anything. The API answers 401 `mfa_required` in `authenticate`,
+  before the profile read (the app sends that to `/login/two-step`). The database has the same rule,
+  `private.mfa_satisfied(viewer)`, in two places: `private.account_open` (so every table's and `storage.objects`'
+  restrictive `approval_gate` hides everything from that token, like a pending counselor) and PostgREST's
+  pre-request check `request_guard.check` (`authenticator`'s `pgrst.db_pre_request`), which answers HTTP 401
+  `mfa_required` (SQLSTATE PT401) before any table or function runs, because SECURITY DEFINER functions skip table
+  policies. It lives in its own schema because anon must be able to run it and has no USAGE on `private`. Anon, the
+  service role, users without a verified factor and aal2 tokens are unaffected. **A migration that sets another
+  `pgrst.db_pre_request` must call `request_guard.check()` from it**; `20261205000002` refuses to overwrite one it
+  didn't set. Tests: `test/unit/mfa-gate.test.ts`, `test/integration/mfa-required.test.mjs`.
 
 ### Three rules the schema encodes, and why they are not the obvious shape
 
@@ -940,8 +955,8 @@ forget it.
   switched on yet"). The composer's `family[]` and `/guardians/roster` rows carry `addedByStudent` (absent before the
   migration: both fall back to the old columns on 42703), which the app shows as "Added by {first}".
   **The parent notice** (`lib/parentNotice.ts`): when a student adds a parent or changes their email, that address gets
-  one short email: "{Student} added you as a parent on Meridies; {counselor} is their counselor and may email you
-  updates about {first}'s college applications", and, since parent accounts (`20261123000002`, "Parent accounts"
+  one short email, subject "{first} added you as a parent on Meridies": "{counselor} is {first}'s counselor and may
+  email you updates about {first}'s college applications", and, since parent accounts (`20261123000002`, "Parent accounts"
   below), a **Create your parent account** button to a tokenized `/join-parent/<token>` link the API mints for
   the student (`mintParentInvite` with the student's own id), or **Open your parent view** when the address already has a parent account. Before
   that migration, or for an address that already has a student or counselor account, it keeps the old words ("nothing
@@ -953,10 +968,20 @@ forget it.
   (`recipient_kind` guardian) so the delivery webhook tracks it. **Once per address per student:** any earlier
   `parent-added` row to that address for this student that reached the provider (queued, sent, delivered, bounced)
   means no new email, so remove-and-re-add or a name fix sends nothing; a send that failed before leaving may be
-  retried. An address this student's messages bounced at or that marked one as spam gets none. At most 8 notices a
-  student a day; Resend's Idempotency-Key covers two adds racing. It never fails the add (`notice: sent |
-  already_sent | not_sent` in the answer). Tests: `test/unit/my-guardians.test.ts` (rules, the email's words, the
-  routes on a memory store: validation, ownership, no double email, the rate limit), `test/integration/my-guardians.test.mjs`
+  retried. An address this student's messages bounced at or that marked one as spam gets none. **Nothing checks the
+  address is really a parent's**, so the email is built not to be worth abusing (bug sweep 2026-11-28, R1-1: a
+  self-signup student's display name put "ACTION REQUIRED: verify your Meridies account at ..." into the subject).
+  **Names are a safe first name only**, in the subject and the body: `safeFirstName` (`lib/parentCopy.ts`) keeps the
+  first word made only of letters (any script, accents and marks), hyphens and apostrophes, at most 30 characters, and
+  skips any word with a dot, @, slash, colon, digit or other symbol, so no domain, link or address survives; with
+  nothing left the student is "A student" ("the student" inside a sentence) and the parent's greeting is "Hello,". The
+  counselor's Invite email (`parentInviteEmail`) names both the same way. **Caps:** at most 8 notices a student a day,
+  and **at most 3 a day to one inbox across all students** (`PARENT_NOTICES_PER_ADDRESS_PER_DAY`, the DB-backed
+  `consumeRateLimit` on `recipientCapKey`: a sha256 of the address with a +tag dropped and Gmail's dots ignored, so
+  aliases share one count and the counter never holds the address; counted after the student's own cap). Over either:
+  no email and `not_sent`, never an error. Resend's Idempotency-Key covers two adds racing. It never fails the add
+  (`notice: sent | already_sent | not_sent` in the answer). Tests: `test/unit/my-guardians.test.ts` (rules, the email's
+  words, the safe name, the per-address cap, the routes on a memory store: validation, ownership, no double email, the rate limit), `test/integration/my-guardians.test.mjs`
   (RLS and the trigger straight through PostgREST, the counselor's views, the email once), `hardening.test.mjs`.
 - **Parent accounts: a read-only Parent view** (`20261123000002`; `lib/parentAccounts.ts`, `lib/parentInvites.ts`,
   `lib/parentToCounselor.ts`, `routes/parent.ts`, `routes/parentInvites.ts`). **This replaces the old rule "there is no
@@ -1802,13 +1827,19 @@ the database (`20261010*`):
   `ensure_student_folder`, files each staged row as a `documents` row in it (owner and uploader the counselor, `source
   'upload'`; financial, IEP/504 and counselor-only kinds are kept out of AI and not queued for extraction, the rest are
   queued), and deletes the staged rows; the object never moves. **A resend or a second send** revokes the pending
-  invitation and inserts a new one, so `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`).
+  invitation and inserts a new one, and `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`) only
+  from the Resend's own invitation (`POST /invites/:id/resend` passes `resendOf`) or from a replaced invitation whose
+  name and the new one's are both non-blank and equal under `sameStudentName` (`stagedDocumentSources`, the rule the
+  info carry below uses). Otherwise they stay on the revoked invitation (bug sweep 2026-11-28, A1): parents often share
+  one address, and a sibling invited there later (a different name, or none) must never receive another child's
+  transcript or IEP/504. The supersede returns each replaced row's `full_name` for this.
   **The student guard** `private.documents_guard_student_restricted` is redefined in the same migration to hold only the
   `authenticated` and `anon` roles: `accept_invitation` runs in the STUDENT's session, so without that the trigger's own
   insert was refused (it queues extraction and files restricted kinds under the counselor). Not in `REQUIRED_SCHEMA`;
   without the file the routes answer 503 `invitation_documents_unavailable` (`invitationDocumentsReady`) and
-  `documentCount` reads 0. **Not done:** staged files of a revoked or dismissed invitation stay in Storage; nothing
-  creates essay or activity rows from them. Tests: `test/unit/invitation-documents.test.ts`,
+  `documentCount` reads 0. **Not done:** staged files of a revoked or dismissed invitation stay in Storage (a sibling's
+  case above leaves them there too, and a later invite or Resend replaces only a still-pending invitation, so it never
+  brings them back); nothing creates essay or activity rows from them. Tests: `test/unit/invitation-documents.test.ts`,
   `test/integration/invitation-documents.test.mjs`.
 - **A counselor can fill in a student's info before the student joins** (`20261127000001`; `lib/invitationInfo.ts`,
   `routes/invites.ts`). `invitations.info` (jsonb, `{}` by default, a check keeps it an object with `pg_column_size(info) <= 40000`) holds
@@ -1927,8 +1958,12 @@ the database (`20261010*`):
   (`runWebResearch` on `DISCOVERY_MODEL`, module `college-research`, the school's name and town only, no
   student) keeps a URL only when it was cited, seen in the run, reads as a profile, and `checkLink` says
   ok. A catalog school stores it (an empty field only) and `profile_lookup_at`, so a school with no
-  profile isn't searched again for 30 days. 5 an hour per user plus the daily AI quota. A school not in
-  the catalog gets the link back, unstored. Before the migration nothing is remembered.
+  profile isn't searched again for 30 days. 5 an hour per user plus the daily AI budget, a student's at the
+  student limits (`AI_STUDENT_DAILY_*`). A student needs an approved counselor (403 `counselor_not_connected`,
+  `assertAiAllowed`); it is not one of the "Let students use AI tools" switch's tools. A school not in the
+  catalog gets the link back, unstored in the database, and this process remembers the answer (found or not) by
+  the folded name and town for the same 30 days (at most 2,000 schools, lost on restart), so a repeat, by anyone,
+  runs no new search (sweep 2026-11-28, X2). Before the migration a catalog school is not remembered.
 - **Settings is the display name and the theme** (`PATCH /me/settings`). The
   theme defaults to `light` (`20261013000001`); "Device" (`system`) is a
   choice, never the default.
@@ -1962,23 +1997,38 @@ the database (`20261010*`):
 
 ### Students' AI tools (`20261111000020`-`22`)
 
-A student can run Build College Lists, Narrative Coherence, Activities Build and the scholarship Ask box, each the
-counselor's tool with small changes, **only while their practice has switched "Let students use AI tools" on**.
-Decided 2026-11-07 (Brandon), and it replaces the older position that kept students off these tools (the "essay
-restriction" below still holds: nothing here writes essay prose).
+A student can run Build College Lists, Narrative Coherence, Activities Build, the scholarship Ask box and the
+questionnaire's AI fill, each the counselor's tool with small changes, **only while their practice has switched "Let
+students use AI tools" on**. Decided 2026-11-07 (Brandon), and it replaces the older position that kept students off
+these tools (the "essay restriction" below still holds: nothing here writes essay prose).
 
 - **The switch** is `practice_settings.student_ai_tools`, **off by default** (a practice with no row, and every
   existing row, reads off). `lib/practiceSettings.ts` reads it for a student fail-closed (`studentPracticeSettings`:
   no counselor, an unapproved counselor, a read error or an older `my_practice_ai_settings()` all read off), and
   retries its select without the column when the migration isn't applied. `assertAiAllowed` holds a **student** on
-  the four tool modules (`narrative-coherence`, `concierge`, `college-list`, `scholarship-match`: `STUDENT_TOOL_MODULES`),
-  never a counselor; `requireStudentAiTools` / `assertStudentAiTools` gate the routes that spend no model call
-  themselves; `GET /me/ai-tools` answers `{ enabled }` for the app (never an error). Only a firm owner/admin or a solo
-  counselor changes it (`PATCH /settings/privacy { studentAiTools }`).
-- **A lower cap.** A student's daily limits are `AI_STUDENT_DAILY_CALLS` (40) and `AI_STUDENT_DAILY_USD` ($1);
-  `runStructured` passes the caller's role to the budget (`BudgetSubject.role`), so no DB change. The monthly limits and
-  the company ceiling are shared, so many students can still use up the day's ceiling: that is why the switch is off by
-  default. (A combined student-pool line would be the real protection if it is ever on by default.)
+  the five tool modules (`narrative-coherence`, `concierge`, `college-list`, `scholarship-match`, and since
+  2026-11-28 `intake-fill`, `POST /me/intake/fill`, which only the student's onboarding and profile-questions pages
+  call: `STUDENT_TOOL_MODULES`), never a counselor; off is 403 `student_ai_tools_off`. `requireStudentAiTools` /
+  `assertStudentAiTools` gate the routes that spend no model call themselves; `GET /me/ai-tools` answers
+  `{ enabled }` for the app (never an error). Only a firm owner/admin or a solo counselor changes it
+  (`PATCH /settings/privacy { studentAiTools }`).
+- **No approved counselor, no AI** (sweep 2026-11-28, X2/A9). For a student, `assertAiAllowed` reads the practice on
+  **every** module, not only the gated ones: no counselor, an unapproved or revoked one, or a read that failed is 403
+  `counselor_not_connected` ("Your counselor needs to connect first..."), so a self-registered student spends nothing
+  (the school profile lookup, Profile Update and every other ungated module included). A student of an approved
+  counselor still runs the ungated modules (Profile Update, the school profile lookup) whatever the switch says. A
+  counselor's ungated modules read nothing new. `POST /ai/essay-advice` is counselor-only (`requireRole`): no student
+  screen calls it, and its prompt is written for the counselor.
+- **A lower cap.** A student's daily limits are `AI_STUDENT_DAILY_CALLS` (40) and `AI_STUDENT_DAILY_USD` ($1). Every
+  model call a request makes picks its budget subject through `userSubject(userId, role)` (`lib/aiBudget.ts`):
+  `runStructured`, `streamChat`, web research (`researchSubject`), AxIS (`lib/axis/llm.ts`) and the meeting summary's
+  test double. Only a counselor gets the counselor's limits; any other role gets a student's. A job acting for a
+  counselor with no request (`runStructuredUnattended`) keeps `{ userId }`, the counselor's. No DB change.
+  `test/unit/ai-gate-callsites.test.ts` fails on a bare `reserve({ userId ... })`. (Before 2026-11-28 web research
+  passed no role, so a student's school-profile lookup, Sonnet with web search, was charged at the counselor's $10 and
+  300 calls a day.) The monthly limits and the company ceiling are shared, so many students can still use up the
+  day's ceiling: that is why the switch is off by default. (A combined student-pool line would be the real protection
+  if it is ever on by default.)
 - **Build College Lists.** `GET /colleges/list-builder/{schools,defaults}`, `POST /colleges/list-builder` and
   `POST /ai/college-list-chat` accept a student (`requireRoleIn("counselor","student")` + the switch; `resolveStudentId`
   pins them to themselves); `explain` and the alumni-outcome notes stay the counselor's. `POST /colleges/list-builder/add`
@@ -3068,9 +3118,24 @@ build pushes a group as soon as it sees it, which only makes groups shorter. Tes
 
 ## Scheduled jobs
 
+**A cron never fails curl for an outage or a crash** (`lib/cronGuard.ts`; incident 2026-12-14: Supabase's REST API
+stopped answering, every cron 500'd every run, and Railway sent hundreds of "Deployment crashed" emails, since each
+`curl -f` that exits non-zero is one). Every `POST /internal/*` job route and `POST /communication/internal/dispatch`
+use `preHandler: [cronGate], errorHandler: cronErrorHandler`. The gate checks `CRON_SECRET` exactly as before (a wrong
+or missing secret is still 401/503, so a misconfigured cron still fails loudly), then the shared cached 2-second
+database probe (`lib/dbProbe.ts`, also `/health`'s): down, the run is skipped with 200 `{ ran: false, skipped: true,
+reason: "database_unavailable" }` (every dispatcher claims its rows, so the next run picks up what is due). A 5xx thrown
+inside a run is logged ("cron run failed"), still written to the heartbeat, and answered 200 `{ ran: false, reason:
+"error" }`; a 4xx passes to the app's error handler unchanged. **The team gets one email instead**: the first skipped run
+of an outage emails `ALERT_EMAIL` (else `COMPANY_CONTACT_EMAIL`) once, the first clean probe after it once more, and a
+failing route at most once an hour (per process; needs `RESEND_API_KEY`, not `OPS_ALERTS_ENABLED`). `/internal/status`
+still answers 503 while jobs are stale or failing. A new cron route takes the same two options. Tests:
+`test/unit/cron-guard.test.ts`.
+
 The escalation sweep (`runEscalationSweep` in `lib/accountability.ts`) turns red
 flags whose timer expired into parent alerts (a flag about a task that isn't
-shared with the student is skipped, with a reason). One implementation, three
+shared with the student is skipped, with a reason); the dispatch cron sends them
+(see "Parent alerts ride the second cron" below). One implementation, three
 triggers:
 
 - **The dashboard button** — `POST /accountability/sweep`, the caller's own
@@ -3102,6 +3167,18 @@ error is held, not sent. Every run writes one `audit_log` row
 (`accountability.sweep.{manual,cron,interval}`). Without
 `SUPABASE_SERVICE_ROLE_KEY` a scheduled run logs and skips.
 
+**Which flags escalate, and who stops one** (bug sweep 2026-11-28, A8). The sweep takes only `open` flags whose
+`escalate_at` has passed (a task that moved resolves its flag instead). A counselor stops one with `PATCH
+/accountability/red-flags/:id { status: "acknowledged" | "resolved" | "cancelled" }` (AxIS's
+`accountability.update_red_flag` is the same call): "acknowledged" means "seen it, don't escalate", so the sweep never
+takes it. A student can't change a flag through the API at all (403, refused before the flag is read): their
+"acknowledged" used to switch off the parent alert their counselor set up, and the app has no student button for it.
+**Nor through PostgREST** (`20261205000001`): the student UPDATE policy `red_flags_acknowledge_self` is gone (a
+student's direct PATCH changes 0 rows) and `private.red_flags_student_update_guard` refuses any change by the flag's
+own student (42501) as a second line; counselors (`red_flags_write_counselor`) and the service role are unchanged.
+Tests: `test/unit/red-flag-acknowledge.test.ts`, `test/integration/red-flag-acknowledge.test.mjs` (the API refusal,
+the direct PostgREST attempt, the counselor's unchanged acknowledge, and the sweep).
+
 **The AxIS trash purge rides on the sweep.** After a scheduled run (cron or
 interval, not the dashboard button) `purgeAxisTrash` (`lib/axisTrash.ts`)
 deletes AxIS trash past 30 days (`axis_trash_purge`, `20261108000003`) and
@@ -3124,7 +3201,7 @@ Railway cron, every 5–15 minutes:
 curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" \
   "https://<api-host>/communication/internal/dispatch"
 ```
-Without it scheduled messages never go out. Each row is claimed with a
+Without it scheduled messages and parent alerts never go out. Each row is claimed with a
 conditional `scheduled -> queued` update before it is sent, so overlapping
 runs can't send it twice; one inside its counselor's quiet hours is moved to
 the next window. There is no in-process interval for this one.
@@ -3139,6 +3216,45 @@ the run for the practices behind it. `PUT /accountability/settings` refuses a
 zone the server can't read (400, `settingsTimeZone`). The hour is read as h23
 from the parts (`hour12: false` wrote midnight as 24 on Node 20). Tests:
 `test/unit/quiet-hours-zone.test.ts`.
+
+**Parent alerts ride the second cron** (`lib/parentAlertDispatch.ts`; bug sweep 2026-11-28, J1; no migration).
+Before this nothing sent a parent alert that was left for later, so "Send escalations to parents automatically" and
+alerts held for quiet hours did nothing. Now `POST /communication/internal/dispatch` runs `dispatchParentAlerts` after
+the composer's messages, under the `parent-alert-dispatch` lease; its answer's `parentAlerts` is the run's tally
+(`sent`, `failed`, `retrying`, `held`, `cancelled`, `suppressed`, `waiting`, `expired`), it never fails the dispatch,
+and it reports under the `message-dispatch` heartbeat.
+- **Who writes what.** The sweep writes `queued` when automatic sending is on and it is outside quiet hours, and
+  `scheduled` for the next send window inside them. With automatic sending off it writes `scheduled` with **no send
+  time** and `suppressed_reason` "Waiting for you: ..." (`WAITS_FOR_COUNSELOR`): the app's switch says "Off: the alert
+  is written and waits for you", so the cron never sends it (no screen sends it yet either). `POST
+  /accountability/parent-alerts` still delivers in-request; held by quiet hours it is `scheduled` for the next window.
+- **Nothing over 48 hours old is ever sent** (`ALERT_MAX_AGE_HOURS`). Each run first cancels every `queued` row and
+  every `scheduled` row with a send time written more than 48 hours ago, with `suppressed_reason` "Not sent: it waited
+  more than 48 hours, so it was cancelled rather than sent late", and the due read never reaches past that. On the
+  first run after this shipped that is every alert the bug had left waiting, so families don't get weeks of old alerts
+  at once. A row waiting for the counselor is left as it is.
+- **Due** is `scheduled` with its time come, or `queued` at least 10 minutes old (`QUEUED_GRACE_MS`: younger, the
+  request that wrote it is still delivering it) whose claim or retry time, if any, has come; 100 a run, oldest first.
+- **Re-checked when it goes, failing closed** (what the manual send checks): the counselor still approved
+  (`approvedCounselorIds`), the student still on their roster and not archived, alerts still on and the throttle clear
+  (`alertBlockedReason`: the days between alerts count sends from either path), outside quiet hours (else moved to the
+  next window), the guardian still this student's with alerts on and the parents still switched on (`copy_parents`),
+  and the student's copy still on (`copy_student`). Recipients are only dropped, never added. The address is the
+  guardian's on file when it goes: the row keeps none, and a student can't change an alerts-on guardian's email or
+  phone (`20261122000001`). An escalation also needs automatic sending still on (else it is parked waiting for the
+  counselor), its red flag not resolved or cancelled (a student's "acknowledged" does not stop it), its task still
+  shared and not moved since (`deliverableMoved`, the sweep's own test), and tasks still shown to the parents. A
+  refusal ends the row with the reason in `suppressed_reason` (`suppressed` for the throttle or alerts switched off, as
+  the manual send does; `cancelled` otherwise); a read error leaves the row for the next run.
+- **Claimed, capped, retried.** A row is claimed with a conditional update on the status and send time it was read
+  with (to `queued`, `scheduled_for` = now + 15 minutes, so a crash mid-send is picked up again after that), so two
+  runs or a caseload transfer can't act on it at once. At most 50 a day per counselor (`PARENT_ALERT_DAILY_CAP`, the
+  manual route's allowance; over it the row waits an hour). `deliverParentAlert` sends it with the counselor as the
+  sender, and every email carries Resend's idempotency key `parent-alert:<alert>:<recipient kind>:<recipient id>` (the
+  in-request send too), so a retry never mails anyone twice. A provider failure is tried again an hour later, 3 rounds
+  at most (counted from the alert's `message_deliveries` rows), then `failed` with the error; nobody reachable, or a
+  text-only alert while no text provider is set up, is `failed` at once. Tests:
+  `test/unit/parent-alert-dispatch.test.ts`, `test/integration/parent-alert-dispatch.test.mjs`.
 
 **The third cron: import sweep.** `POST /internal/imports/sweep`, same bearer
 token, every 5-15 minutes (see "Import pipeline"):
@@ -3780,7 +3896,7 @@ notetaker integration stays off; no migration. Tests: `test/unit/transcript-clea
 ### The essay restriction is a hard product constraint
 
 The product stays well clear of writing, or closely approximating, essay prose.
-`/ai/essay-advice` returns bullets only, and so does Narrative Coherence on
+`/ai/essay-advice` (counselor only) returns bullets only, and so does Narrative Coherence on
 the Application page (`routes/applicationAi.ts`), the one v10 surface that
 reads a student's prose: `NO_PROSE_SYSTEM` in, `enforceNoProse()` out.
 
@@ -4218,7 +4334,8 @@ counselor's own practice, or for a student their counselor's
 keyed by the caller's own profile, else `my_practice_ai_settings()` on the
 student's token, `20261024000053`; failing closed without an answer;
 `assertAiAllowed` applies it to every gated module a student reaches,
-submission review included). Students don't see waived recommendation letters, IEP/504 or
+submission review included, and reads it for a student on every other AI module too: no answer is 403
+`counselor_not_connected`, so a student without an approved counselor runs no AI at all). Students don't see waived recommendation letters, IEP/504 or
 counselor-only documents they didn't upload (`documents_student_restricted_select`),
 nor the task-document links of those files (`deliverable_documents_student_restricted_select`),
 nor their names in the activity log (the upload's `progress_events` row omits the filename).
@@ -5006,7 +5123,13 @@ step 1's and is never gated.
   inflates `word/document.xml` to `MAX_XML_BYTES` (2 MB) at most, reads a .txt
   up to `MAX_TEXT_FILE_BYTES` (1 MB), and treats text past `MAX_TEXT_CHARS`
   (200,000) as unreadable, because a 37 KB archive used to expand to 19 MB and
-  cost over a second of parsing per request. `documents.size_bytes` is the
+  cost over a second of parsing per request. A zip entry is never inflated
+  just to see that it is there: a contract's DOCX check (`sniffContract`) finds
+  `word/document.xml` in the central directory with `zipEntry`
+  (`lib/fileSniff.ts`) and inflates nothing, because fflate's `unzipSync`
+  decodes a whole entry whatever size it declares (an entry declaring 1,000
+  bytes that inflated to 256 MiB took 0.6 s, about 20 s at the 10 MB cap; bug
+  sweep 2026-11-28, C5). `documents.size_bytes` is the
   client's word: read a Storage object with `downloadCapped`
   (`lib/storageDownload.ts`), which streams and stops past the cap, never with
   `download()`, which buffers the whole object (up to the bucket's 50 MB)
@@ -5526,3 +5649,11 @@ coherent step that builds on its own (a migration with its route, one screen,
 one fix). A PR the size of the v10 sync (around 20k lines) carries at least 25
 to 40 commits, never one. Squash merge still gives `main` one commit; the steps
 are for whoever reviews the PR.
+
+## Signed platform terms (20261207000001)
+
+`POST /terms/accept` with `signerName` stores the typed name and the whole signed document on
+`platform_terms_acceptances` (`lib/termsDocument.ts`). The text is `legal/<TERMS_VERSION>/`, a copy of
+meridies-landing's `content/legal/`: when the website's text changes, add a new version folder and bump
+`TERMS_VERSION`. The team reads signatures in the Supabase table editor or exports them with
+`npm run terms:export`. A deleted account keeps its record (`user_id` becomes null).

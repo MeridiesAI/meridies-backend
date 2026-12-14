@@ -9,7 +9,11 @@
  *
  * FAST_MODEL through runStructured (quota, the ai_runs audit, safe errors),
  * module `intake-fill` (20261105000005 adds the label; before it the audit
- * row is skipped and the request still works). 15 a minute per user on the
+ * row is skipped and the request still works). `intake-fill` is a student
+ * tool module (lib/practiceSettings.ts): a student needs an approved counselor
+ * and the practice's "Let students use AI tools" switch (403
+ * `counselor_not_connected` / `student_ai_tools_off`); a counselor is not held
+ * by the switch. 15 a minute per user on the
  * DB-backed limiter. The body may carry a picture, so this one route takes up
  * to 8 MB; the picture itself is capped at 5 MB decoded and checked by its
  * first bytes.

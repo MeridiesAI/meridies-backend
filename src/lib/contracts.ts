@@ -10,9 +10,9 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { unzipSync } from "fflate";
 import { z } from "zod";
 import { HttpError } from "./errors.js";
+import { zipEntry } from "./fileSniff.js";
 
 export const CONTRACT_BUCKET = "contracts";
 export const CONTRACT_MAX_BYTES = 10 * 1024 * 1024;
@@ -56,17 +56,17 @@ export function ownContractPath(path: unknown, practiceId: string): ContractType
   return m && m[1] === practiceId ? (TYPE_OF_EXT[m[2]!] ?? null) : null;
 }
 
-/** The type the bytes really are: a PDF starts "%PDF-"; a DOCX is a zip holding word/document.xml. Anything else null. */
+/**
+ * The type the bytes really are: a PDF starts "%PDF-"; a DOCX is a zip whose central directory lists
+ * word/document.xml, stored or deflated. Anything else null. Nothing is inflated: a zip can declare a small entry
+ * that inflates to gigabytes, and inflating it blocked the event loop every request shares for seconds (bug sweep
+ * 2026-11-28, C5). Nothing on the server unpacks a contract later either (a family downloads it as it is).
+ */
 export function sniffContract(bytes: Uint8Array): ContractType | null {
   if (bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d) return "application/pdf";
   if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
-    try {
-      // Only the one entry is inflated, and only when it isn't absurd (a zip bomb).
-      const files = unzipSync(bytes, { filter: (f) => f.name === "word/document.xml" && f.originalSize <= 20 * 1024 * 1024 });
-      if (files["word/document.xml"]) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    } catch {
-      return null;
-    }
+    const entry = zipEntry(bytes, (name) => name === "word/document.xml");
+    if (entry && (entry.method === 0 || entry.method === 8)) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   }
   return null;
 }

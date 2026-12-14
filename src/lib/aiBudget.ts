@@ -43,6 +43,17 @@ export const SYSTEM_CALLS_PER_MONTH: Record<SystemSubject, number> = {
 
 /** `role` only selects the daily limits: a student's are lower than a counselor's (AI_STUDENT_DAILY_*). Unset means the counselor's. */
 export type BudgetSubject = { userId: string; role?: "student" | "counselor" } | { system: SystemSubject };
+
+/**
+ * The budget subject of a signed-in caller's model call. Every request-driven call picks its subject here, so a
+ * student is never budgeted as a counselor (sweep 2026-11-28, X2): only a counselor gets the counselor's daily
+ * limits; a student, or any other role, gets a student's (the lower). A job acting for a counselor with no request
+ * behind it (`runStructuredUnattended`) builds `{ userId }` itself, which means the counselor's.
+ */
+export function userSubject(userId: string, role: string | null | undefined): BudgetSubject {
+  return { userId, role: role === "counselor" ? "counselor" : "student" };
+}
+
 export type CallEstimate = { model: string; maxOutputTokens: number; promptTokens: number; webSearches?: number; module?: string };
 
 type Metric = "calls" | "output_tokens" | "input_weighted" | "spend_usd";

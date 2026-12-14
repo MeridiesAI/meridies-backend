@@ -18,11 +18,14 @@ import {
   type GuardianRow,
   type GuardianStore,
 } from "../../src/lib/myGuardians.js";
+import { safeFirstName } from "../../src/lib/parentCopy.js";
 import {
+  PARENT_NOTICES_PER_ADDRESS_PER_DAY,
   PARENT_NOTICE_TEMPLATE,
   literalLike,
   noticeDecision,
   parentAddedEmail,
+  recipientCapKey,
   sendParentNotice,
   type SendParentNoticeArgs,
 } from "../../src/lib/parentNotice.js";
@@ -97,10 +100,52 @@ test("the notice: never twice to one address, never after a bounce, again after 
   assert.equal(noticeDecision([{ status: "sent", error: null }], []), "send", "another kind of email to them is no notice");
 });
 
+test("a name safe for someone else's inbox: one first name, letters only, never a link", () => {
+  const attack = "ACTION REQUIRED: verify your Meridies account at meridies-verify.test";
+  assert.equal(safeFirstName(attack), "ACTION", "the colon word and the domain are passed over; only the first word is kept");
+  assert.equal(safeFirstName("Maya Lee"), "Maya");
+  assert.equal(safeFirstName("  Maya \n Lee  "), "Maya");
+  assert.equal(safeFirstName("Dr. Maya Lee"), "Maya", "a word with a dot is passed over");
+  assert.equal(safeFirstName("REQUIRED: Verify now"), "Verify");
+  // Links, domains and addresses never survive, wherever they sit.
+  for (const s of ["https://evil.example/verify", "www.evil.example", "evil.example", "ana@example.com", "evil.example/login", "javascript:alert(1)"]) {
+    assert.equal(safeFirstName(s), "", s);
+  }
+  assert.equal(safeFirstName("https://evil.example Maya"), "Maya");
+  assert.equal(safeFirstName("ana@example.com Maya"), "Maya");
+  assert.equal(safeFirstName("Maya\nBcc: evil@example.com"), "Maya");
+  // Digits and other symbols disqualify a word.
+  assert.equal(safeFirstName("Maya2 Lee"), "Lee");
+  assert.equal(safeFirstName("Student123"), "");
+  assert.equal(safeFirstName("!!! *** $$$"), "");
+  assert.equal(safeFirstName("-- ' ’"), "", "a word needs a letter");
+  assert.equal(safeFirstName("Maya!"), "");
+  // Real names: accents, any script, hyphens and apostrophes.
+  assert.equal(safeFirstName("José Álvarez"), "José");
+  assert.equal(safeFirstName("Jose\u0301"), "José", "a decomposed accent is composed");
+  assert.equal(safeFirstName("Zoë"), "Zoë");
+  assert.equal(safeFirstName("Jean-Luc Picard"), "Jean-Luc");
+  assert.equal(safeFirstName("O'Brien"), "O'Brien");
+  assert.equal(safeFirstName("D’Angelo Ruiz"), "D’Angelo");
+  assert.equal(safeFirstName("王小明"), "王小明");
+  assert.equal(safeFirstName("佐々木 花子"), "佐々木");
+  assert.equal(safeFirstName("Мария Иванова"), "Мария");
+  assert.equal(safeFirstName("محمد علي"), "محمد");
+  assert.equal(safeFirstName("प्रिया शर्मा"), "प्रिया", "a script's vowel signs stay");
+  // Invisible characters: a bidi override or zero-width space never hides a domain, and never costs a real name.
+  assert.equal(safeFirstName("\u202Etset.live"), "");
+  assert.equal(safeFirstName("Ma\u200Bya"), "Maya");
+  // At most 30 characters; nothing usable is empty, for the caller's own words.
+  assert.equal(safeFirstName("A".repeat(100)), "A".repeat(30));
+  for (const empty of ["", "   ", null, undefined]) assert.equal(safeFirstName(empty), "");
+});
+
 test("the notice's words: who added them, the counselor by name, reply to reach them, no link", () => {
   const withCounselor = parentAddedEmail({ studentName: "Maya Lee", parentName: "Ana Ruiz", counselorName: "Dr. Jordan Park" });
-  assert.equal(withCounselor.subject, "Maya Lee added you as a parent on Meridies");
+  assert.equal(withCounselor.subject, "Maya added you as a parent on Meridies");
   const all = [withCounselor.heading, ...withCounselor.paragraphs, withCounselor.footnote].join("\n");
+  assert.match(all, /Maya added you as a parent on Meridies, where they and their counselor/);
+  assert.doesNotMatch(all, /Maya Lee/, "the first name only");
   assert.match(all, /Dear Ana,/);
   assert.match(all, /Dr\. Jordan Park is Maya's counselor and may email you updates about Maya's college applications/);
   assert.match(withCounselor.footnote, /Reply to this email to reach Dr\. Jordan Park/);
@@ -113,6 +158,68 @@ test("the notice's words: who added them, the counselor by name, reply to reach 
 
   const long = parentAddedEmail({ studentName: "M".repeat(300) + "\nBcc: x", parentName: "A", counselorName: null });
   assert.ok(!long.subject.includes("\n") && long.subject.length < 140);
+});
+
+test("the notice is no phishing relay: the student's own text never reaches the subject or body (sweep 2026-11-28, R1-1)", () => {
+  const lure = parentAddedEmail({
+    studentName: "ACTION REQUIRED: verify your Meridies account at meridies-verify.test",
+    parentName: "https://evil.example/login Ana",
+    counselorName: null,
+    invite: { kind: "join", url: "https://app.test/join-parent/t" },
+  });
+  assert.equal(lure.subject, "ACTION added you as a parent on Meridies");
+  const all = [lure.subject, lure.heading, ...lure.paragraphs, lure.footnote].join("\n");
+  assert.doesNotMatch(all, /meridies-verify|evil\.example|REQUIRED|verify your|https?:/i);
+  assert.match(lure.paragraphs[0] as string, /^Dear Ana,$/, "the parent's name typed by the student gets the same rule");
+
+  // Nothing usable: neutral words, still reading as English.
+  const blank = parentAddedEmail({ studentName: "meridies-verify.test", parentName: "ana@example.com", counselorName: "Jordan Park" });
+  assert.equal(blank.subject, "A student added you as a parent on Meridies");
+  assert.equal(blank.heading, "A student added you on Meridies");
+  assert.equal(blank.paragraphs[0], "Hello,");
+  assert.match(blank.paragraphs.join("\n"), /Jordan Park is the student's counselor and may email you updates about the student's college applications/);
+  const none = parentAddedEmail({ studentName: "", parentName: "", counselorName: null, invite: { kind: "join", url: "u" } });
+  assert.match(none.paragraphs.join("\n"), /Once the student connects with a counselor/);
+  assert.match(none.paragraphs.join("\n"), /follow the student's tasks/);
+  assert.doesNotMatch([none.subject, ...none.paragraphs].join("\n"), /Your child|A student's/);
+});
+
+test("the per-address cap: aliases of one inbox share one count, and the key never holds the address", () => {
+  const key = recipientCapKey("ana@gmail.com");
+  assert.match(key, /^parent-notice-to:[0-9a-f]{32}$/);
+  assert.doesNotMatch(key, /ana|gmail/);
+  for (const alias of ["Ana@Gmail.com", " ana+meridies@gmail.com ", "a.n.a@gmail.com", "A.na+x@googlemail.com"]) {
+    assert.equal(recipientCapKey(alias), key, alias);
+  }
+  assert.notEqual(recipientCapKey("ana@example.com"), key);
+  assert.equal(recipientCapKey("ana+x@example.com"), recipientCapKey("ana@example.com"), "a +tag anywhere");
+  assert.notEqual(recipientCapKey("a.na@example.com"), recipientCapKey("ana@example.com"), "dots count outside Gmail");
+  assert.equal(PARENT_NOTICES_PER_ADDRESS_PER_DAY, 3);
+});
+
+test("the per-address cap: many throwaway students can't pile notices on one inbox (the real limiter, in memory here)", async () => {
+  const inbox = `cap${randomUUID().replace(/-/g, "").slice(0, 12)}@gmail.com`;
+  const addresses = [inbox, inbox.replace("@", "+1@"), `${inbox[0]}.${inbox.slice(1)}`, inbox.toUpperCase(), inbox];
+  const sent: string[] = [];
+  const outcomes: string[] = [];
+  for (const email of addresses) {
+    outcomes.push(
+      await sendParentNotice({
+        studentId: randomUUID(), // a fresh sign-up each time
+        studentName: "Maya Lee",
+        counselorId: null,
+        guardianId: randomUUID(),
+        parentName: "Ana",
+        email,
+        deps: {
+          svc: fakeSvc([], {}),
+          send: async (m) => (sent.push(m.to), { id: "re", sent: true, deliveryId: "d", error: null }),
+        },
+      })
+    );
+  }
+  assert.deepEqual(outcomes, ["sent", "sent", "sent", "not_sent", "not_sent"]);
+  assert.equal(sent.length, PARENT_NOTICES_PER_ADDRESS_PER_DAY);
 });
 
 test("helpers: an address is matched literally; a bad Resend tag is dropped, never the email", () => {
@@ -180,7 +287,7 @@ function fakeSvc(deliveries: Delivery[], profiles: Record<string, { full_name: s
 
 type Who = { id: string; role: "student" | "counselor"; full_name: string; counselor_id: string | null };
 
-function harness(opts: { rows?: GuardianRow[]; sendOk?: boolean } = {}) {
+function harness(opts: { rows?: GuardianRow[]; sendOk?: boolean; addressCapOk?: boolean } = {}) {
   const rows = opts.rows ?? [];
   const deliveries: Delivery[] = [];
   const sent: { to: string; subject: string; from?: string; replyTo?: string; template: string }[] = [];
@@ -210,6 +317,7 @@ function harness(opts: { rows?: GuardianRow[]; sendOk?: boolean } = {}) {
           svc: fakeSvc(deliveries, profiles),
           replyTo: async () => "r-abc@reply.test",
           withinDailyCap: async () => true,
+          withinAddressCap: async () => opts.addressCapOk !== false,
           send: async (m) => {
             sent.push({ to: m.to, subject: m.subject, from: m.from, replyTo: m.replyTo, template: m.template });
             const ok = opts.sendOk !== false;
@@ -247,7 +355,7 @@ test("routes: a student adds, lists, edits and removes their own parent; the par
   assert.equal(h.sent[0]?.to, "ana@example.com");
   assert.equal(h.sent[0]?.template, PARENT_NOTICE_TEMPLATE);
   assert.equal(h.sent[0]?.replyTo, "r-abc@reply.test");
-  assert.match(h.sent[0]?.subject ?? "", /Maya Lee added you/);
+  assert.equal(h.sent[0]?.subject, "Maya added you as a parent on Meridies");
 
   const list = await h.call(s, "GET", "");
   assert.equal(list.status, 200);
@@ -283,6 +391,16 @@ test("routes: a send that failed may be tried again on the next add", async () =
   const second = await h.call(s, "POST", "", mom);
   assert.equal(second.body.notice, "not_sent");
   assert.equal(h.sent.length, 2, "tried again, since the first never left");
+});
+
+test("routes: an address that has had its notices today gets none, and the student still adds the parent", async () => {
+  const h = harness({ addressCapOk: false });
+  const s = h.student();
+  const add = await h.call(s, "POST", "", mom);
+  assert.equal(add.status, 201);
+  assert.equal(add.body.notice, "not_sent");
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.rows.length, 1, "the parent is on file");
 });
 
 test("routes: no counselor yet, so no reply address and words that say so", async () => {
