@@ -124,6 +124,9 @@ const REVIEWED = [
   // never replacing what a school has. Queued from GET /colleges/media inside a signed-in request, bounded by a
   // small in-process queue and a week between tries per school.
   "lib/collegeMediaLookup.ts",
+  // lib/dbProbe.ts: /health's HEAD probe of the public catalog (colleges), moved here to share with the cron gate.
+  // No rows are read and nothing about any account is returned.
+  "lib/dbProbe.ts",
   // lib/studentToCounselor.ts: inside a student's own request (authenticate + requireRole("student")): reads the
   // address of the caller's own counselor (profiles.counselor_id from the row authenticate loaded, never a request
   // value) after asking isCounselorApproved, and writes or reads only inbound_messages rows keyed by the caller's id.
