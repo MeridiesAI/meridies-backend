@@ -3104,6 +3104,20 @@ build pushes a group as soon as it sees it, which only makes groups shorter. Tes
 
 ## Scheduled jobs
 
+**A cron never fails curl for an outage or a crash** (`lib/cronGuard.ts`; incident 2026-12-14: Supabase's REST API
+stopped answering, every cron 500'd every run, and Railway sent hundreds of "Deployment crashed" emails, since each
+`curl -f` that exits non-zero is one). Every `POST /internal/*` job route and `POST /communication/internal/dispatch`
+use `preHandler: [cronGate], errorHandler: cronErrorHandler`. The gate checks `CRON_SECRET` exactly as before (a wrong
+or missing secret is still 401/503, so a misconfigured cron still fails loudly), then the shared cached 2-second
+database probe (`lib/dbProbe.ts`, also `/health`'s): down, the run is skipped with 200 `{ ran: false, skipped: true,
+reason: "database_unavailable" }` (every dispatcher claims its rows, so the next run picks up what is due). A 5xx thrown
+inside a run is logged ("cron run failed"), still written to the heartbeat, and answered 200 `{ ran: false, reason:
+"error" }`; a 4xx passes to the app's error handler unchanged. **The team gets one email instead**: the first skipped run
+of an outage emails `ALERT_EMAIL` (else `COMPANY_CONTACT_EMAIL`) once, the first clean probe after it once more, and a
+failing route at most once an hour (per process; needs `RESEND_API_KEY`, not `OPS_ALERTS_ENABLED`). `/internal/status`
+still answers 503 while jobs are stale or failing. A new cron route takes the same two options. Tests:
+`test/unit/cron-guard.test.ts`.
+
 The escalation sweep (`runEscalationSweep` in `lib/accountability.ts`) turns red
 flags whose timer expired into parent alerts (a flag about a task that isn't
 shared with the student is skipped, with a reason); the dispatch cron sends them
