@@ -41,7 +41,7 @@
 import { createHash } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import { structuredRequest } from "../anthropic.js";
-import { figures, normalizeForQuote, quoteIsOn } from "../collegeSiteInfo.js";
+import { figures, MIN_QUOTE_CHARS, normalizeForQuote, quoteIsOn } from "../collegeSiteInfo.js";
 import { HttpError } from "../errors.js";
 import {
   CORE_FEATURES,
@@ -268,7 +268,7 @@ export type Grounded = {
    * category label, an outside award): a stored row of the same name goes off at once.
    */
   notForUndergraduates: string[];
-  /** Quotes the model wrote nearly but not exactly as the page has them, kept as the page's own words (`nearQuote`). */
+  /** Quotes the model wrote nearly but not exactly as the page has them, kept as the page's own words (`nearQuote`, `joinedQuote`). */
   quotesRepaired: number;
   /** Items citing a page not read this run, moved to the one page read this run that holds their quote. */
   pagesReattached: number;
@@ -526,12 +526,14 @@ export function nameVerdict(name: string, collegeName?: string): NameVerdict | n
 /**
  * A name written with its abbreviation, split into the two: "Summer Undergraduate Research Apprenticeship (SURA)",
  * "SURA (Summer ...)", "SURA: Summer ...", "Summer ... - SURA". The abbreviation is one word of 2-10 letters or digits
- * with at least two capitals; the full form has at least two words. Null for any other name.
+ * with at least two capitals (a hyphen inside allowed: "TRI-PATH"); the full form has at least two words. Null for any
+ * other name.
  */
 export function splitAbbreviation(name: string): { full: string; abbr: string } | null {
   const n = clean(name);
   if (n.length > MAX_NAME_CHARS) return null;
-  const ABBR = "([A-Za-z0-9&]{2,10})";
+  // A hyphen may sit inside, never at an end: Duke's "TRI-PATH", "T-SUMR".
+  const ABBR = "([A-Za-z0-9&][A-Za-z0-9&-]{0,8}[A-Za-z0-9&])";
   const forms: Array<[RegExp, "full-abbr" | "abbr-full"]> = [
     [new RegExp(`^(.+?)\\s*\\(\\s*${ABBR}\\s*\\)$`), "full-abbr"],
     [new RegExp(`^${ABBR}\\s*\\(\\s*(.+?)\\s*\\)$`), "abbr-full"],
@@ -622,6 +624,44 @@ export function nearQuote(quote: string, text: string): string | null {
   if (!best) return null;
   const passage = clean(text.slice(toks[best.from]!.start, toks[best.to]!.end));
   return quoteIsOn(passage, normalizeForQuote(text)) ? passage : null;
+}
+
+const QUOTE_PIECES = /(?<=[.!?])\s+|\s*(?:\.{3}|\u2026)\s*/u;
+
+/**
+ * The page's own words for a quote the model stitched from pieces of one page: Boston College's "50% of BC
+ * undergraduates go abroad. AY 2025-26. With over 200 program options, ..." joins a figure tile to a sentence 1,500
+ * characters further down, and a quote over REPAIR_MAX_WORDS is never repaired whole. Split at sentence ends and
+ * ellipses; every piece must be on the page, else null: one made-up piece rejects the quote. A piece is on the page
+ * verbatim (its closing full stop may be missing there: a tile has none), or, from REPAIR_MIN_WORDS words, nearly
+ * (`nearQuote`, whose words are the page's). A piece under REPAIR_MIN_WORDS words ("AY 2025-26.") must be on the
+ * page verbatim and is then left out, too short to be evidence. What comes back is the other pieces, as the page has
+ * them, in the quote's order, joined by " … ". Null for a quote of one piece (that is `nearQuote`'s case).
+ */
+export function joinedQuote(quote: string, text: string, hay = normalizeForQuote(text)): string | null {
+  const pieces = clean(quote).split(QUOTE_PIECES).map((p) => p.trim()).filter(Boolean);
+  if (pieces.length < 2) return null;
+  const found: string[] = [];
+  for (const piece of pieces) {
+    const bare = piece.replace(/[.!?]+$/, "");
+    const short = (piece.match(QUOTE_WORD) ?? []).length < REPAIR_MIN_WORDS;
+    const verbatim = [piece, bare].find((p) => {
+      const q = normalizeForQuote(p);
+      return q.length > 0 && hay.includes(q);
+    });
+    if (short) {
+      if (!verbatim) return null;
+      continue;
+    }
+    if (verbatim && normalizeForQuote(verbatim).length >= MIN_QUOTE_CHARS) {
+      found.push(verbatim);
+      continue;
+    }
+    const near = nearQuote(piece, text);
+    if (!near) return null;
+    found.push(near);
+  }
+  return found.length ? found.join(" \u2026 ") : null;
 }
 
 /**
@@ -716,7 +756,8 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
       out.pagesReattached++;
     }
     if (quoteIsOn(item.quote, page.hay)) return { url: page.url, hay: page.hay, quote: clean(item.quote).slice(0, MAX_QUOTE_CHARS) };
-    const near = typeof item.quote === "string" ? nearQuote(item.quote, page.text) : null;
+    const near =
+      typeof item.quote === "string" ? (nearQuote(item.quote, page.text) ?? joinedQuote(item.quote, page.text, page.hay)) : null;
     if (!near) {
       drop("noQuote", label, item.quote);
       return null;
