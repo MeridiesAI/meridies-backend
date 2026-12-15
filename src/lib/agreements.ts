@@ -11,9 +11,10 @@
  * lib/agreementConsent.ts, marked for legal review.
  *
  * Pure helpers plus the two token functions, which take the client to use:
- * `mintAgreementLink` runs on the CALLER's client (the database function checks
- * `crm_can_bill` for auth.uid()), `agreementForToken` on the service client
- * (the public page, where nobody is signed in).
+ * `mintAgreementLink` runs on the service client for the caller's own id (the
+ * database function checks `crm_can_bill` for that id; no client may record a
+ * token), `agreementForToken` on the service client (the public page, where
+ * nobody is signed in).
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -88,22 +89,27 @@ function dbError(what: string, error: { code?: string; message?: string }): Erro
 // ---- Tokens ---------------------------------------------------------------------
 
 /**
- * Mint a fresh link and mark the agreement sent, on the caller's own client.
- * `issue_agreement_link` refuses anyone who may not bill the contact
- * (`private.crm_can_bill(contact, auth.uid())`) and an agreement already
- * accepted or voided, and expires the agreement's earlier links (a resend supersedes the
- * old email). The consent version is the server's, recorded at acceptance. The plaintext
- * token exists only in the returned url.
+ * Mint a fresh link and mark the agreement sent, for `actorId`: ALWAYS the signed-in caller's own id from their
+ * verified token (`request.auth.userId`), never a value from the request. The token is made here and its hash
+ * recorded by `issue_agreement_link_as` on the SERVICE client (no client may record a token: bug sweep
+ * 2026-11-28, A7, a token a client chose is a token a client can accept as the family). The function runs the
+ * old checks for that actor: it refuses anyone who may not bill the contact
+ * (`private.crm_can_bill(contact, actor)`) and an agreement already accepted or voided, and expires the
+ * agreement's earlier links (a resend supersedes the old email). The consent version is the server's, recorded at
+ * acceptance. The plaintext token exists only in the returned url.
  */
 export async function mintAgreementLink(
-  db: SupabaseClient,
+  svc: SupabaseClient | null,
+  actorId: string,
   agreementId: string,
   opts: { publicApiUrl: string; now?: Date; days?: number }
 ): Promise<{ url: string; expiresAt: Date }> {
+  if (!svc) throw agreementsUnavailable();
   const token = randomBytes(32).toString("base64url");
   const now = opts.now ?? new Date();
   const expiresAt = new Date(now.getTime() + (opts.days ?? AGREEMENT_LINK_DAYS) * 86_400_000);
-  const { error } = await db.rpc("issue_agreement_link", {
+  const { error } = await svc.rpc("issue_agreement_link_as", {
+    p_actor: actorId,
     p_agreement: agreementId,
     p_token_hash: hashAgreementToken(token),
     p_expires_at: expiresAt.toISOString(),

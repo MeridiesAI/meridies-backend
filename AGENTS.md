@@ -683,8 +683,11 @@ forget it.
   `routes/agreements.ts`, `lib/agreements.ts`, `lib/agreementConsent.ts`). A counselor who may bill a Contact Pipeline
   contact (`private.crm_can_bill`) writes a plain-text agreement (`POST /agreements { contactId, title, bodyText }`;
   `GET /agreements?contactId=`, `GET /agreements/:id` with its acceptance, `POST /agreements/:id/void` for draft|sent).
-  `POST /agreements/:id/send` mints a link on the caller's own client (`issue_agreement_link`, SECURITY DEFINER, checks
-  `crm_can_bill` for auth.uid(); 32 random bytes, sha256 in `agreement_tokens`, service role only, 30 days; a resend
+  `POST /agreements/:id/send` mints a link with the service role for the caller's own id (`issue_agreement_link_as`,
+  `20261216000011`, SECURITY DEFINER, EXECUTE to service_role only, checks `crm_can_bill` for `p_actor` =
+  `request.auth.userId`, never a request value; **no client may record a token** (bug sweep 2026-11-28, A7: when the
+  older `issue_agreement_link` was a client RPC taking the hash, a biller could mint a link with a token they chose and
+  "accept" as the family; it has no client grant now and goes in a later PR); 32 random bytes, sha256 in `agreement_tokens`, service role only, 30 days; a resend
   expires every earlier link, so a superseded email stops working) and emails
   the card's parent (else student) address, 400 `contact_no_email` without one; the delivery record keeps no link.
   `GET /agree/:token` (public; CSP with no script, no-store, noindex, no-referrer) shows the text and a name field and a
@@ -724,7 +727,7 @@ forget it.
   "Agreement to review" block **above** the bill-to and a "Review and accept the agreement" button to the usual
   `/agree/:token` page, then the invoice and its Pay by card button (agree first, then pay; paying never depends on
   accepting, and the block says "before you pay" only when there is a Pay button). The link is minted with
-  `mintAgreementLink` on the caller's client, the same as `POST /agreements/:id/send` (draft|sent -> sent, 30 days, a
+  `mintAgreementLink` (service role, for the caller's own id), the same as `POST /agreements/:id/send` (draft|sent -> sent, 30 days, a
   resend expires the earlier links). **The link between them is the email only**: the delivery record (template
   `pipeline-invoice-agreement`, the invoice's `message_delivery_id`) names the agreement and keeps its link out
   (`recordText`, "[private agreement link omitted]"); nothing is stored on the invoice or the agreement. The preview

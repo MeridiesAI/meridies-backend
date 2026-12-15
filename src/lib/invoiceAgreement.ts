@@ -8,7 +8,7 @@
  * NOTHING NEW IS STORED. The invoice and the agreement are linked only by the
  * email that carried both: the agreement is the contact's own (same
  * `contact_id`), its link is minted exactly as `POST /agreements/:id/send`
- * mints one (`issue_agreement_link` on the caller's client: `crm_can_bill`, 30
+ * mints one (`issue_agreement_link_as` for the caller on the service client: `crm_can_bill`, 30
  * days, a resend expires the earlier links, status draft|sent -> sent), and the
  * delivery record (`message_deliveries`, template `pipeline-invoice-agreement`,
  * pointed at by the invoice's `message_delivery_id`) names the agreement with
@@ -287,6 +287,11 @@ export async function issueInvoiceAgreement(
     input: InvoiceAgreementInput;
     resolved: ResolvedAgreement;
     service?: boolean;
+    /**
+     * The service client the link is minted on when `service` is false (`issue_agreement_link_as` for
+     * `counselorId`, which the routes take from request.auth.userId). Defaults to `serviceClient()`; tests pass a stub.
+     */
+    linkClient?: SupabaseClient | null;
     /** Where a failed void is reported (the request's logger); the console without one. */
     logger?: { error: (obj: unknown, msg?: string) => void };
   }
@@ -310,7 +315,7 @@ export async function issueInvoiceAgreement(
     if (draft) await insertSignatureSnapshot(db, id, p.counselorId, draft.signature);
     const { url } = p.service
       ? await mintAgreementLinkAsService(db, id, { publicApiUrl, supersede: true, createdBy: p.counselorId })
-      : await mintAgreementLink(db, id, { publicApiUrl });
+      : await mintAgreementLink(p.linkClient === undefined ? serviceClient() : p.linkClient, p.counselorId, id, { publicApiUrl });
     return { id, title: p.resolved.title, url, ...(p.resolved.contract ? { contract: p.resolved.contract } : {}) };
   } catch (err) {
     if (draft) {

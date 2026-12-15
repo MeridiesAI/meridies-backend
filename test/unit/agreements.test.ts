@@ -127,28 +127,33 @@ test("tokens: 32 random bytes, stored as their sha256, minted on the caller's cl
     },
   } as unknown as SupabaseClient;
   const now = new Date("2026-11-07T00:00:00.000Z");
-  const out = await mintAgreementLink(db, "a1", { publicApiUrl: "https://api.test/", now });
+  const out = await mintAgreementLink(db, "u-1", "a1", { publicApiUrl: "https://api.test/", now });
   const token = out.url.split("/agree/")[1]!;
   assert.match(token, AGREEMENT_TOKEN);
   assert.equal(out.url, agreementUrl("https://api.test", token));
   assert.equal(out.url, `https://api.test/agree/${token}`);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.name, "issue_agreement_link");
+  assert.equal(calls[0]!.name, "issue_agreement_link_as", "minted on the service client for the caller (A7): no client records a token");
+  assert.equal(calls[0]!.args.p_actor, "u-1");
   assert.equal(calls[0]!.args.p_agreement, "a1");
   assert.equal(calls[0]!.args.p_token_hash, hashAgreementToken(token));
   assert.equal(calls[0]!.args.p_token_hash, sha(token));
   assert.ok(!JSON.stringify(calls[0]!.args).includes(token), "the plaintext never goes to the database");
   assert.ok(!("p_consent_version" in calls[0]!.args), "the consent version is the server's, never the caller's");
-  assert.deepEqual(Object.keys(calls[0]!.args).sort(), ["p_agreement", "p_expires_at", "p_token_hash"]);
+  assert.deepEqual(Object.keys(calls[0]!.args).sort(), ["p_actor", "p_agreement", "p_expires_at", "p_token_hash"]);
   assert.equal(AGREEMENT_LINK_DAYS, 30);
   assert.equal(out.expiresAt.toISOString(), "2026-12-07T00:00:00.000Z");
-  const again = await mintAgreementLink(db, "a1", { publicApiUrl: "https://api.test", now });
+  const again = await mintAgreementLink(db, "u-1", "a1", { publicApiUrl: "https://api.test", now });
   assert.notEqual(again.url, out.url, "every send mints a fresh token");
 });
 
 test("a mint the database refuses throws (RLS-equivalent check in the RPC)", async () => {
   const db = { rpc: async () => ({ data: null, error: { code: "P0002", message: "nope" } }) } as unknown as SupabaseClient;
-  await assert.rejects(mintAgreementLink(db, "a1", { publicApiUrl: "https://api.test" }), (e: { code?: string }) => e.code === "P0002");
+  await assert.rejects(mintAgreementLink(db, "u-1", "a1", { publicApiUrl: "https://api.test" }), (e: { code?: string }) => e.code === "P0002");
+});
+
+test("no service client: the mint is 503 agreements_unavailable, never a caller-client fallback", async () => {
+  await assert.rejects(mintAgreementLink(null, "u-1", "a1", { publicApiUrl: "https://api.test" }), (e: { statusCode?: number; code?: string }) => e.statusCode === 503 && e.code === "agreements_unavailable");
 });
 
 function fakeSvc(token: Record<string, unknown> | null, agreement: Record<string, unknown> | null): SupabaseClient {

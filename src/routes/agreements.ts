@@ -240,7 +240,7 @@ export default async function agreementRoutes(app: FastifyInstance) {
 
       let url: string;
       try {
-        ({ url } = await mintAgreementLink(request.db, id, { publicApiUrl: env.PUBLIC_API_URL }));
+        ({ url } = await mintAgreementLink(serviceClient(), request.auth.userId, id, { publicApiUrl: env.PUBLIC_API_URL }));
       } catch (err) {
         throw agreementsError(err as PgError);
       }
