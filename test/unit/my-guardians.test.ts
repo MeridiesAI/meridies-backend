@@ -14,6 +14,7 @@ import {
   MAX_PARENTS,
   addGuardianBody,
   editGuardianBody,
+  guardianDbError,
   toMyGuardian,
   type GuardianRow,
   type GuardianStore,
@@ -472,4 +473,16 @@ test("routes: adding is rate limited per student (12 an hour)", async () => {
   assert.equal(statuses[12], 429);
   // Another student's budget is their own.
   assert.equal((await h.call(h.student(), "POST", "", mom)).status, 201);
+});
+
+test("database errors: the trigger's cap reads as guardians_full; other refusals keep their meaning", () => {
+  const full = guardianDbError({ code: "23514", message: "You can add up to 4 parents or guardians" });
+  assert.equal(full.statusCode, 409);
+  assert.equal(full.code, "guardians_full");
+  // A different CHECK (e.g. guardians_need_a_channel) is still the generic 400.
+  const check = guardianDbError({ code: "23514", message: 'new row for relation "guardians" violates check constraint' });
+  assert.equal(check.statusCode, 400);
+  assert.notEqual(check.code, "guardians_full");
+  assert.equal(guardianDbError({ code: "42501", message: "Your counselor has switched this parent on." }).code, "guardian_contact_locked");
+  assert.equal(guardianDbError({ code: "42703", message: "column added_by does not exist" }).code, "guardians_unavailable");
 });
