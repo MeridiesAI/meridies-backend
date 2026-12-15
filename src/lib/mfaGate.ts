@@ -11,7 +11,7 @@
  * refused with 401 `mfa_required`; the app sends that person to the code page.
  * Users without a verified factor are unaffected.
  *
- * The database enforces the same rule (20261215000001: `private.account_open` in every table's and file's
+ * The database enforces the same rule (20261215000002: `private.account_open` in every table's and file's
  * approval_gate policy, and a PostgREST pre-request check for functions), so a token the API refuses opens
  * nothing through PostgREST or Storage either.
  *
@@ -82,7 +82,7 @@ export class MfaGate {
 }
 
 /**
- * The database's own refusal of such a token (20261215000001: `request_guard.check`, PostgREST's pre-request
+ * The database's own refusal of such a token (20261215000002: `request_guard.check`, PostgREST's pre-request
  * check, raises SQLSTATE PT401 with the message `mfa_required`).
  */
 export function isMfaRejectedByDatabase(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
