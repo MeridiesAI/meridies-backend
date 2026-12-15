@@ -1833,7 +1833,8 @@ the database (`20261010*`):
   (`<auth.uid()>/<invitation_id>/<one segment>`, `document_storage_path_ok`, no SVG/HTML, not
   `document_path_taken_by_other`) and refuses a client UPDATE of the bucket, path, filename, type or counselor (moving
   `invitation_id` stays allowed); the accept trigger files only `<counselor id>/<one of their invitations>/<file>`
-  paths with no object of anyone else's there, and drops the rest unfiled. **A resend or a second send** revokes the pending
+  paths with no object of anyone else's there (`private.invitation_documents_path_fileable`), and drops the rest
+  unfiled; the migration deleted existing staged rows that fail that rule. **A resend or a second send** revokes the pending
   invitation and inserts a new one, and `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`) only
   from the Resend's own invitation (`POST /invites/:id/resend` passes `resendOf`) or from a replaced invitation whose
   name and the new one's are both non-blank and equal under `sameStudentName` (`stagedDocumentSources`, the rule the
