@@ -55,16 +55,21 @@ export function isDocumentsBucket(bucket: unknown): boolean {
 }
 
 /**
- * Files a browser runs script from when it renders them: SVG and HTML/XHTML. The documents bucket
- * has no type allowlist (task attachments, the Colleges tab and Drive imports take any type, so a
- * bucket list would refuse files uploaded today), so registration refuses these instead: a
- * student's crafted SVG never reaches a counselor's file list, the viewer or a signed link.
- * Decided on the declared type and on the name, since either is what a viewer goes by.
+ * Files a browser runs script from when it renders them: SVG, HTML/XHTML and any XML document
+ * (text/xml, application/xml, text/xsl, every "+xml" type; bug sweep 2026-11-28, C2). The documents
+ * bucket has no type allowlist (task attachments, the Colleges tab and Drive imports take any type, so a
+ * bucket list would refuse files uploaded today), so registration refuses these instead: a student's
+ * crafted SVG or XML never reaches a counselor's file list, the viewer or a signed link.
+ * Decided on the declared type and on the name, since either is what a viewer goes by. A type with a
+ * comma is refused too: a browser reading "application/pdf, text/xml" uses the last one.
+ * The database's private.is_active_content (20261216000008) is the same rule.
  */
-const ACTIVE_TYPES = new Set(["image/svg+xml", "text/html", "application/xhtml+xml"]);
-const ACTIVE_EXTENSIONS = /\.(svgz?|html?|xht(ml)?)$/i;
+const ACTIVE_TYPE = /^(text\/html|text\/xml|text\/xsl|application\/xml|[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]*\+xml)$/;
+const ACTIVE_EXTENSIONS = /\.(svgz?|html?|xht(ml)?|xml|xslt?|rss|atom|rdf|mml)$/i;
 
 export function isActiveContentFile(filename: string, mimeType: string | null | undefined): boolean {
-  const type = (mimeType ?? "").split(";")[0]!.trim().toLowerCase();
-  return ACTIVE_TYPES.has(type) || ACTIVE_EXTENSIONS.test(filename.trim());
+  const raw = mimeType ?? "";
+  if (raw.includes(",")) return true;
+  const type = raw.split(";")[0]!.trim().toLowerCase();
+  return ACTIVE_TYPE.test(type) || ACTIVE_EXTENSIONS.test(filename.trimEnd());
 }
