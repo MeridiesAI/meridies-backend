@@ -128,8 +128,10 @@ const COLUMNS = "id, student_id, full_name, email, phone, relationship, alerts_e
 /** Postgres "undefined column": the migration isn't applied. */
 const notApplied = (e: { code?: string } | null) => e?.code === "42703" || e?.code === "PGRST204";
 
-function fail(error: { code?: string; message?: string }): HttpError {
+export function guardianDbError(error: { code?: string; message?: string }): HttpError {
   if (notApplied(error)) return unavailableError();
+  // The insert trigger's cap (20261216000010): parallel adds that all passed addMine's own count.
+  if (error.code === "23514" && /up to \d+ parents or guardians/i.test(error.message ?? "")) return fullError();
   // The trigger's refusal of an email or phone change on a switched-on parent.
   if (error.code === "42501" && /switched this parent on/i.test(error.message ?? "")) return contactLockedError();
   return fromPostgrest(error);
@@ -145,12 +147,12 @@ export function supabaseGuardianStore(db: SupabaseClient): GuardianStore {
         .eq("student_id", studentId)
         .order("is_primary", { ascending: false })
         .order("created_at", { ascending: true });
-      if (error) throw fail(error);
+      if (error) throw guardianDbError(error);
       return (data ?? []) as GuardianRow[];
     },
     async insert(row) {
       const { data, error } = await db.from("guardians").insert(row).select(COLUMNS).single();
-      if (error) throw fail(error);
+      if (error) throw guardianDbError(error);
       return data as GuardianRow;
     },
     async update(id, studentId, values) {
@@ -161,12 +163,12 @@ export function supabaseGuardianStore(db: SupabaseClient): GuardianStore {
         .eq("student_id", studentId)
         .select(COLUMNS)
         .maybeSingle();
-      if (error) throw fail(error);
+      if (error) throw guardianDbError(error);
       return (data as GuardianRow | null) ?? null;
     },
     async remove(id, studentId) {
       const { data, error } = await db.from("guardians").delete().eq("id", id).eq("student_id", studentId).select("id");
-      if (error) throw fail(error);
+      if (error) throw guardianDbError(error);
       return (data ?? []).length > 0;
     },
   };
