@@ -1,7 +1,8 @@
 /**
  * An invoice's pay link, opened by the family. Public: the token in the path
  * is the capability (stored hashed, minted by GET /pipeline/invoices/:id/pay-link
- * and put in the invoice email).
+ * and put in the invoice email). Only a token that went to the family
+ * (`sent_to_family`) may open the invoice's agreement (POST /pay/:token/contract).
  *
  *   GET  /pay/:token   the invoice, what is still owed, and a "Pay by card" button.
  *                      Changes nothing, so a mail scanner that prefetches it starts
@@ -221,7 +222,9 @@ export default async function payRoutes(app: FastifyInstance) {
    * "Review and accept the agreement" on the pay page: the invoice's contract (or agreement), through a fresh
    * private /agree link minted for this click (the service role; the family's emailed link keeps working). Only the
    * agreement THIS invoice names, only while it is still open and belongs to the invoice's own family, and only
-   * for an approved counselor's practice. A redirect to the usual agreement page, which does the accepting.
+   * for an approved counselor's practice, and only on the pay link that was sent to the family (any other token is a
+   * 403 with X-Error-Code agreement_review_family_link_only). A redirect to the usual agreement page, which does the
+   * accepting.
    */
   app.post("/pay/:token/contract", { config }, async (request, reply) => {
     const { token } = request.params as { token: string };

@@ -592,8 +592,19 @@ forget it.
   /pipeline/invoices/:id/pay-link` answers `{ url, reason: null }` or `{ url:
   null, reason: "void" | "paid" | "not-connected" }`; the url is the API's own
   `<PUBLIC_API_URL>/pay/<token>` (32 random bytes, stored as sha256 in
-  `pipeline_pay_tokens`, inserted on the caller's client so RLS checks
-  `crm_can_bill`). Every mint is a new token and every token keeps working.
+  `pipeline_pay_tokens`, recorded by `mint_pay_token_as` on the service client
+  for the caller's own id, which checks `crm_can_bill`; clients have no INSERT,
+  `20261217000001`). Every mint is a new token and every token keeps working.
+  **Only the family's link opens the agreement** (bug sweep 2026-11-28, A7
+  follow-up): a token minted for the invoice email or text to the family (a new
+  invoice sent, Send again, the scheduled dispatch) has `sent_to_family`; Copy
+  pay link's token and every older token don't. The pay page offers "Review and
+  accept" only on a family token; on any other it shows a note ("use the link in
+  the invoice email or text that was sent to the family"), and `POST
+  /pay/:token/contract` answers a 403 page with `X-Error-Code:
+  agreement_review_family_link_only` and mints nothing. Paying works on every
+  token. Before the migration the API records tokens the old way and offers no
+  Review. Test: `test/integration/pay-token-family-review.test.mjs`.
   `GET /pay/:token` shows the invoice and what it owes now with a button (so a
   mail scanner's prefetch starts nothing); `POST` creates a fresh Checkout for
   exactly what is owed and redirects, so a link never expires and never asks
