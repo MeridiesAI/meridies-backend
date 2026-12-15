@@ -28,6 +28,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { exportParentData } from "../lib/parentToCounselor.js";
 import { env } from "../env.js";
 import { DeletionFailed, blockError, deleteAccount, deletionBlocker, type DeletionSubject } from "../lib/accountDeletion.js";
 import { closureEmail, closureView, isActiveClosure, isClosureTableMissing, isStalePurging, purgeAfterFrom, purgeFlag, type ClosureRow } from "../lib/accountClosure.js";
@@ -56,6 +57,7 @@ import {
   type SummaryRow,
 } from "../lib/studentExport.js";
 import { serviceClient } from "../lib/supabase.js";
+import { FORUM_COLUMNS, forumsMissing } from "../lib/forums.js";
 
 type Row = Record<string, unknown>;
 
@@ -73,7 +75,7 @@ export const STUDENT_RECORD_TABLES = [
   "scholarship_matches", "school_reframing", "student_academics", "student_aid_checklist", "student_aid_profiles",
   "student_alert_prefs", "student_college_fit", "student_college_recommendations", "student_colleges",
   "student_messages", "student_personal_details", "student_polygon_axes", "student_preference_cards",
-  "student_private_notes", "student_status_overrides", "supplement_docs", "test_scores",
+  "student_private_notes", "student_resumes", "student_stat_nodes", "student_status_overrides", "supplement_docs", "test_scores",
 ] as const;
 
 /**
@@ -130,6 +132,27 @@ async function exportStudent(request: FastifyRequest, studentId: string, chats: 
 }
 
 /**
+ * The student's own Forums posts (20261201000001), read apart from STUDENT_RECORD_TABLES because clients hold a
+ * column grant there (`select *` is refused): FORUM_COLUMNS only, so who reported or reviewed a post never leaves.
+ * Before the migration the table isn't there and the export says nothing about it.
+ */
+async function ownForumPosts(request: FastifyRequest, me: string) {
+  const r = await readTable(request, "forum_posts", "student_id", me, undefined, FORUM_COLUMNS);
+  return forumsMissing(r.error) ? null : r;
+}
+
+function withForumPosts<T extends { records: Record<string, Row[]>; notIncluded: string[]; truncated?: string[] }>(
+  exported: T,
+  forum: Awaited<ReturnType<typeof ownForumPosts>>
+): T {
+  if (!forum) return exported;
+  if (forum.error) return { ...exported, notIncluded: [...exported.notIncluded, "forum_posts"] };
+  const records = forum.rows.length ? { ...exported.records, forum_posts: forum.rows } : exported.records;
+  const truncated = forum.truncated ? [...(exported.truncated ?? []), "forum_posts"] : exported.truncated;
+  return { ...exported, records, ...(truncated ? { truncated } : {}) };
+}
+
+/**
  * Which of `ids` the caller may see: `caseloadStudentIds` (roster with archived, shared students, and the
  * caller), or, past its 250-id cap, the same rule asked about these ids only. RLS applies on top either way.
  */
@@ -181,12 +204,17 @@ const tooLarge = () =>
   new HttpError(413, "That batch is too large to export at once. Export fewer students at a time.", "export_too_large");
 
 export default async function accountRoutes(app: FastifyInstance) {
-  app.get("/export", { preHandler: [app.authenticate, limit("account:export", 10, 3600)], config: { allowPending: true } }, async (request, reply) => {
+  app.get("/export", { preHandler: [app.authenticate, limit("account:export", 10, 3600)], config: { allowPending: true, allowParent: true } }, async (request, reply) => {
     const me = request.auth.userId;
     reply.header("Content-Disposition", `attachment; filename="meridies-export-${new Date().toISOString().slice(0, 10)}.json"`);
+    if (request.profile.role === "parent") {
+      // A parent account (20261123000002): their own row, who is on their Parent view, and what they sent.
+      return { exportedAt: new Date().toISOString(), kind: "parent", ...(await exportParentData(request)) };
+    }
     if (request.profile.role === "student") {
       // Their own chats, all of them: a student's (from before chats were counselor-only) usually name no student.
-      return { exportedAt: new Date().toISOString(), kind: "student", ...(await exportStudent(request, me, { owner: me })) };
+      const [own, forum] = await Promise.all([exportStudent(request, me, { owner: me }), ownForumPosts(request, me)]);
+      return { exportedAt: new Date().toISOString(), kind: "student", ...withForumPosts(own, forum) };
     }
     // Each list is paged (PostgREST's max_rows would cut it at 1,000) up to the per-table cap.
     const truncated: string[] = [];
@@ -378,7 +406,7 @@ export default async function accountRoutes(app: FastifyInstance) {
    * on their roster is refused: archive or hand off the roster first, so no
    * family's record disappears as a side effect.
    */
-  app.delete("/", { preHandler: [app.authenticate, limit("account:delete", 3, 3600)], config: { allowPending: true } }, async (request, reply) => {
+  app.delete("/", { preHandler: [app.authenticate, limit("account:delete", 3, 3600)], config: { allowPending: true, allowParent: true } }, async (request, reply) => {
     const { confirm } = z.object({ confirm: z.string() }).strict().parse(request.body);
     if (confirm !== "delete my account") throw badRequest('Type "delete my account" to confirm');
     const svc = serviceClient();

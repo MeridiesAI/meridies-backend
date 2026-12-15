@@ -81,12 +81,14 @@ const u16 = (b: Uint8Array, o: number) => b[o] | (b[o + 1] << 8);
 const u32 = (b: Uint8Array, o: number) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 0x1000000;
 
 /**
- * [Content_Types].xml alone, read by hand from the central directory: every
- * step is bounded by the bytes themselves (a forged entry count can't loop
- * past them) and inflation stops at CT_MAX output (a deflate bomb can't spin).
- * Null when absent, unreadable or larger than CT_MAX.
+ * The first entry whose name matches, read by hand from the central directory:
+ * its compression method and its stored (still compressed) bytes. Every step
+ * is bounded by the bytes themselves (a forged entry count can't loop past
+ * them) and nothing is inflated, so a deflate bomb costs nothing here; a caller
+ * that inflates `data` must cap the output. Null when the zip is unreadable or
+ * ambiguous, or the entry is missing or points outside the bytes.
  */
-function contentTypes(bytes: Uint8Array): string | null {
+export function zipEntry(bytes: Uint8Array, matches: (name: string) => boolean): { method: number; data: Uint8Array } | null {
   // The end record is the one whose comment runs exactly to the end of the
   // file. A second one that also fits (a fake planted in the comment) makes the
   // zip ambiguous: readers disagree on which directory is real, so read none.
@@ -105,26 +107,33 @@ function contentTypes(bytes: Uint8Array): string | null {
     if (z + 56 <= bytes.length && u32(bytes, z) === 0x06064b50) off = u32(bytes, z + 48);
   }
   while (off + 46 <= e && u32(bytes, off) === 0x02014b50) {
-    const method = u16(bytes, off + 10);
     const nlen = u16(bytes, off + 28);
-    const name = strFromU8(bytes.subarray(off + 46, off + 46 + nlen));
-    if (name.toLowerCase() === "[content_types].xml") {
+    if (matches(strFromU8(bytes.subarray(off + 46, off + 46 + nlen)))) {
       const sizes = zip64Sizes(bytes, off, nlen);
       if (!sizes) return null;
       const { csize, lho } = sizes;
       if (lho + 30 > bytes.length || u32(bytes, lho) !== 0x04034b50) return null;
       const start = lho + 30 + u16(bytes, lho + 26) + u16(bytes, lho + 28);
       if (start + csize > bytes.length) return null;
-      const raw = bytes.subarray(start, start + csize);
-      try {
-        if (method === 0) return csize <= CT_MAX ? strFromU8(raw) : null;
-        if (method === 8) return strFromU8(inflateRawSync(raw, { maxOutputLength: CT_MAX }));
-      } catch {
-        return null;
-      }
-      return null;
+      return { method: u16(bytes, off + 10), data: bytes.subarray(start, start + csize) };
     }
     off += 46 + nlen + u16(bytes, off + 30) + u16(bytes, off + 32);
+  }
+  return null;
+}
+
+/**
+ * [Content_Types].xml alone, its inflation stopped at CT_MAX output (a deflate
+ * bomb can't spin). Null when absent, unreadable or larger than CT_MAX.
+ */
+function contentTypes(bytes: Uint8Array): string | null {
+  const entry = zipEntry(bytes, (name) => name.toLowerCase() === "[content_types].xml");
+  if (!entry) return null;
+  try {
+    if (entry.method === 0) return entry.data.length <= CT_MAX ? strFromU8(entry.data) : null;
+    if (entry.method === 8) return strFromU8(inflateRawSync(entry.data, { maxOutputLength: CT_MAX }));
+  } catch {
+    return null;
   }
   return null;
 }

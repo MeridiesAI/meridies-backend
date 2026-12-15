@@ -46,6 +46,13 @@ const envSchema = z.object({
   // 404 agreements_off unless "true". Stays off in production until the consent
   // wording in lib/agreementConsent.ts has been reviewed. Not a certified e-signature.
   AGREEMENTS_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
+  // List-match scoring (lib/listMatch.ts, lib/listMatchLoad.ts): Build College Lists ranks each band by match score
+  // instead of odds alone, and the server loads the embedding model at boot. Off unless "true"; off, the list
+  // builder's answer is byte for byte what it was.
+  LIST_MATCH_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
+  // Invoice composer: pass the card processing fee to the family (lib/invoiceCardFee.ts). Off unless "true"
+  // (surcharge rules vary by state), and then only for an invoice the counselor marked "Pass card fee".
+  INVOICE_CARD_FEE_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
   // Footer of the monthly Time saved emails: the postal address when there is one,
   // else the contact email. These are relationship emails about the customer's own
   // account (no promotion), so a postal address is optional; add one before any
@@ -62,6 +69,9 @@ const envSchema = z.object({
   // inbound one starting "[xx] " is read as language xx with the rest as its English. Same rules as RESEARCH_FAKE:
   // only with NODE_ENV development or test, the server refuses to start otherwise (lib/translate.ts).
   TRANSLATE_FAKE: blankIsUnset(z.enum(["fixture"]).optional()),
+  // Test double for the college accessibility research job (no network, no model; lib/collegeAccessibility.ts).
+  // Same rules as TRANSLATE_FAKE: only with NODE_ENV development or test; the server refuses to start otherwise.
+  ACCESSIBILITY_FAKE: blankIsUnset(z.enum(["fixture"]).optional()),
   // Eval-only: AxIS's clock can be moved forward through POST /axis/eval/clock (the real-model evals' draft expiry
   // cases). The server refuses to start with it unless NODE_ENV isn't production and SUPABASE_URL is a local stack
   // (lib/axis/clock.ts).
@@ -82,6 +92,10 @@ const envSchema = z.object({
   // "Display Name <address@domain>". Until a domain is verified in Resend, the
   // only deliverable default is Resend's shared onboarding address.
   INVITE_FROM_EMAIL: z.string().default("Meridies <onboarding@resend.dev>"),
+  // The sender of the notice a parent gets when a student adds them (lib/parentNotice.ts): its own identity, same
+  // RESEND_API_KEY. "Display Name <address@domain>" on a domain verified in Resend; unset, it falls back to
+  // INVITE_FROM_EMAIL.
+  RESEND_PARENTS_FROM: blankIsUnset(z.string().regex(/^[^<>\r\n]*<[^<>@\s]+@[^<>@\s]+>$|^[^<>@\s]+@[^<>@\s]+$/, "RESEND_PARENTS_FROM must be an address or \"Name <address>\"").optional()),
   // Local development only: send every email to a Mailpit catcher (the local
   // Supabase stack runs one at http://127.0.0.1:54324) instead of Resend, so
   // invites can be opened without mailing anyone. Ignored in production.
@@ -100,6 +114,12 @@ const envSchema = z.object({
   BOOKING_BUSY_FIXTURE: blankIsUnset(z.string().optional()),
   // Base URL of the frontend, used to build the invite accept link.
   APP_URL: z.string().url().default("https://app.meridiesai.com"),
+  // The public website (meridiesai.com): the family consent form's links point there. CORS_ORIGIN must list it too.
+  SITE_URL: z.string().url().default("https://meridiesai.com"),
+  // Platform terms (platform_terms_acceptances). TERMS_VERSION names the text people accept; with
+  // TERMS_UPDATE_PROMPT_ENABLED exactly "true", GET /terms/status says a Consultant who has not accepted it must.
+  TERMS_VERSION: z.string().trim().min(1).max(40).default("1.0"),
+  TERMS_UPDATE_PROMPT_ENABLED: blankIsUnset(z.string().optional()),
 
   // Web Push (VAPID). Optional: unset, push routes answer 503 push_unavailable and the sweep does nothing.
   // Generate once with `npx web-push generate-vapid-keys`; the subject is a mailto: or https: contact.
@@ -159,12 +179,22 @@ const envSchema = z.object({
   STRIPE_WEBHOOK_SECRET: blankIsUnset(
     z.string().regex(/^whsec_[A-Za-z0-9+/=]{10,}$/, "STRIPE_WEBHOOK_SECRET must look like whsec_...").optional()
   ),
+  // Basic alerts by email (lib/opsAlerts.ts): off unless OPS_ALERTS_ENABLED is exactly "true". They go to ALERT_EMAIL, else to
+  // COMPANY_CONTACT_EMAIL. No outside service: the email goes through Resend, which is already in use.
+  OPS_ALERTS_ENABLED: blankIsUnset(z.string().optional()),
+  ALERT_EMAIL: blankIsUnset(z.string().email().optional()),
   // How many proxies stand between the internet and this process (Railway's
   // edge: one). Unset: one on Railway and in development, none elsewhere in
   // production (lib/proxyTrust.ts). request.ip is the address the outermost
   // trusted proxy saw; the X-Forwarded-For entries a client wrote itself are
   // never trusted. 0 trusts no header (direct exposure).
   TRUST_PROXY_HOPS: blankIsUnset(z.coerce.number().int().min(0).max(5).optional()),
+  // How long the caller's profile row, read by `authenticate` on every request, is reused for that user's next
+  // requests, in milliseconds (lib/profileCache.ts). Unset: 5000 in production, 0 elsewhere, so tests and local
+  // development read it on every request. 0 keeps nothing (requests in flight together still share one read).
+  // For up to this long a counselor whose approval was just revoked still passes the API's own gate; the
+  // database (RLS) refuses them at once either way.
+  AUTH_PROFILE_CACHE_MS: blankIsUnset(z.coerce.number().int().min(0).max(30_000).optional()),
   // Where counselor access requests are sent for review (lib/accessReview.ts).
   ACCESS_REVIEW_EMAIL: blankIsUnset(z.string().email().optional()),
 
@@ -210,6 +240,9 @@ const envSchema = z.object({
   MICROSOFT_TENANT: blankIsUnset(
     z.string().regex(/^[A-Za-z0-9.-]{1,100}$/, "MICROSOFT_TENANT must be a tenant id or alias").default("common")
   ),
+  // Zoom Marketplace "General" (user-managed OAuth) app: counselors' Zoom meetings are created through it.
+  ZOOM_CLIENT_ID: blankIsUnset(z.string().min(10).optional()),
+  ZOOM_CLIENT_SECRET: blankIsUnset(z.string().min(10).optional()),
   // 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts OAuth tokens
   // at rest with AES-256-GCM. Rotating it strands stored tokens: every
   // counselor has to reconnect.
@@ -240,6 +273,8 @@ export const corsOrigins = env.CORS_ORIGIN.split(",")
   .filter(Boolean);
 
 export const trustProxy = proxyTrust(process.env, env.TRUST_PROXY_HOPS, env.NODE_ENV);
+/** The profile cache's TTL. The default follows the raw NODE_ENV, so only a process started as production caches. */
+export const authProfileCacheMs = env.AUTH_PROFILE_CACHE_MS ?? (process.env.NODE_ENV === "production" ? 5000 : 0);
 export const hasServiceRole = Boolean(env.SUPABASE_SERVICE_ROLE_KEY);
 export const hasImportWorker = Boolean(env.IMPORT_DATABASE_URL);
 export const hasAnthropic = Boolean(env.ANTHROPIC_API_KEY);

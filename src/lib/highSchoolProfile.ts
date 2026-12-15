@@ -9,7 +9,10 @@
  * says it answers. A catalog school stores what was found on
  * `high_schools.school_profile_url` (only when nothing was on file) and when
  * it last looked (`profile_lookup_at`, 20261105400002), so a school with no
- * published profile isn't searched again for 30 days.
+ * published profile isn't searched again for 30 days. A school typed as free
+ * text has no row to remember on, so this process remembers its answer by
+ * name and town for the same 30 days (sweep 2026-11-28, X2: every repeat used
+ * to run a fresh web search).
  */
 
 import type { FastifyRequest } from "fastify";
@@ -67,6 +70,52 @@ function oneLine(s: string, max: number): string {
   return s.replace(/[\r\n\t<>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+// ---- Free-text schools: remembered in this process ----------------------------------------------------------------
+//
+// The key is the researched name and town (public facts, no student), lowercased with punctuation and spaces folded,
+// so "Lincoln High School" and "lincoln high  school." share an answer, whoever asks. Lost on a restart; capped so a
+// stream of distinct names can't grow it without bound (the oldest go first).
+
+const FREE_TEXT_MAX = 2_000;
+const freeTextLookups = new Map<string, { at: number; lookup: ProfileLookup }>();
+
+const foldKey = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** The remembered-lookup key for a free-text school: name and town, folded. Pure. */
+export function freeTextKey(name: string, town: string): string {
+  return `${foldKey(name)}|${foldKey(town)}`;
+}
+
+/** A free-text school's remembered answer, unless it is older than LOOKUP_AGAIN_DAYS. */
+export function rememberedLookup(key: string, now: number = Date.now()): ProfileLookup | null {
+  const hit = freeTextLookups.get(key);
+  if (!hit) return null;
+  if (now - hit.at >= LOOKUP_AGAIN_DAYS * 86_400_000) {
+    freeTextLookups.delete(key);
+    return null;
+  }
+  return hit.lookup;
+}
+
+/** Remembers a free-text school's answer (found or not), dropping the oldest past FREE_TEXT_MAX. */
+export function rememberLookup(key: string, lookup: ProfileLookup, now: number = Date.now()): void {
+  freeTextLookups.delete(key);
+  freeTextLookups.set(key, { at: now, lookup });
+  while (freeTextLookups.size > FREE_TEXT_MAX) {
+    const oldest = freeTextLookups.keys().next().value;
+    if (oldest === undefined) break;
+    freeTextLookups.delete(oldest);
+  }
+}
+
+/** Tests: forget every remembered free-text lookup. */
+export function forgetFreeTextLookups(): void {
+  freeTextLookups.clear();
+}
+
+/** How many free-text lookups are remembered (tests). */
+export const freeTextLookupCount = (): number => freeTextLookups.size;
+
 /**
  * The school of the student the caller may see (the caller themselves for a
  * student): the catalog row when the profile links one, else the name and
@@ -89,7 +138,15 @@ async function schoolFor(request: FastifyRequest, studentId: string) {
   return name ? { row, name, town: oneLine(town, 120) } : null;
 }
 
-export async function findSchoolProfile(request: FastifyRequest, studentId: string): Promise<ProfileLookup> {
+/** What a lookup calls out to; tests pass stand-ins. */
+export type ProfileLookupDeps = { research: typeof runWebResearch; check: typeof checkLink };
+const LIVE: ProfileLookupDeps = { research: runWebResearch, check: checkLink };
+
+export async function findSchoolProfile(
+  request: FastifyRequest,
+  studentId: string,
+  deps: ProfileLookupDeps = LIVE
+): Promise<ProfileLookup> {
   const school = await schoolFor(request, studentId);
   if (!school) return { url: null, reason: "Add a high school to the profile first." };
   const { row } = school;
@@ -100,8 +157,12 @@ export async function findSchoolProfile(request: FastifyRequest, studentId: stri
   if (Number.isFinite(lastLooked) && Date.now() - lastLooked < LOOKUP_AGAIN_DAYS * 86_400_000) {
     return { url: null, reason: NO_PROFILE };
   }
+  // A free-text school (no catalog row) asked again within the window: the remembered answer, no new search.
+  const key = row ? null : freeTextKey(school.name, school.town);
+  const remembered = key ? rememberedLookup(key) : null;
+  if (remembered) return remembered;
 
-  const result = await runWebResearch({
+  const result = await deps.research({
     request,
     module: "college-research",
     model: DISCOVERY_MODEL,
@@ -112,7 +173,7 @@ export async function findSchoolProfile(request: FastifyRequest, studentId: stri
 
   let found: string | null = null;
   for (const url of profileCandidates(result).slice(0, 3)) {
-    const check = await checkLink(url).catch(() => null);
+    const check = await deps.check(url).catch(() => null);
     if (check?.status === "ok") {
       found = url;
       break;
@@ -140,5 +201,7 @@ export async function findSchoolProfile(request: FastifyRequest, studentId: stri
     );
   }
 
-  return found ? { url: found, stored } : { url: null, reason: NO_PROFILE };
+  const lookup: ProfileLookup = found ? { url: found, stored } : { url: null, reason: NO_PROFILE };
+  if (key) rememberLookup(key, lookup);
+  return lookup;
 }

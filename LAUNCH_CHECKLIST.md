@@ -101,6 +101,9 @@ the 24 v10 migrations are applied, and P0 is done apart from merging the signup 
 
 - [x] **Resend**: the sending domain is verified, and `INVITE_FROM_EMAIL` uses it. Until then, invites
   to anyone but the Resend account owner fail.
+- [ ] **Parent notices** (`20261122000001`): set `RESEND_PARENTS_FROM` ("Meridies <family@your-domain>") on an
+  address of a domain verified in Resend, or leave it unset to send them from `INVITE_FROM_EMAIL`. Apply the
+  migration to production after the API deploys (the routes say "isn't switched on yet" until then).
 - [x] **Supabase Auth SMTP**: Auth > SMTP Settings points at Resend (`smtp.resend.com`, port 465,
   user `resend`, the API key as password) with a sender on the verified domain. Supabase's built-in
   mailer only delivers to the project's team members and is rate limited, so signup confirmations
@@ -183,6 +186,15 @@ the 24 v10 migrations are applied, and P0 is done apart from merging the signup 
   - privacy policy names Microsoft OneDrive and Outlook Calendar beside Google Drive
 - [ ] **Leaked-password protection**: Supabase Auth > Attack Protection. Needs the Supabase Pro plan;
   the project is on Free, which also has no daily backups. The upgrade is pending a team decision.
+
+- [ ] **Zoom** (off in production, no `ZOOM_*` vars, until the steps below):
+  - apply `20261128000001_zoom_provider.sql` (additive; either order with the code).
+  - create a Zoom Marketplace **General (user-managed OAuth) app** with redirect URI
+    `https://app.meridiesai.com/dashboard/counselor/data-hub/callback/zoom` (plus the localhost one) and the granular scopes
+    `meeting:write:meeting`, `meeting:update:meeting`, `meeting:delete:meeting`, `user:read:user`.
+  - set `ZOOM_CLIENT_ID` and `ZOOM_CLIENT_SECRET` on Railway.
+  - **until Zoom approves and publishes the app, only users in the Zoom account that owns it can authorize it**; other
+    consultants' accounts connect only after the Marketplace review passes.
 
 - [ ] **Import pipeline step 2 (the Import page)**: apply `20261023020001`-`20261023020003`
   (`DATABASE_MIGRATION_INSTRUCTIONS.md`); confirm `IMPORT_DATABASE_URL` (logs in as `import_worker`

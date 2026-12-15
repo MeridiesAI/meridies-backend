@@ -47,6 +47,7 @@ import { replyAddressFor } from "./replyRouting.js";
 import { consumeRateLimit } from "./limits.js";
 import { isLanguageChoice, languageFromName, type FamilyLanguageChoice, type LanguageCode } from "./languages.js";
 import { isResultsNotApplied } from "./resultsAvailability.js";
+import { labelList, loadFamilyVisibility, revealsHidden, type FamilyCategory } from "./familyVisibility.js";
 
 type Row = Record<string, unknown>;
 type Log = { warn: (obj: unknown, msg?: string) => void; error: (obj: unknown, msg?: string) => void };
@@ -133,17 +134,28 @@ export type FamilyContact = {
   isPrimary: boolean;
   /** False when the guardian opted out: listed, never written to. */
   receivesMessages: boolean;
+  /**
+   * The student added them themselves (onboarding or Settings, 20261122000001), so messages stay off until the
+   * counselor switches them on. Absent before that migration is applied.
+   */
+  addedByStudent?: boolean;
 };
 
+const FAMILY_COLUMNS = "id, full_name, email, phone, relationship, is_primary, alerts_enabled, created_at";
+
 export async function loadFamily(db: SupabaseClient, studentId: string): Promise<FamilyContact[]> {
-  const { data, error } = await db
-    .from("guardians")
-    .select("id, full_name, email, phone, relationship, is_primary, alerts_enabled, created_at")
-    .eq("student_id", studentId)
-    .order("is_primary", { ascending: false })
-    .order("created_at", { ascending: true });
+  const read = (columns: string) =>
+    db
+      .from("guardians")
+      .select(columns)
+      .eq("student_id", studentId)
+      .order("is_primary", { ascending: false })
+      .order("created_at", { ascending: true });
+  let { data, error } = await read(`${FAMILY_COLUMNS}, added_by`);
+  // Before 20261122000001 there is no added_by: the list is the same without the label.
+  if (error?.code === "42703") ({ data, error } = await read(FAMILY_COLUMNS));
   if (error) throw fromPostgrest(error);
-  return ((data ?? []) as Row[]).map((g) => ({
+  return ((data ?? []) as unknown as Row[]).map((g) => ({
     id: String(g.id),
     name: String(g.full_name),
     email: s(g.email),
@@ -151,6 +163,7 @@ export async function loadFamily(db: SupabaseClient, studentId: string): Promise
     relationship: s(g.relationship),
     isPrimary: g.is_primary === true,
     receivesMessages: g.alerts_enabled !== false,
+    ...("added_by" in g ? { addedByStudent: g.added_by != null && g.added_by === studentId } : {}),
   }));
 }
 
@@ -830,7 +843,21 @@ async function sendBlockedReason(
   if (rErr) throw fromPostgrest(rErr);
   const stillOn = reportRecipientsStillOn(recipients, (reportsOn ?? []) as { id: string; receives_reports: boolean | null }[]);
   if (stillOn.length === 0) return "No parent still receives family reports: reports were switched off before this went out";
+
+  // A weekly report was filtered for what the parents receive when it was approved; a kind switched off since
+  // then holds too. Both reads throw on error (hold the send).
+  const hidden = await weeklyReportHides(svc, row);
+  if (hidden.length > 0) return `${labelList(hidden)} switched off for the parents before this went out`;
   return { recipients: stillOn };
+}
+
+/** The kinds this report message still carries that are now switched off; [] for any report that isn't weekly. */
+async function weeklyReportHides(svc: SupabaseClient, row: MessageRow): Promise<FamilyCategory[]> {
+  const { data: report, error } = await svc.from("family_reports").select("kind").eq("id", String(row.family_report_id)).maybeSingle();
+  if (error) throw fromPostgrest(error);
+  if ((report as Row | null)?.kind !== "weekly") return [];
+  const { visibility } = await loadFamilyVisibility(svc, row.student_id);
+  return revealsHidden(row.body, visibility);
 }
 
 /**

@@ -24,6 +24,29 @@ export const normPhone = (v: string | null | undefined): string | null => {
   return t ? t : null;
 };
 
+/** The longest first name `safeFirstName` gives. */
+export const SAFE_FIRST_NAME_MAX = 30;
+/** A word that can stand as a name: letters of any script with their marks, hyphens, apostrophes (and the invisible joiners some scripts need). */
+const NAME_WORD = /^[\p{L}\p{M}'’\u200C\u200D-]+$/u;
+
+/**
+ * A first name safe to put in an email to someone who didn't ask to hear from Meridies (bug sweep 2026-11-28, R1-1).
+ * A student's display name and the parent names they type are their own free text, and the student's parent notice
+ * goes to any address they type, so a "name" like "ACTION REQUIRED: verify your account at evil.example" must never
+ * reach a subject line. Gives the first word made only of letters (any script, accents and marks), hyphens and
+ * apostrophes, cut to 30 characters; a word with a dot, @, slash, colon, digit or any other symbol is passed over, so
+ * no domain, link or address survives. Empty when no word qualifies: the caller picks its own neutral words. Pure.
+ */
+export function safeFirstName(raw: string | null | undefined): string {
+  const words = String(raw ?? "")
+    .normalize("NFC")
+    // Invisible format characters (bidi overrides, zero-width spaces) go; the joiners stay.
+    .replace(/\p{Cf}/gu, (ch) => (ch === "\u200C" || ch === "\u200D" ? ch : ""))
+    .split(/\s+/);
+  const first = words.find((w) => NAME_WORD.test(w) && /\p{L}/u.test(w)) ?? "";
+  return Array.from(first).slice(0, SAFE_FIRST_NAME_MAX).join("");
+}
+
 const firstWord = (name: string | null | undefined): string => (name ?? "").trim().split(/\s+/)[0] ?? "";
 
 const GREETING = /^(dear|hi|hello|hey|good\s+(morning|afternoon|evening))\b/i;

@@ -1,3 +1,7 @@
+import { AlertTracker, alertText, kindOf } from "./lib/opsAlerts.js";
+import { escapeHtml, sendEmail } from "./lib/email.js";
+import compress from "@fastify/compress";
+import { COMPRESS_OPTIONS } from "./lib/compression.js";
 import cors from "@fastify/cors";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
@@ -7,6 +11,7 @@ import { corsOrigins, env, hasAnthropic, hasServiceRole, hasTwilio, trustProxy }
 import { proxyMismatch, trustProxyOption } from "./lib/proxyTrust.js";
 import { HttpError } from "./lib/errors.js";
 import { serializeErr, serializeReq } from "./lib/requestLog.js";
+import { bodyTooComplex, cappedValidationDetails } from "./lib/requestGuards.js";
 import rateLimitPlugin from "./plugins/rateLimit.js";
 import supabaseAuth from "./plugins/supabaseAuth.js";
 import { startExtractionRecovery } from "./lib/documentExtraction.js";
@@ -20,6 +25,9 @@ import kpiUnsubscribeRoutes from "./routes/kpiUnsubscribe.js";
 import authRoutes from "./routes/auth.js";
 import blastRoutes from "./routes/blasts.js";
 import guardianRoutes from "./routes/guardians.js";
+import myGuardianRoutes from "./routes/myGuardians.js";
+import parentRoutes from "./routes/parent.js";
+import parentInviteRoutes from "./routes/parentInvites.js";
 import chatRoutes from "./routes/chat.js";
 import axisRoutes from "./routes/axis.js";
 import axisEvalRoutes from "./routes/axisEval.js";
@@ -54,6 +62,7 @@ import rosterRoutes from "./routes/roster.js";
 import studentRoutes from "./routes/students.js";
 import aiContextRoutes from "./routes/aiContext.js";
 import studentAvatarRoutes from "./routes/studentAvatar.js";
+import counselorAvatarRoutes from "./routes/counselorAvatar.js";
 import researchRoutes from "./routes/research.js";
 import taskRoutes from "./routes/tasks.js";
 // v10 sync imports: foundations
@@ -74,6 +83,8 @@ import communicationRoutes from "./routes/communication.js";
 import messagingRoutes from "./routes/messaging.js";
 // v10 sync imports: colleges-events
 import collegeV10Routes from "./routes/collegesV10.js";
+import collegeAccessibilityRoutes from "./routes/collegeAccessibility.js";
+import learningSupportRoutes from "./routes/learningSupport.js";
 import collegeAiRoutes from "./routes/collegeAi.js";
 import eventRoutes from "./routes/events.js";
 // v10 sync imports: management-pipeline
@@ -85,6 +96,10 @@ import pipelineActivityRoutes from "./routes/pipelineActivity.js";
 import pipelineSequenceRoutes from "./routes/pipelineSequences.js";
 import pipelineUnsubscribeRoutes from "./routes/pipelineUnsubscribe.js";
 import pipelineStripeRoutes from "./routes/pipelineStripe.js";
+import invoiceSettingsRoutes from "./routes/invoiceSettings.js";
+import contractRoutes from "./routes/contracts.js";
+import contractDraftRoutes from "./routes/contractDrafts.js";
+import invoiceDraftRoutes from "./routes/invoiceDrafts.js";
 // v10 sync imports: calendar-files-axis
 import calendarRoutes from "./routes/calendar.js";
 import calendarIcalRoutes from "./routes/calendarIcal.js";
@@ -93,6 +108,8 @@ import meRoutes from "./routes/me.js";
 import myEventRoutes from "./routes/myEvents.js";
 import profileUpdateRoutes from "./routes/profileUpdates.js";
 import resumeRoutes from "./routes/resume.js";
+import familyConsentRoutes from "./routes/familyConsent.js";
+import platformTermsRoutes from "./routes/platformTerms.js";
 import studentOwnRoutes from "./routes/studentOwn.js";
 import highSchoolProfileRoutes from "./routes/highSchoolProfile.js";
 import intakeFillRoutes from "./routes/intakeFill.js";
@@ -100,6 +117,9 @@ import schoolScholarshipRoutes from "./routes/schoolScholarships.js";
 import bookingRoutes from "./routes/booking.js";
 import pushRoutes from "./routes/push.js";
 import studentBookingRoutes from "./routes/studentBooking.js";
+import contractHubRoutes from "./routes/contractHub.js";
+import forumRoutes from "./routes/forums.js";
+import publicBookingRoutes from "./routes/publicBooking.js";
 
 export function buildApp() {
   const app = Fastify({
@@ -143,6 +163,15 @@ export function buildApp() {
     }
   });
 
+  // Before any schema runs: zod 3 validates every element of an array however
+  // small its `.max()`, so a body with a huge array or a huge number of keys is
+  // refused here (lib/requestGuards.ts). Added before the routes so it covers all of them.
+  app.addHook("preValidation", async (request) => {
+    if (bodyTooComplex(request.body)) {
+      throw new HttpError(413, "That request has too many items. Send it in smaller parts.", "body_too_complex");
+    }
+  });
+
   // Paged lists (GET /colleges/search) carry their total and next cursor in headers.
   // maxAge: the browser keeps a preflight answer for 10 minutes, so the app's
   // direct PATCH/DELETE calls don't pay an OPTIONS round trip each time
@@ -153,21 +182,27 @@ export function buildApp() {
     exposedHeaders: ["X-Total-Count", "X-Next-Cursor"],
     maxAge: 600,
   });
+  // JSON answers over 1 KB go out compressed; event streams never (lib/compression.ts).
+  app.register(compress, COMPRESS_OPTIONS);
   app.register(rateLimitPlugin);
   // Interactive API reference at /docs (spec at /docs/json). Registered before
   // the routes so every route lands in the spec. Most routes validate with zod
   // inside the handler rather than a Fastify schema, so the spec lists paths
-  // and methods without request bodies.
-  app.register(swagger, {
-    openapi: {
-      info: { title: "Meridies API", version: "0.1.0" },
-      components: {
-        securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" } },
+  // and methods without request bodies. Never in production: the spec is the
+  // whole route map, cron and token paths included. NODE_ENV is read raw, like
+  // the test doubles in index.ts (env.NODE_ENV defaults to development when unset).
+  if (process.env.NODE_ENV !== "production") {
+    app.register(swagger, {
+      openapi: {
+        info: { title: "Meridies API", version: "0.1.0" },
+        components: {
+          securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" } },
+        },
+        security: [{ bearerAuth: [] }],
       },
-      security: [{ bearerAuth: [] }],
-    },
-  });
-  app.register(swaggerUi, { routePrefix: "/docs" });
+    });
+    app.register(swaggerUi, { routePrefix: "/docs" });
+  }
   app.register(supabaseAuth);
 
   app.register(healthRoutes);
@@ -179,6 +214,8 @@ export function buildApp() {
   app.register(studentRoutes, { prefix: "/students" });
   app.register(aiContextRoutes, { prefix: "/students" });
   app.register(studentAvatarRoutes, { prefix: "/students" });
+  app.register(learningSupportRoutes, { prefix: "/students" });
+  app.register(counselorAvatarRoutes, { prefix: "/profile/avatar" });
   // Absolute paths (/students/:id/research/:feature, /recommendations/:id/...): no prefix.
   app.register(researchRoutes);
   app.register(deadlineRoutes, { prefix: "/deadlines" });
@@ -226,6 +263,7 @@ export function buildApp() {
   app.register(messagingRoutes, { prefix: "/messaging" });
   // v10 sync routes: colleges-events
   app.register(collegeV10Routes, { prefix: "/colleges" });
+  app.register(collegeAccessibilityRoutes, { prefix: "/colleges" });
   app.register(collegeIntelRoutes, { prefix: "/colleges" });
   app.register(collegeAiRoutes, { prefix: "/ai" });
   app.register(meetingSummaryRoutes, { prefix: "/ai" });
@@ -234,9 +272,15 @@ export function buildApp() {
   app.register(pipelineRoutes, { prefix: "/pipeline" });
   app.register(pipelineActivityRoutes, { prefix: "/pipeline" });
   app.register(resumeRoutes, { prefix: "/resume" });
+  app.register(familyConsentRoutes);
+  app.register(platformTermsRoutes, { prefix: "/terms" });
   app.register(pipelineSequenceRoutes, { prefix: "/pipeline" });
   app.register(pipelineUnsubscribeRoutes);
   app.register(pipelineStripeRoutes, { prefix: "/pipeline" });
+  app.register(invoiceSettingsRoutes, { prefix: "/pipeline" });
+  app.register(contractRoutes, { prefix: "/pipeline" });
+  app.register(contractDraftRoutes, { prefix: "/pipeline" });
+  app.register(invoiceDraftRoutes, { prefix: "/pipeline" });
   // Absolute paths (/pay/:token): the public pay link page.
   app.register(payRoutes);
   app.register(agreementRoutes);
@@ -251,6 +295,10 @@ export function buildApp() {
   // because it also serves the counselor's /students/:id/profile-updates.
   app.register(meRoutes, { prefix: "/me" });
   app.register(myEventRoutes, { prefix: "/me/events" });
+  app.register(myGuardianRoutes, { prefix: "/me/guardians" });
+  // Parent accounts (20261123000002): the read-only Parent view and its invitations.
+  app.register(parentRoutes, { prefix: "/parent" });
+  app.register(parentInviteRoutes, { prefix: "/parent-invites" });
   app.register(profileUpdateRoutes);
   // Machine-to-machine (CRON_SECRET), not the app. See lib/sweepSchedule.ts.
   app.register(resourceRoutes, { prefix: "/resources" });
@@ -271,6 +319,10 @@ export function buildApp() {
   app.register(bookingRoutes, { prefix: "/booking" });
   app.register(pushRoutes, { prefix: "/push" });
   app.register(studentBookingRoutes, { prefix: "/me/booking" });
+  // Absolute paths (/public/book/:slug...): a counselor's public booking link, no sign-in.
+  app.register(publicBookingRoutes);
+  app.register(contractHubRoutes);
+  app.register(forumRoutes);
   startSweepInterval(app);
   startExtractionRecovery(app);
 
@@ -293,9 +345,33 @@ export function buildApp() {
     }
   });
 
+  // Basic alerts (lib/opsAlerts.ts). Reads only the status code and whether the path is a webhook; changes nothing.
+  if (env.OPS_ALERTS_ENABLED === "true") {
+    const tracker = new AlertTracker();
+    app.addHook("onResponse", async (request, reply) => {
+      const kind = kindOf(reply.statusCode, request.url);
+      if (!kind) return;
+      const breach = tracker.record(kind, Date.now());
+      if (!breach) return;
+      const { subject, lines } = alertText(breach);
+      const sent = await sendEmail({
+        to: env.ALERT_EMAIL ?? env.COMPANY_CONTACT_EMAIL,
+        recipient_kind: "counselor",
+        logger: request.log,
+        subject,
+        text: lines.join("\n"),
+        html: lines.map((l) => (l ? `<p style="margin:0 0 6px;">${escapeHtml(l)}</p>` : "<br>")).join(""),
+        template: `ops-alert-${kind}`,
+      }).catch((err: unknown) => ({ sent: false, error: err instanceof Error ? err.message : "send failed" }));
+      if (!sent.sent) request.log.error({ kind, err: sent.error }, "ops alert email not sent");
+    });
+  }
+
   app.setErrorHandler((err: FastifyError | ZodError | HttpError, request, reply) => {
     if (err instanceof ZodError) {
-      return reply.code(400).send({ error: "Invalid request", details: err.flatten() });
+      // The first issues only, in flatten()'s shape: a body built to fail in a
+      // hundred thousand places must not come back as megabytes (lib/requestGuards.ts).
+      return reply.code(400).send({ error: "Invalid request", details: cappedValidationDetails(err.issues) });
     }
     if (err instanceof HttpError) {
       if (err.statusCode >= 500) request.log.error(err);
@@ -312,8 +388,9 @@ export function buildApp() {
     const statusCode = (err as FastifyError).statusCode ?? 500;
     if (statusCode >= 500) {
       request.log.error(err);
-      // Never leak internals — no stack traces, no key hints.
-      return reply.code(500).send({ error: "Something went wrong on our end" });
+      // Never leak internals — no stack traces, no key hints. The request id is
+      // the one every log line of this request carries, so a report can be matched to it.
+      return reply.code(500).send({ error: "Something went wrong on our end", requestId: request.id });
     }
     return reply.code(statusCode).send({ error: err.message ?? "Request failed" });
   });

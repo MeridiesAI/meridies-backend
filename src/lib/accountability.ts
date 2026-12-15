@@ -12,6 +12,20 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fromPostgrest } from "./errors.js";
 import { unsignedAvatarUrl } from "./studentAvatar.js";
+import { loadFamilyVisibility } from "./familyVisibility.js";
+
+/**
+ * Why the sweep sent no alert: the counselor switched tasks off in what the parents receive. A literal, not built
+ * from FAMILY_LABELS: familyVisibility.ts reaches this module through weeklyDigestContent.ts, so its constants
+ * aren't ready while this one is (the unit test checks the two agree).
+ */
+export const TASKS_OFF_REASON = "Tasks and overdue work are switched off for the parents, so no alert went to them";
+
+/**
+ * An escalation the sweep wrote while automatic sending is off: `scheduled` with no send time, so the parent-alert
+ * dispatcher (lib/parentAlertDispatch.ts) never sends it. The app says "Off: the alert is written and waits for you".
+ */
+export const WAITS_FOR_COUNSELOR = "Waiting for you: automatic parent alerts are off, so this one isn't sent on its own";
 
 /**
  * Anything carrying a Supabase client. A `FastifyRequest` satisfies it (its
@@ -168,6 +182,21 @@ export function isStalled(
 ): boolean {
   if (!lastActivityAt) return true;
   return lastActivityAt < stallCutoff(settings, now);
+}
+
+/**
+ * Has the work behind a red flag moved since the flag was raised? A finished task has moved however it was finished
+ * (a handed-in transcript or a ticked-off document task has no words to count). The sweep asks it before it
+ * escalates, and the parent-alert dispatcher again before an escalation goes out, so the two can't disagree.
+ */
+export function deliverableMoved(
+  deliverable: { status?: unknown; current_words?: unknown } | null | undefined,
+  baselineWords: unknown
+): boolean {
+  return (
+    deliverable != null &&
+    (deliverable.status === "complete" || Number(deliverable.current_words ?? 0) > Number(baselineWords ?? 0))
+  );
 }
 
 /** Whole days since an ISO timestamp, or null when there was never one. */
@@ -474,6 +503,8 @@ export async function runEscalationSweep(
   const now = new Date().toISOString();
   if (opts.studentIds && opts.studentIds.length === 0) return { escalated: 0, skipped: [] };
 
+  // Open flags only: "acknowledged" is the counselor's "seen it, don't escalate", and the API lets only a counselor
+  // set it (routes/accountability.ts, bug sweep 2026-11-28, A8). Escalated, resolved and cancelled flags are done.
   let query = ctx.db
     .from("red_flags")
     .select("*")
@@ -513,12 +544,7 @@ export async function runEscalationSweep(
 
         // A finished task has moved however it was finished: a handed-in
         // transcript or a ticked-off document task has no words to count.
-        const moved =
-          deliverable != null &&
-          (deliverable.status === "complete" ||
-            Number(deliverable.current_words ?? 0) > Number(flag.baseline_words ?? 0));
-
-        if (moved) {
+        if (deliverableMoved(deliverable, flag.baseline_words)) {
           await ctx.db
             .from("red_flags")
             .update({ status: "resolved", resolved_at: now })
@@ -538,10 +564,24 @@ export async function runEscalationSweep(
       }
 
       // Throws on a prefs read error (fail closed) — caught below as a hold.
-      const recipients = await resolveAlertRecipients(ctx, studentId);
+      let recipients = await resolveAlertRecipients(ctx, studentId);
       if (recipients.blockedReason) {
         skipped.push({ id: flagId, reason: recipients.blockedReason });
         continue;
+      }
+
+      // What the parents receive (lib/familyVisibility.ts): an automatic alert about stalled work is "tasks", so
+      // with tasks switched off the parents are left off it (the student still gets their copy). Throws on a read
+      // error: held below, never sent to the parents by default.
+      if (recipients.guardianId) {
+        const { visibility } = await loadFamilyVisibility(ctx.db, studentId);
+        if (!visibility.tasks) {
+          if (!recipients.copyStudent) {
+            skipped.push({ id: flagId, reason: TASKS_OFF_REASON });
+            continue;
+          }
+          recipients = { ...recipients, guardianId: null };
+        }
       }
 
       // Claim the flag before queueing anything. A counselor's click and the
@@ -560,8 +600,11 @@ export async function runEscalationSweep(
       }
 
       // Auto-send never overrides quiet hours: inside them the alert is held
-      // for the next window like any other.
-      const sendNow = settings.auto_send_parent_alerts && !inQuietHours(settings);
+      // for the next window like any other. With automatic sending off the
+      // alert gets no send time at all: it waits for the counselor, and the
+      // parent-alert dispatcher (lib/parentAlertDispatch.ts) never sends it.
+      const autoSend = settings.auto_send_parent_alerts === true;
+      const sendNow = autoSend && !inQuietHours(settings);
 
       const { error: insertErr } = await ctx.db.from("parent_alerts").insert({
         student_id: studentId,
@@ -576,7 +619,8 @@ export async function runEscalationSweep(
         action_items: (flag.action_items as string[]) ?? [],
         channel: "email",
         status: sendNow ? "queued" : "scheduled",
-        scheduled_for: sendNow ? null : nextSendWindow(settings),
+        scheduled_for: sendNow || !autoSend ? null : nextSendWindow(settings),
+        suppressed_reason: autoSend ? null : WAITS_FOR_COUNSELOR,
       });
 
       if (insertErr) {

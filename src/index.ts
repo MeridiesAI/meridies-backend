@@ -5,8 +5,10 @@ import { verifyImportWorkerAtBoot } from "./lib/imports/db.js";
 import { researchFakeRefusal } from "./lib/research/bootGuard.js";
 import { meetingSummaryFakeRefusal } from "./lib/meetingSummary.js";
 import { translateFakeRefusal } from "./lib/translate.js";
+import { accessibilityFakeRefusal } from "./lib/collegeAccessibility.js";
 import { evalClockRefusal } from "./lib/axis/clock.js";
 import { driveFakeRefusal } from "./lib/driveExport.js";
+import { listMatchEnabled } from "./lib/listMatchLoad.js";
 
 const app = buildApp();
 
@@ -26,6 +28,14 @@ if (translateRefusal) {
   process.exit(1);
 }
 if (env.TRANSLATE_FAKE) app.log.warn("TRANSLATE_FAKE is on: translations are canned, not a model's");
+
+// And for the accessibility research double: it would store college facts no page said.
+const accessibilityRefusal = accessibilityFakeRefusal({ ACCESSIBILITY_FAKE: env.ACCESSIBILITY_FAKE, NODE_ENV: process.env.NODE_ENV });
+if (accessibilityRefusal) {
+  app.log.error(accessibilityRefusal);
+  process.exit(1);
+}
+if (env.ACCESSIBILITY_FAKE) app.log.warn("ACCESSIBILITY_FAKE is on: accessibility research returns canned fixtures");
 
 // The evals' clock: only on a local stack and never in production, read raw like the doubles above.
 const clockRefusal = evalClockRefusal({ AXIS_EVAL_CLOCK: env.AXIS_EVAL_CLOCK, NODE_ENV: process.env.NODE_ENV, SUPABASE_URL: env.SUPABASE_URL });
@@ -64,9 +74,55 @@ app.listen({ port: env.PORT, host: "0.0.0.0" }).catch((err) => {
   process.exit(1);
 });
 
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, async () => {
-    await app.close();
-    process.exit(0);
-  });
+// List matching embeds a student's interest paragraph during a list-builder request: load the model now (about
+// 130 MB, downloaded again on each Railway deploy) so the first list doesn't wait for it. Off with the flag, so an
+// instance that doesn't match never loads it. Never fails boot; a failed load is retried by the first embed().
+if (listMatchEnabled()) {
+  const warnLoad = (err: unknown) =>
+    app.log.warn({ err: err instanceof Error ? err.message : String(err) }, "List match: the embedding model didn't load at boot; the first list will try again");
+  void import("./lib/embeddings.js")
+    .then(({ warmEmbeddings }) => warmEmbeddings(warnLoad))
+    .then((ready) => {
+      if (ready) app.log.info("List match: embedding model loaded");
+    })
+    .catch(warnLoad);
 }
+
+// Shutdown. app.close() stops accepting connections and waits for every request in flight, so one
+// hung request or an open AxIS stream could hold it until the platform's SIGKILL: past the deadline
+// the process logs and exits on its own. A second signal while closing changes nothing.
+const SHUTDOWN_DEADLINE_MS = 25_000;
+let closing = false;
+
+function shutdown(reason: string, exitCode: number): void {
+  if (closing) return;
+  closing = true;
+  app.log.info({ reason }, "shutting down");
+  setTimeout(() => {
+    app.log.error({ reason }, `shutdown did not finish within ${SHUTDOWN_DEADLINE_MS / 1000} seconds; exiting`);
+    process.exit(exitCode);
+  }, SHUTDOWN_DEADLINE_MS).unref();
+  app.close().then(
+    () => process.exit(exitCode),
+    (err: unknown) => {
+      app.log.error({ err }, "closing the server failed");
+      process.exit(1);
+    }
+  );
+}
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => shutdown(signal, 0));
+}
+
+// A promise nobody awaited that rejects (background work started with `void`) is logged and the
+// process keeps serving: by default Node exits on one, dropping every tenant's requests in flight.
+process.on("unhandledRejection", (reason) => {
+  app.log.error({ err: reason }, "unhandled promise rejection");
+});
+
+// A thrown error nothing caught leaves the process in an unknown state: log it, close as above, exit 1.
+process.on("uncaughtException", (err) => {
+  app.log.fatal({ err }, "uncaught exception; shutting down");
+  shutdown("uncaughtException", 1);
+});

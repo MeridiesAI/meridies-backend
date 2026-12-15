@@ -34,17 +34,24 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { loadMergedRecords } from "../lib/collegeAccessibility.js";
 import { FAST_MODEL, enforceNoProse, runStructured } from "../lib/anthropic.js";
 import { HttpError, badRequest, fromPostgrest, notFound, unavailable } from "../lib/errors.js";
 import { PHOTO_COLUMNS, isMissingPhotoSchema, loadCollegePhotos, toCollegePhoto, type CollegePhotoRow } from "../lib/collegePhotos.js";
 import { requireRole, requireRoleIn, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
+import { logChoices, logImpressions } from "../lib/listLearning.js";
+import { reasonCitesOnlyOwn, type ExplainProgram } from "../lib/listMatch.js";
+import { defaultMatchDeps, listMatchEnabled, loadListMatch } from "../lib/listMatchLoad.js";
+import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
+import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
 import { collegeLogoUrls, loadCollegeLogos, logoUrlOf } from "../lib/collegeLogos.js";
 import { lookUpLogoOnly, lookUpMediaSoon } from "../lib/collegeMediaLookup.js";
 import { lookUpCollege } from "../lib/collegeLookup.js";
 import { runCollegeLookup } from "../lib/collegeLookupRun.js";
 import { SITE_INFO_COLUMNS, buildSiteInfo, toSiteInfo, type AiCall, type SiteInfoRow } from "../lib/collegeSiteInfo.js";
-import { fetchSitePage, fileKindOf, linkError, normalizeLink } from "../lib/links.js";
+import { fetchPageMeta, fetchSitePage, fileKindOf, linkError, normalizeLink } from "../lib/links.js";
+import { schoolForResearch } from "../lib/collegeMatch.js";
 import { supabasePhotoStore } from "../lib/ingest/collegePhotos.js";
 import { wikimediaClient } from "../lib/ingest/wikimedia.js";
 import { serviceClient } from "../lib/supabase.js";
@@ -71,7 +78,6 @@ import {
   searchQuery,
   type SearchQuery,
   safeIlikeTerm,
-  schoolIn,
   searchRank,
   sizeLabel,
   toAdmittedProfile,
@@ -89,8 +95,10 @@ import {
   toSearchStats,
   toProfileFacts,
   toWebinarTip,
+  listPickDto,
   type Fit,
   type ListCriteria,
+  type ListPick,
   type ListSchool,
 } from "../lib/collegesV10.js";
 
@@ -129,6 +137,7 @@ export const listCriteriaSchema = z
       .nullable(),
     aid: z.enum(AID_OPTIONS),
     diversity: z.enum(DIVERSITY_OPTIONS),
+    learningSupport: z.enum(["any", "enhanced", "comprehensive"]).optional(),
   })
   .strict();
 
@@ -373,28 +382,56 @@ export async function runSearch(request: FastifyRequest, q: SearchQuery) {
 /**
  * One short line per pick, saying why it sits in its tier, from the facts the
  * fit model used. Bullets for the counselor (the essay guardrail's filter),
- * never a ranking: the order is the fit model's.
+ * never a ranking: the order is the fit model's (or, with list matching on, the
+ * match score's).
+ *
+ * With list matching on (the picks carry `match`), each school's best-matching
+ * programs go into the prompt as untrusted data, each with a key; a reason may
+ * mention only its own school's programs, citing their keys, and one that cites
+ * or names anything else is dropped (lib/listMatch.ts reasonCitesOnlyOwn).
  */
 async function explainPicks(
   request: FastifyRequest,
   studentId: string,
   student: Awaited<ReturnType<typeof studentNumbers>>,
-  picks: { school: ListSchool; fit: Fit; odds: number | null; miles: number | null }[]
+  picks: ListPick[]
 ): Promise<Map<string, string>> {
   if (!picks.length) return new Map();
+  const matching = picks.some((p) => p.match);
+  let n = 0;
+  const programs = new Map<string, (ExplainProgram & { line: string })[]>(
+    picks.map((p) => [
+      p.school.collegeId,
+      (p.match?.topOpportunities ?? []).map((o) => {
+        const key = `p${++n}`;
+        const label = OPPORTUNITY_CATEGORIES[o.category as keyof typeof OPPORTUNITY_CATEGORIES]?.label ?? o.category;
+        const quote = o.quote ? ` - "${o.quote.slice(0, 200)}"` : "";
+        return { key, name: o.name, line: `${key}: ${o.name} (${label})${quote}` };
+      }),
+    ])
+  );
   const facts = picks
-    .map(
-      (p) =>
+    .map((p) => {
+      const line =
         `${p.school.collegeId} | ${p.school.name} | tier ${p.fit} | admit ${p.school.admit ?? "?"}% | SAT mid ${p.school.satMid ?? "?"} | ` +
-        `test ${p.school.testPolicy ?? "?"} | ${sizeLabel(p.school.undergrads) ?? "?"} | ${p.school.setting ?? "?"}${p.miles != null ? ` | ${p.miles} mi` : ""}`
-    )
+        `test ${p.school.testPolicy ?? "?"} | ${sizeLabel(p.school.undergrads) ?? "?"} | ${p.school.setting ?? "?"}${p.miles != null ? ` | ${p.miles} mi` : ""}`;
+      const own = programs.get(p.school.collegeId) ?? [];
+      return matching && own.length ? `${line}\n${wrapUntrusted("school programs", own.map((o) => o.line).join("\n"))}` : line;
+    })
     .join("\n");
-  const out = await runStructured<{ reasons: { collegeId: string; reason: string }[] }>({
+  const reasonProps: Record<string, unknown> = { collegeId: { type: "string" }, reason: { type: "string", maxLength: 200 } };
+  if (matching) reasonProps.cites = { type: "array", items: { type: "string" }, maxItems: 3 };
+  const out = await runStructured<{ reasons: { collegeId: string; reason: string; cites?: string[] }[] }>({
     request,
     module: "list-explain",
     studentId,
-    system:
-      "For each school, write one short reason (under 25 words) a counselor can read, why it sits in its tier, using only the facts given. No praise, no facts that aren't listed.",
+    system: matching
+      ? "For each school, write one short reason (under 25 words) a counselor can read, why it fits this student, using only the facts given. " +
+        "A school may list programs, each with a key (p1, p2, ...). A reason may mention only programs listed for its own school, by their exact name, " +
+        "and puts each one's key in cites (empty when it mentions none). Mention no other program, center, lab, research or opportunity. " +
+        "No praise, no facts that aren't listed. " +
+        UNTRUSTED_DATA_RULE
+      : "For each school, write one short reason (under 25 words) a counselor can read, why it sits in its tier, using only the facts given. No praise, no facts that aren't listed.",
     prompt: `Student: SAT ${student.numbers.sat ?? "none"}, unweighted GPA ${student.numbers.gpaText ?? "none"}, majors ${student.intendedMajors.join(", ") || "undecided"}.\n${facts}`,
     schema: {
       type: "object",
@@ -405,8 +442,8 @@ async function explainPicks(
           items: {
             type: "object",
             additionalProperties: false,
-            properties: { collegeId: { type: "string" }, reason: { type: "string", maxLength: 200 } },
-            required: ["collegeId", "reason"],
+            properties: reasonProps,
+            required: matching ? ["collegeId", "reason", "cites"] : ["collegeId", "reason"],
           },
         },
       },
@@ -416,15 +453,39 @@ async function explainPicks(
     maxTokens: 1500,
   });
   const ids = new Set(picks.map((p) => p.school.collegeId));
+  const all = [...programs.values()].flat();
   const why = new Map<string, string>();
   for (const r of out.reasons ?? []) {
+    const id = String(r.collegeId);
     const [ok] = enforceNoProse([String(r.reason ?? "")]);
-    if (ok && ids.has(String(r.collegeId))) why.set(String(r.collegeId), ok);
+    if (!ok || !ids.has(id)) continue;
+    if (matching) {
+      const own = programs.get(id) ?? [];
+      const cites = Array.isArray(r.cites) ? r.cites.map(String) : [];
+      if (!reasonCitesOnlyOwn(ok, cites, own, all.filter((p) => !own.includes(p)))) continue;
+    }
+    why.set(id, ok);
   }
   return why;
 }
 
 const PER_TIER_MAX = 12;
+
+/** How long filing a link waits for its page's title before filing it by its address alone. */
+const TITLE_FETCH_MS = 6_000;
+
+/** A page's title through the SSRF-safe reader, or null on any failure or after `ms`. */
+async function pageTitleWithin(url: string, ms: number): Promise<string | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([fetchPageMeta(url).then((m) => m.title, () => null), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export default async function collegeV10Routes(app: FastifyInstance) {
   const counselor = [app.authenticate, requireRole("counselor")];
@@ -602,6 +663,11 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     const ls = by(lists.data);
     const st = by(stats.data);
     const rows = new Map(((colleges.data ?? []) as Row[]).map((c) => [String(c.id), c]));
+    // Accessibility & Support, the practice's edits on top; absent (not null) before the migration, so an older API shape holds.
+    const access = await loadMergedRecords(request, list).catch((err) => {
+      request.log.warn({ err: err instanceof Error ? err.message : "failed" }, "compare: accessibility not read");
+      return null;
+    });
 
     // In the order asked, so the columns stay where the counselor put them.
     return list
@@ -622,6 +688,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
           // Federal figures (College Scorecard), with their own freshness; kept
           // apart from the curated facts and aid profile above.
           official: st.get(id)?.[0] ? toOfficialStats(st.get(id)![0]) : null,
+          ...(access ? { accessibility: access.get(id) ?? null } : {}),
         };
       });
   });
@@ -1013,10 +1080,14 @@ export default async function collegeV10Routes(app: FastifyInstance) {
    * link (POST /files/links) or uploads the file (POST /files/documents) into
    * it, so the existing read, LLM-availability and storage rules apply.
    *
-   * A link is checked here first (lib/links.ts: the address rules, nothing fetched)
+   * A link is checked here first (lib/links.ts: the address rules, before anything is fetched)
    * and refused with its reason's `code` before any folder is made; a link to a
    * file (a PDF, a Word file) is refused too, since the Add a file button beside
    * the box is the way in for those. `url` answers the link as it will be stored.
+   *
+   * The school (lib/collegeMatch.ts): the link's host (the school's site or a subdomain, or a known
+   * admissions site such as mitadmissions.org), a name or alias in the address, and only when those find
+   * nothing, the page's title, fetched through the same SSRF-safe reader for at most 6 seconds.
    */
   app.post("/research/folder", { preHandler: [...counselor, limit("colleges:research:file", 60, 60)] }, async (request) => {
     const b = z
@@ -1043,8 +1114,14 @@ export default async function collegeV10Routes(app: FastifyInstance) {
 
     const { data: catalog, error } = await request.db.from("colleges").select("id, name, aka, website").limit(5000);
     if (error) throw fromPostgrest(error);
-    const school = schoolIn(
-      url ?? b.filename ?? "",
+    const school = await schoolForResearch(
+      {
+        url,
+        filename: b.filename ?? null,
+        // Only when the address names no school: the page's own title ("MIT First-Year Application
+        // Deadlines & Requirements"). Bounded, and a failure is just no title (the link is still filed).
+        pageTitle: url ? () => pageTitleWithin(url, TITLE_FETCH_MS) : undefined,
+      },
       ((catalog ?? []) as Row[]).map((c) => ({
         id: String(c.id),
         name: String(c.name),
@@ -1127,37 +1204,32 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       ...(await catalogListCandidates(request, b.criteria as ListCriteria, new Set(curated.map((s) => s.collegeId)))),
     ];
     const excluded = new Set(b.exclude ?? []);
-    const { picks, relaxed } = buildList(
-      student.numbers,
-      schools.filter((s) => !excluded.has(s.collegeId)),
-      b.criteria as ListCriteria
-    );
+    const candidates = schools.filter((s) => !excluded.has(s.collegeId));
+    // The Learning support filter reads each school's support level (shared record + this practice's edit).
+    if (b.criteria.learningSupport === "enhanced" || b.criteria.learningSupport === "comprehensive") {
+      const levels = await loadMergedRecords(request, candidates.map((s) => s.collegeId));
+      for (const s of candidates) s.supportLevel = levels?.get(s.collegeId)?.supportLevel ?? null;
+    }
+    // List matching (LIST_MATCH_ENABLED): match data per school orders each band; null (off, or nothing could be
+    // read) leaves the list exactly as before. It never throws.
+    const match = listMatchEnabled()
+      ? await loadListMatch(await defaultMatchDeps(request.db, request.log), b.studentId, candidates.map((s) => s.collegeId))
+      : null;
+    const { picks, relaxed } = buildList(student.numbers, candidates, b.criteria as ListCriteria, match ?? undefined);
 
     const perTier = b.perTier ?? 4;
-    const tiers = (["reach", "target", "likely"] as const).map((fit) => {
+    const bands = (["reach", "target", "likely"] as const).map((fit) => {
       const all = picks.filter((p) => p.fit === fit);
       const start = all.length > perTier ? (b.offset ?? 0) % all.length : 0;
       const shown = [...all.slice(start), ...all.slice(0, start)].slice(0, perTier);
+      return { fit, all, start, shown };
+    });
+    const tiers = bands.map(({ fit, all, shown }) => {
       return {
         fit,
         heading: fit === "likely" ? "Safety" : fit === "reach" ? "Reach" : "Target",
         total: all.length,
-        schools: shown.map((p) => ({
-          collegeId: p.school.collegeId,
-          slug: p.school.slug,
-          name: p.school.name,
-          initials: p.school.initials,
-          brandColor: p.school.brandColor,
-          city: p.school.city,
-          state: p.school.state,
-          website: p.school.website,
-          miles: p.miles,
-          size: sizeLabel(p.school.undergrads),
-          setting: p.school.setting,
-          testPolicy: p.school.testPolicy,
-          regularDeadline: p.school.regularDeadline,
-          fit: p.fit,
-        })),
+        schools: shown.map(listPickDto),
       };
     });
 
@@ -1167,6 +1239,20 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       const shown = picks.filter((p) => tiers.some((t) => t.schools.some((x) => x.collegeId === p.school.collegeId)));
       why = await explainPicks(request, b.studentId, student, shown);
     }
+
+    // What this answer shows, for list-builder learning (lib/listLearning.ts). Never awaited, never throws.
+    void logImpressions(request, {
+      studentId: b.studentId,
+      criteria: b.criteria as ListCriteria,
+      relaxed,
+      view: { offset: b.offset ?? 0, perTier, excluded: b.exclude ?? [] },
+      curatedIds: new Set(curated.map((s) => s.collegeId)),
+      bands: bands.map(({ fit, all, start, shown }) => ({
+        fit,
+        total: all.length,
+        shown: shown.map((pick, i) => ({ pick, bandRank: ((start + i) % all.length) + 1 })),
+      })),
+    });
 
     return {
       student: { id: b.studentId, fullName: student.fullName },
@@ -1202,7 +1288,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       const skipped: { collegeId: string; reason: "already-on-list" | "not-found" }[] = [];
       for (const collegeId of [...new Set(b.collegeIds)]) {
         try {
-          const row = await addToList(request, studentId, { collegeId, status: STAGE_STATUS.interested });
+          // Logged below as one batch, source list_builder.
+          const row = await addToList(request, studentId, { collegeId, status: STAGE_STATUS.interested }, { choice: null });
           added.push({ rowId: String(row.id), collegeId });
         } catch (err) {
           if (err instanceof HttpError && err.statusCode === 409) skipped.push({ collegeId, reason: "already-on-list" });
@@ -1212,6 +1299,11 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       }
 
       if (added.length) {
+        // For list-builder learning (lib/listLearning.ts), one batch. Never awaited, never throws.
+        void logChoices(
+          request,
+          added.map((a) => ({ studentId, collegeId: a.collegeId, action: "added" as const, source: "list_builder" as const }))
+        );
         // The tag is a nicety on top of a school that is already on the list: if reading the numbers fails the
         // schools stay, untagged, and the counselor can set it.
         try {

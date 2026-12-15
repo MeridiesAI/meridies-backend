@@ -28,6 +28,7 @@ import { HttpError, badRequest, fromPostgrest, notFound } from "../lib/errors.js
 import { hiddenByCounselor, setHiddenByCounselor } from "../lib/polygonVisibility.js";
 import { assertCanEditStudent, assertCanViewStudent, requireRole, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
+import { EXTRA_NODE_KEYS } from "../lib/polygonEstimate.js";
 import {
   applyInfoPatch,
   axisKeyFor,
@@ -321,11 +322,24 @@ export default async function studentPageRoutes(app: FastifyInstance) {
         .eq("source", "custom");
       if (removed.error) throw fromPostgrest(removed.error);
 
-      const restored = await db
+      const base = { manual_score: null, hidden: false, updated_by: request.auth.userId };
+      let restored = await db
         .from("student_polygon_axes")
-        .update({ manual_score: null, hidden: false, updated_by: request.auth.userId })
+        .update({ ...base, ai_score: null, ai_rationale: null, ai_scored_at: null })
         .eq("student_id", student);
+      // Before 20261125000002 the AI columns don't exist; reset still has to work.
+      if (restored.error?.code === "42703" || restored.error?.code === "PGRST204") {
+        restored = await db.from("student_polygon_axes").update(base).eq("student_id", student);
+      }
       if (restored.error) throw fromPostgrest(restored.error);
+
+      // The six detail nodes start hidden (20261126000001); reset puts them back that way.
+      const hid = await db
+        .from("student_polygon_axes")
+        .update({ hidden: true })
+        .eq("student_id", student)
+        .in("key", [...EXTRA_NODE_KEYS]);
+      if (hid.error) throw fromPostgrest(hid.error);
 
       return await refreshed(db, student);
     }

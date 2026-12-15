@@ -35,6 +35,7 @@ src/
 ├── lib/
 │   ├── supabase.ts        # userClient (RLS applies) / serviceClient (bypasses)
 │   ├── access.ts          # counselor approval: the one definition (request gate + jobs)
+│   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261205000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
 │   ├── guards.ts          # requireRole, assertCanView/EditStudent, resolveStudentId
 │   ├── collection.ts      # generates the student-scoped CRUD routes
@@ -51,9 +52,10 @@ src/
 │   ├── anthropicKeyCheck.ts # /health's key check: only a 401/403 marks the key bad, cached
 │   ├── email.ts           # Resend email + Twilio SMS, message_deliveries audit
 │   ├── links.ts           # the ONLY user-supplied-URL fetch — see below
-│   ├── oauth.ts           # Google/Microsoft OAuth (code + PKCE), token refresh/revoke
+│   ├── linkText.ts        # a read link's page text for AxIS: stored with the digest, served under the AI switches
+│   ├── oauth.ts           # Google/Microsoft/Zoom OAuth (code + PKCE), token refresh/revoke
 │   ├── tokenCrypto.ts     # AES-256-GCM for tokens at rest (INTEGRATION_TOKEN_KEY)
-│   ├── suiteApi.ts        # Drive/OneDrive files, Calendar events with Meet/Teams
+│   ├── suiteApi.ts        # Drive/OneDrive files, Calendar events with Meet/Teams, Zoom meetings
 │   ├── liveDocuments.ts   # live edit times of linked files, for the task tracker
 │   ├── documentGuess.ts   # the type guess (imports and every upload): printed phrases, text shape, filename, Google type; no model
 │   ├── documentSort.ts    # Files auto-sort: the guess for bytes (POST /files/documents/guess) or a stored object (an upload with no kind)
@@ -61,6 +63,7 @@ src/
 │   ├── pdfText.ts         # PDF text in a capped worker thread (+ pdfText.extract / .options / .worker); unpdf 1.8.1. Line breaks are kept (`pageTextFromItems`: PDF.js `hasEOL`, else a changed baseline), so a resume reads as its lines, not one blob
 │   ├── serialize.ts       # rows -> the DTOs meridies-app declares
 │   ├── parentAlertDelivery.ts # carries a queued parent alert; records what happened
+│   ├── parentAlertDispatch.ts # the dispatch cron's sender for queued / due scheduled parent alerts; never one over 48 hours old
 │   ├── massInvite.ts      # Mass invite: deterministic parse first, AxIS sorts second
 │   ├── outcomes.ts        # admission outcomes read per high school; CDS flags only with data
 │   ├── pastStudents.ts    # GET /alumni/analysis: alumni + GPA/scale, scores, activities, schools and results (pure)
@@ -76,12 +79,16 @@ src/
 │   ├── ics.ts             # RFC 5545 meeting invite files: stable UID, SEQUENCE, escaping, 75-octet folding
 │   ├── meetingInvites.ts  # emailed meeting invites: who gets what, fail-closed recipients, sent after the response
 │   ├── meetingCalendar.ts # a meeting's calendar event: only its owner's, only with the caller's own token
+│   ├── calendarLink.ts    # the Google event's page (htmlLink) computed from the stored id + the connected address
 │   ├── bookingSlots.ts    # student booking: free slots from weekly hours, busy time, buffer, notice (pure, DST-safe)
 │   ├── booking.ts         # student booking: settings/types DTOs, the student's counselor, slots with busy time
 │   ├── bookingWrite.ts    # student booking: book / reschedule / cancel rules and write order (injected I/O)
 │   ├── bookingCalendar.ts # student booking: the ONE provider call with the counselor's token (see below)
+│   ├── publicBooking.ts   # the public booking link: slug, which links answer, book (honeypot, caps, rollback), the follow-ups' words
+│   ├── publicBookingStore.ts # the public booking link's migration probe and the busy time its bookings add
+│   ├── publicBookingCancel.ts # a counselor cancels a public-link booking: rules, write order, the CANCEL email (injected I/O)
 │   ├── studentMessages.ts # Communication composer: frozen recipients, gated delivery
-│   ├── parentCopy.ts      # what a parent is told (email + text wording), who is reachable; pure
+│   ├── parentCopy.ts      # what a parent is told (email + text wording), who is reachable, safeFirstName; pure
 │   ├── replyRouting.ts    # the r-<token>@REPLY_DOMAIN Reply-To for a (counselor, family member); never throws
 │   ├── inboundEmail.ts    # a family's emailed reply: decode, strip the quote, place it, copy the counselor
 │   ├── inboundSms.ts      # a family's text reply: keywords (STOP/START), whose number, place it
@@ -90,9 +97,11 @@ src/
 │   ├── translate.ts       # Translate: the prompts, the checks on the model's answer (links and addresses kept exactly), looksEnglish, TRANSLATE_FAKE
 │   ├── inboundTranslate.ts # a family's reply in English, written on its row by the webhooks; the retry sweep on the dispatch cron
 │   ├── twilioNumbers.ts   # search/buy/release a consultant's own Twilio number
+│   ├── collegeMatch.ts    # which catalog school a research link/file is about: host, admissions domains, path, page title
 │   ├── collegesV10.ts     # Colleges search query/cards, official stats + freshness, decision rounds, list builder
 │   ├── scorecardCodes.ts  # labels for the coded Scorecard fields (Carnegie, predominant degree, completion windows)
-│   ├── ingest/            # scorecard.ts (catalog), ipeds.ts (admission factors), curated.ts (team CSVs), events.ts (Events Hub CSV), collegePhotos.ts + wikimedia.ts (campus photos), linkCheck.ts, run.ts
+│   ├── ingest/            # scorecard.ts (catalog), ipeds.ts (admission factors), curated.ts (team CSVs), events.ts (Events Hub CSV), collegePhotos.ts + wikimedia.ts (campus photos), linkCheck.ts, run.ts,
+│   │                      #   collegeFeatures.ts + collegeFeaturesRun.ts + siteCrawl.ts (core features and opportunities from colleges' own pages)
 │   ├── collegePhotos.ts   # a college's campus photo as every college surface serves it; null without the migration
 │   ├── collegeLookup.ts   # Look up info & photo, the picture half: Commons by name, then the site's share images (up to 3)
 │   ├── collegeSiteInfo.ts # Look up info & photo, the facts half: pages picked, one Haiku read, every fact kept only with a quote the pages contain
@@ -100,30 +109,57 @@ src/
 │   ├── imageConvert.ts    # PNG/WebP/JPEG to a 1280 px and a 500 px JPEG with sharp 0.35.5 (loaded lazily; JPEG-only without it)
 │   ├── eventsHub.ts       # Events Hub feed, recommendations, calendar saves
 │   ├── eventsDiscovery.ts # colleges' own upcoming events and visit pages, found and checked weekly
-│   ├── rosterColleges.ts  # which colleges a roster's lists point at, most-listed first
+│   ├── rosterColleges.ts  # which colleges a roster's lists point at, most-listed first (topRosterColleges: across every roster)
 │   ├── crm.ts             # the practice workspace (firm or solo) for pipeline/management
 │   ├── branding.ts        # logo/banner/accent: scope, the branding bucket's URL and path rules, image sniffing
 │   ├── studentAvatar.ts   # a student's photo: object path, the `storage:` reference, batch-signed read URLs, cleanup
 │   ├── pipelineExtras.ts  # pipeline history/follow-ups: is the migration in, serializers, follow-up summaries
 │   ├── polygonVisibility.ts # who hid the student's strength profile (the student, their counselor)
-│   ├── resume.ts          # resume builder: content schema, bullet drafting prompt, the checks on its answer
+│   ├── polygonEstimate.ts # Estimate with AI: the scoring prompt (anchored to the admitted-student polygon's scale), the schema, cleanEstimate (pure)
+│   ├── resume.ts          # resume builder: the older bullet drafting prompt and the checks on its answer
+│   ├── collegeAccessibility.ts # Accessibility & Support: the shared record, a practice's override on top, the 180-day stale rule, the research job (every field quote-checked, sourced; never the IPEDS percent)
+│   ├── ingest/ipedsAccessibility.ts # the IPEDS percent registered with disability services: CSV, row reading, the insert/update plan (the variable name is an argument, never guessed)
+│   ├── resumeImport.ts    # resume import: an existing resume's lines sorted into the builder's document; every value must be a piece of the resume's own text, lines left out come back as unplaced
+│   ├── resumeDoc.ts       # resume builder v2: the 8-format document schema (strict, 60000 bytes) and Polish (prompt, schema, the number guard)
 │   ├── activityAlignment.ts # Coherence: research / service / competitions and the declared major, no model
 │   ├── activityListImport.ts # an activity list in Files -> proposed Activities rows (a sheet's columns without a model; else AxIS); stores nothing
 │   ├── pipelineSequences.ts # pipeline email sequences: is the migration in, send times, the dispatcher
 │   ├── blasts.ts          # email blasts: filters to people, delivery, the scheduled-blast dispatcher
 │   ├── guardianRoster.ts  # the parents directory: query, join to students, order, cursor paging, formula-safe CSV; pure
+│   ├── myGuardians.ts     # a student's own parents (/me/guardians): validation, who may change what, the store
+│   ├── parentNotice.ts    # the email a parent gets when a student adds them: once per address, RESEND_PARENTS_FROM, the account link
+│   ├── parentAccounts.ts  # parent accounts, pure: tokens, the invitation's words, the chip's states, the Parent view's shape
+│   ├── parentInvites.ts   # parent accounts, I/O: mint a link (caller's client), Invite / Resend, chip status, redeem (service role)
+│   ├── parentToCounselor.ts # a parent's "Message {counselor}" (Reply-To the parent, "From the family"); the parent's export
 │   ├── stageTemplates.ts  # seasonal stage emails: the migration probes, the month-and-day rule, class years of a queued blast
 │   ├── taskSets.ts        # saved task sets: item schema, relative due dates (offset or next month/day), class-year match
 │   ├── caseloadTransfer.ts # caseload transfer: bodies, DTOs without addresses, emails, removal fallback
 │   ├── payments.ts        # Payment Tracker arithmetic; nothing stored
-│   ├── invoiceDocument.ts # the invoice layout: email (HTML + text) and pay page; formats, never computes
+│   ├── invoiceDocument.ts # the invoice layout: email (HTML + text), text message and pay page; formats, never computes
+│   ├── invoiceSend.ts     # the invoice document/email builder and the draft's plan, shared by the routes and the crons
+│   ├── invoiceSettings.ts # the practice's methods and look as an invoice reads them (degrades to defaults)
+│   ├── invoiceSchedule.ts, invoiceComposer.ts, invoiceStyle.ts, paymentMethods.ts, packageTemplates.ts, invoiceCardFee.ts, contracts.ts, invoiceDrafts.ts # the composer's pure parts
+│   ├── invoiceDispatch.ts # the scheduled-invoice and reminder crons
+│   ├── contractDraft.ts   # drafted contracts, pure: outline, merge fields, render to text (byte-identical copy in meridies-demo and meridies-app)
+│   ├── contractDraftApi.ts # drafted contracts: request bodies, signature PNG check, DTOs, the 503 mapper
+│   ├── forumPosts.ts      # Student Forums, pure: the post rules (kinds, link policy, status machine); import-free; byte-identical copy in meridies-demo and meridies-app as lib/forumPosts.ts
+│   ├── forums.ts          # Student Forums: row and DTO types, FORUM_COLUMNS, the author's name snapshot, the 503 mapper
+│   ├── forumNotice.ts     # Student Forums: the notice to the author's assigned counselor (rate limited; never throws)
 │   ├── stripeConnect.ts   # card payments: Stripe events -> actions, the card payment row, pay link rules (pure)
 │   ├── stripePractice.ts  # card payments: Stripe client, migration probe, the practice's account, pay link tokens
 │   ├── practiceFolders.ts # the two practice system folders, created lazily
 │   ├── calendarFeed.ts    # the Calendar's one feed of everything dated
+│   ├── recurrence.ts      # repeating series date maths: presets, count/until, the limits, wall-clock instants across DST (pure)
+│   ├── seriesSchema.ts    # seriesReady: is series_id there (20261129000003); the feed and the series routes ask first
+│   ├── seriesInvites.ts   # ONE invite round for a whole series change: one email per recipient listing the dates
 │   ├── calendarIcal.ts    # the subscribed feed: token hashing, the counselor's .ics under the service role
 │   ├── practiceSettings.ts # Data & privacy switches, enforced (AI summaries, document reading, report sharing, students' AI tools)
 │   ├── studentListFit.ts   # the Reach / Target / Safety tag on a school a student added from Build College Lists (server-computed)
+│   ├── listLearning.ts    # list-builder learning: what Build College Lists showed and what was added/removed/recommended (service role, never awaited)
+│   ├── listContract.ts    # the list-match contract: core features, opportunity categories, card -> feature map, match and learning numbers (definitions only)
+│   ├── listMatch.ts       # list matching (LIST_MATCH_ENABLED): student weights, core/opportunity/final scores, order inside a band, the explain check (pure)
+│   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC
+│   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
 │   ├── accountDeletion.ts # DELETE /account's preconditions (deletionBlocker) and its one deletion path (deleteAccount)
@@ -179,14 +215,22 @@ src/
 │   ├── meetingSummary.ts  # /ai/meeting-summary   a counselor's pasted notes -> a draft summary + action items (stores nothing)
 │   ├── events.ts          # /events       Events Hub
 │   ├── myEvents.ts        # /me/events    the student's Events tab
+│   ├── myGuardians.ts     # /me/guardians the student's parents: list, add, edit, remove (their own additions)
+│   ├── parent.ts          # /parent       the read-only Parent view (parent accounts only): children, a child's view, message the counselor
+│   ├── parentInvites.ts   # /parent-invites  counselor Invite / Resend; public preview and accept (token in the body)
 │   ├── pipeline.ts        # /pipeline     Contact Pipeline + Payment Tracker
 │   ├── pipelineActivity.ts # /pipeline    contact timeline + follow-ups
-│   ├── resume.ts          # /resume       the student's resume: save, read, draft bullets
+│   ├── collegeAccessibility.ts # /colleges/:id/accessibility (+ /research, /override)   disability services and learning support for a college
+│   ├── learningSupport.ts # /students/:id/learning-support   a student's PRIVATE learning-support note: the student's own Consultant only
+│   ├── resume.ts          # /resume       the resume the student and their Consultant share: save, read, Polish, Import, draft bullets
 │   ├── pipelineSequences.ts # /pipeline   email sequences and enrollments
 │   ├── pipelineUnsubscribe.ts # /pipeline/unsubscribe/:token   public one-click opt-out
 │   ├── pipelineStripe.ts  # /pipeline/stripe   card payments: status, Connect (Stripe onboarding)
 │   ├── pay.ts             # /pay/:token   public: an invoice's pay link, opens Stripe Checkout
 │   ├── agreements.ts      # /agreements (counselor) + /agree/:token (public): typed-name acceptance, OFF unless AGREEMENTS_ENABLED=true
+│   ├── contractHub.ts     # /contract-hub  Contract Hub: PDFs, signers, fields; public /contract-hub/sign/:token
+│   ├── contractDrafts.ts  # /pipeline/contract-drafts + /pipeline/signature   drafted contracts and the consultant's saved signature
+│   ├── forums.ts          # /me/forums, /forums/review   Student Forums: students post about a college, the author's assigned counselor approves
 │   ├── stripeWebhook.ts   # /webhooks/stripe   Connect webhook: card payments, refunds, account status
 │   ├── management.ts      # /management   consultants, consultant tasks, staff blast, caseload transfer
 │   ├── emailTemplates.ts  # /email-templates per-consultant templates, AxIS drafts
@@ -199,10 +243,11 @@ src/
 │   ├── guardians.ts       # /guardians    the parents directory (read-only list + CSV), counselor
 │   ├── accessReview.ts    # /access-review/:token   Meridies approves a pending counselor
 │   ├── webhooks.ts        # /webhooks     Resend + Twilio delivery status, and families' replies (signed)
-│   ├── calendar.ts        # /calendar     feed, event types, practice events
+│   ├── calendar.ts        # /calendar     feed, event types, practice events (and repeating ones: /events/series)
 │   ├── calendarIcal.ts    # /calendar/ical  the subscribed feed: public .ics by token, make/rotate/revoke the URL
-│   ├── booking.ts         # /booking      a counselor's booking settings and meeting types
+│   ├── booking.ts         # /booking      a counselor's booking settings and meeting types; read/cancel a public-link booking
 │   ├── studentBooking.ts  # /me/booking   a student's types, free slots; book, move, cancel their own meetings
+│   ├── publicBooking.ts   # /public/book/:slug   public: a counselor's share link, its slots, book one (no account)
 │   ├── me.ts              # /me           the student view: overview, preferences, settings, polygon (read-only)
 │   ├── profileUpdates.ts  # /profile-updates  Profile Update (AxIS); /students/:id/profile-updates
 │   └── internal.ts        # CRON_SECRET machine routes (sweep, catalog, link check, events, photos, imports, catalog proposals)
@@ -286,11 +331,16 @@ added NOT VALID; it fails if any row breaks the rule, so run
 rule in code either way),
 CSV import extras on invitations (`20261029000003`), card payments
 (`20261102000001`: without it `GET /pipeline/stripe` answers `configured:
-false` and the other Stripe routes 503 `stripe_unavailable`, `stripeReady`)
+false` and the other Stripe routes 503 `stripe_unavailable`, `stripeReady`),
+failed card payments and disputes (`20261118000002`: without it the Stripe
+webhook notes them in `audit_log` and the tracker shows no failure line,
+`cardIssuesReady`)
 and the 2026-11-05 audit's database guards (`20261115000001`: SVG/HTML kept
 out of the documents bucket by stored type, a pipeline contact's owner
 changed only by its owner or a firm admin, no client INSERT on `profiles`;
-the API enforces each already).
+the API enforces each already), and caseload transfer's Storage owner and
+pipeline hand-over (`20261116000001`: without it the old counselor keeps
+Storage access to moved files, see "Caseload transfer").
 None is in `REQUIRED_SCHEMA`; each feature degrades without its file, never
 500s (`DATABASE_MIGRATION_INSTRUCTIONS.md`, "Where production stands"). Keep
 writing new features that way: a migration lands minutes from its code in
@@ -330,7 +380,7 @@ Two things the database enforces that the API must not be trusted to:
 - **Only `accept_invitation()` marks an invitation accepted**
   (`20261024000023`). The client UPDATE grant on `invitations` covers what
   the app edits (status, the New student card's fields, intake requests,
-  `dismissed_at`, `confirmed_at`, `submitted_at`), and
+  `dismissed_at`, `confirmed_at`, `submitted_at`, and `info`, bounded by a 40000-byte check), and
   `private.invitations_guard_client` lets a client move status only
   pending -> revoked, set `confirmed_at` only once accepted and
   `submitted_at` only back to null, and insert only a pending row. The API
@@ -380,6 +430,19 @@ Two things the database enforces that the API must not be trusted to:
   The review link's token is stored only as a hash: the delivery record keeps
   the email without its link (`sendEmail`'s `recordText`), and request logs
   drop the token (`lib/requestLog.ts`).
+
+- **Two-step login is enforced in the API and the database** (bug sweep 2026-11-28, P1; `lib/mfaGate.ts`,
+  `20261205000002`). A password or Google sign-in is an `aal1` token; once a user has a VERIFIED factor, only an
+  `aal2` token (the 6-digit code checked) opens anything. The API answers 401 `mfa_required` in `authenticate`,
+  before the profile read (the app sends that to `/login/two-step`). The database has the same rule,
+  `private.mfa_satisfied(viewer)`, in two places: `private.account_open` (so every table's and `storage.objects`'
+  restrictive `approval_gate` hides everything from that token, like a pending counselor) and PostgREST's
+  pre-request check `request_guard.check` (`authenticator`'s `pgrst.db_pre_request`), which answers HTTP 401
+  `mfa_required` (SQLSTATE PT401) before any table or function runs, because SECURITY DEFINER functions skip table
+  policies. It lives in its own schema because anon must be able to run it and has no USAGE on `private`. Anon, the
+  service role, users without a verified factor and aal2 tokens are unaffected. **A migration that sets another
+  `pgrst.db_pre_request` must call `request_guard.check()` from it**; `20261205000002` refuses to overwrite one it
+  didn't set. Tests: `test/unit/mfa-gate.test.ts`, `test/integration/mfa-required.test.mjs`.
 
 ### Three rules the schema encodes, and why they are not the obvious shape
 
@@ -540,10 +603,36 @@ forget it.
   PaymentIntent makes it idempotent. Money above what the package has left is
   held as credit (the counselor's "record the extra as credit", made for them
   because the money has moved). `charge.refunded` (and the refund update
-  events, which re-read the charge) set `refunded_cents` to Stripe's running
-  total, never an increment; a refund of a Meridies charge whose payment isn't
-  recorded yet answers 503 so Stripe retries. `account.updated` and
-  `account.application.deauthorized` set the flags. Handled event ids go in
+  events) re-read the charge from Stripe and set `refunded_cents` to its running
+  total, never an increment and never the payload's copy (Stripe doesn't promise
+  event order, so a late first-partial-refund event can't lower it); a refund of
+  a Meridies charge whose payment isn't recorded yet answers 503 so Stripe
+  retries. `account.updated` re-reads the account (a stale event can't flip
+  `charges_enabled`; an account Stripe won't read any more is off) and
+  `account.application.deauthorized` turns the flags off. **An event of the
+  other mode than the platform key is ignored** (`keyLivemode`: a live Connect
+  endpoint also receives connected accounts' test-mode events, and a test
+  payment must never count). **Failed payments and disputes**
+  (`lib/cardIssues.ts`): `payment_intent.payment_failed` (a card declined on
+  Checkout; the session stays open and the family can try another card) and
+  `checkout.session.async_payment_failed` are noted against the invoice with
+  Stripe's reason (`last_payment_error.message`, `decline_code`/`code`), after
+  the same account check as a payment, and are never a payment. `charge.dispute.*`
+  flags the card payment with the dispute's status and reason; it is not a
+  refund and changes nothing that counts (a lost dispute is the counselor's to
+  record). `checkout.session.expired` does nothing (an abandoned Checkout; the
+  pay link still works). Both are kept one row per Stripe event in
+  `pipeline_card_issues` (event id unique; migration `20261118000002`, select
+  via `crm_can_bill`, service-role writes only): until it is applied
+  (`cardIssuesReady`) the webhook writes an `audit_log` row instead
+  (`pipeline.card_payment_failed` / `pipeline.card_dispute`, entity the invoice)
+  and answers 200, and the tracker shows nothing new. Derived on every read
+  (`withCardIssues`): an invoice still owed carries `cardFailure: { reason,
+  code, amountCents, failedAt }` (its latest failure, unless a card payment on
+  it was recorded since), a card payment carries `dispute: { status, reason,
+  amountCents, openedAt, updatedAt }`, both null otherwise; the pay page says
+  "Your last card payment didn't go through (reason), and nothing was charged".
+  A read error on the table never fails the tracker. Handled event ids go in
   `stripe_webhook_events`. **A refunded amount stops counting** (`netOfRefund`
   in `lib/payments.ts`): it comes off the payment's held credit first, then off
   what it paid, so the invoice reads as owed again; `pipeline_credit_available`
@@ -569,6 +658,27 @@ forget it.
   /contacts/:id/invoices/preview` also answers `practice`, `issuedOn`, `packageName`, `plan`, `payByCard` (no
   token minted), and `GET /pipeline/payments` answers `practice` (both additive). Tests:
   `test/unit/invoice-document.test.ts`.
+- **Contract Hub: upload a PDF, place fields, collect signatures** (`20261130000001`; `lib/contractHub.ts`,
+  `routes/contractHub.ts`). A bare-minimum port of SignuDoc (github.com/NYLLON-SOFTWARE/signudoc, MIT): a counselor
+  uploads a PDF (private `contract-hub` bucket, `<counselor id>/<uuid>.pdf`, 10 MB, read back and refused unless its
+  bytes start `%PDF-`), adds 1 to 4 signers, places signature / initials / date / name / text fields (page fractions,
+  `PUT .../fields` replaces a draft's whole list), and sends: each signer is emailed their own link,
+  `<APP_URL>/sign/<token>` (32 random bytes, sha256 only in `contract_hub_signers.token_hash`, 30 days; Remind mints a
+  new one and the old stops; the delivery record keeps no link). **Clients write nothing** to the four tables (select
+  only, own rows via `private.contract_hub_owns`; the link hash and signature images aren't client-readable); every
+  counselor write is the service role after the caller's own RLS read returned the envelope, so a counselor can't mark
+  their own contract signed. The public `/contract-hub/sign/:token` routes (60 reads, 10 writes a minute; the token is
+  dropped from logs) answer only while the envelope is `sent`, the signer `waiting`, the link unexpired and the
+  counselor approved; signing (consent required; a typed signature 120 characters, initials 12, or a drawn PNG of at
+  most 60 KB sent once per signer and drawn on every field of its kind; every name/text field filled; date fields take
+  the UTC date) and declining go through `contract_hub_sign` / `contract_hub_decline` (service role only), which lock
+  the envelope, so the last signer completes it exactly once. IP and browser are kept on the signer. The counselor is
+  emailed when everyone has signed or someone declines. A sent contract can be voided (every link stops), only a draft
+  deleted. Typed or drawn acceptance, **not a certified e-signature**: no sealed PDF, no certificate, no signing order,
+  reminders by hand only. **Deploy order:** either; without the migration every route answers 503
+  `contract_hub_unavailable`. Not in `REQUIRED_SCHEMA`. Not done: unregistered uploads are never swept, an account
+  deletion leaves its PDFs in the bucket, and the hub isn't in the data exports. Tests: `test/unit/contract-hub.test.ts`,
+  `test/integration/contract-hub.test.mjs`.
 - **Agreements: typed-name acceptance, NOT a certified e-signature, switched OFF** (`20261111000010`;
   `routes/agreements.ts`, `lib/agreements.ts`, `lib/agreementConsent.ts`). A counselor who may bill a Contact Pipeline
   contact (`private.crm_can_bill`) writes a plain-text agreement (`POST /agreements { contactId, title, bodyText }`;
@@ -601,8 +711,8 @@ forget it.
   refuses an accepted one); `agreement_acceptances` is not captured because its RESTRICT means it never reaches the
   trash. Text only (no PDF; `storage_path`
   stays null). **The switch:** every route answers 404 `agreements_off` (the public page a plain "not available" page)
-  unless `AGREEMENTS_ENABLED=true`; keep it off until the placeholder consent wording (`AGREEMENT_CONSENT_VERSION =
-  'v0-PLACEHOLDER'`, marked NEEDS LEGAL REVIEW) has been reviewed, and change the version with the sentence. Open
+  unless `AGREEMENTS_ENABLED=true`. The consent wording passed legal review on 2026-11-11 (`AGREEMENT_CONSENT_VERSION =
+  'v1-2026-11-11'`); a changed sentence needs a new version. Open
   decisions: ESIGN/UETA consumer disclosures, retention versus deletion on request. **Deploy order:** either; without
   the file the routes answer 503 `agreements_unavailable`; not in `REQUIRED_SCHEMA`. Tests: `test/unit/agreements.test.ts`,
   `test/integration/agreements.test.mjs` (CI runs the API with the switch on).
@@ -624,6 +734,143 @@ forget it.
   is written, and a request without one is byte for byte the invoice email it always was; without the migration 503
   `agreements_unavailable`. Responses add `agreement: { id, title }` only when one went. Tests:
   `test/unit/invoice-agreement.test.ts`, `test/integration/invoice-agreement.test.mjs`.
+- **The invoice composer** (`20261124000003`-`05`; design and every route's shape in
+  `docs/superpowers/specs/2026-11-13-invoice-composer-design.md`). Practice settings: `practice_payment_methods`
+  (built-ins card/ach/zelle/paypal/check seeded on an admin's first read, plus custom ones), `practice_invoice_style`
+  (accent, one of six email-safe fonts, header, corners, button label, footer, logo), `pipeline_package_templates`
+  (a family is set up by COPYING one into `pipeline_packages`; the deposit lives on the template), all written by a
+  firm owner/admin or the solo counselor (`private.crm_can_admin`), read by the practice (`routes/invoiceSettings.ts`).
+  `POST /contacts/:id/invoices` and `/preview` take optional `lines` (must sum to `amountCents`), `methods`, `passCardFee`,
+  `note`, `cc`, `to`, `channel` (email|text), `reminders`; a payload without them is the invoice it always was and writes
+  none of the new `pipeline_invoices` columns. A sent invoice keeps its look (`style_snapshot`). `pipeline_invoice_drafts`
+  holds saved/scheduled invoices (`routes/invoiceDrafts.ts`); `POST /internal/invoice-drafts/dispatch` (every 10-15
+  minutes) and `/internal/invoice-reminders/dispatch` (hourly) send them (`lib/invoiceDispatch.ts`: claimed first, the
+  counselor still approved and able to bill, amounts planned again, 100 a day). Contracts (`routes/contracts.ts`): a
+  private `contracts` bucket, `contract_files`, attached with `agreement: { contractId }`: the database writes the
+  agreement's text from the file, SHA-256 included. The card fee is dark behind `INVOICE_CARD_FEE_ENABLED`. Texting an
+  invoice needs the counselor's own number (409 `texting_unavailable`). Not in `REQUIRED_SCHEMA`; each part degrades
+  without its file. Tests: `test/unit/invoice-*.test.ts`, `contracts.test.ts`, `test/integration/invoice-composer`,
+  `invoice-drafts`, `contracts`.
+- **Drafted contracts** (`20261129000002`; design in `docs/superpowers/specs/2026-11-18-contract-drafting-design.md`,
+  plan in `docs/superpowers/plans/2026-11-18-contract-drafting.md`). A consultant drafts a contract from a fixed outline
+  (text, list, text, then clauses; <= 40 sections, <= 50,000 characters), saves **one** personal signature (typed, or a
+  drawn PNG <= 60 KB and <= 1200 x 400), and attaches the draft to an invoice. At send it is rendered to plain text,
+  signed with the sender's saved signature and frozen as an **ordinary agreement**, so the typed-name acceptance, hash and
+  certificate above are reused unchanged. Still **not a certified e-signature**; text only, no PDF. Files:
+  `lib/contractDraft.ts` (pure: sections, merge fields, `renderContractText`), `lib/contractDraftApi.ts` (zod bodies,
+  PNG sniff, DTOs, the 503 mapper), `routes/contractDrafts.ts`, and the `{ draftId }` branch of `lib/invoiceAgreement.ts`.
+  **`contractDraft.ts` is copied byte for byte to `meridies-demo` and `meridies-app` as `lib/contractDraft.ts`; change all
+  three together.** Tables: `contract_drafts` (practice-shared like `contract_files`: any practice member reads, a firm
+  owner/admin or the solo counselor writes; no delete, `DELETE` archives; 100 unarchived a practice), `counselor_signatures`
+  (one row per consultant, owner only, no delete) and `agreement_signatures` (the snapshot a sent agreement was signed
+  with). `agreement_signatures` is **insert-only and immutable** (no update/delete for anyone, a trigger refuses both even
+  as postgres): it cascades from its agreement but never from an accepted one (the acceptance RESTRICTs), and is captured by
+  AxIS trash. `image_png` is readable **only by the service role** (column-level grants: `authenticated` selects the other
+  columns), and an insert must equal the caller's saved signature (name, kind, image and hash) on the caller's own
+  `draft` agreement, so **never `select *` on it from a client**. Routes (all `/pipeline`, counselor):
+  `GET/POST /contract-drafts`, `PUT/DELETE /contract-drafts/:id`, `POST /contract-drafts/:id/duplicate`,
+  `GET/PUT /signature` (`PUT` hashes the decoded bytes itself; a client `imageSha256` is a 400); then `agreement: { draftId }`
+  on `POST /contacts/:id/invoices` and its `/preview`. Public: `GET /agree/:token/signature`. **Merge fields**:
+  `{{family_name}}` (the parent's name when the card has a parent email, else the student's), `{{student_name}}`,
+  `{{counselor_name}}`, `{{date}}` (long UTC date); anything else is refused, and an empty value is refused. **Errors**:
+  `contract_drafts_unavailable` 503 (no migration), `signature_needed` 409 (nothing saved, or it vanished mid-send),
+  `signature_changed` 409 (changed between render and snapshot; the new agreement is voided, nothing went to the family,
+  and on a new invoice the invoice is saved unsent with no agreement: attach the contract again and send), `contract_fields_missing`
+  400 (a field unknown or empty), `contract_too_long` 400 (text > 60,000), `contract_draft_invalid` 400 (a stored draft
+  that no longer passes the save rules, e.g. jsonb an admin wrote through PostgREST: send re-runs `contractDraftBody`),
+  `draft_contract_send_now` 409, `contract_drafts_full` 409. A lone UTF-16 surrogate in a draft or signer name is a 400
+  (Postgres would refuse it with a 500). A failed void after a failed send is logged with the agreement id. **Scheduled invoices refuse a drafted contract** (`routes/invoiceDrafts.ts` 409
+  `draft_contract_send_now` on a scheduled save; an unscheduled save is fine; `invoiceDispatch` fails a forged row
+  `Permanent`): it is signed when the consultant presses Send and the cron never signs. **Send again must use
+  `{ agreementId }`, never `{ draftId }`**: a `draftId` renders and signs a NEW agreement. **The family's image:** the
+  sign page shows `<img src=/agree/:token/signature>` (page CSP gains `img-src 'self'`, nothing else); the route serves
+  the PNG only when its bytes hash to the snapshot's `image_sha256` **and** the agreement text names that hash (the line
+  `Signature image SHA-256: <hash>`), else 503 and a log line with the agreement id only, never the bytes; a typed
+  signature or an agreement with no snapshot is 404. **Preview writes nothing** (no invoice number, no agreement, no
+  snapshot). **Switch:** behind `AGREEMENTS_ENABLED` (off is 404 `agreements_off` before anything is written). **Deploy
+  order:** migration `20261129000002` after `20261129000001`, applied with the Apply migrations workflow; without it the
+  draft and signature routes answer 503 `contract_drafts_unavailable` and the sign page renders without an image; not in
+  `REQUIRED_SCHEMA`, so the app and demo may deploy before it. Tests: `test/unit/contract-draft.test.ts`,
+  `contract-draft-api.test.ts`, `invoice-agreement.test.ts`, `agreements.test.ts`; `test/integration/contract-drafts.test.mjs`,
+  `contract-draft-invoice.test.mjs` (CI runs the API with the switch on).
+- **Student Forums: a student posts about a college, the author's assigned counselor approves it** (`20261201000001`;
+  design in `docs/superpowers/specs/2026-11-23-student-forums-design.md`, plan in
+  `docs/superpowers/plans/2026-11-23-student-forums-backend.md`; `lib/forumPosts.ts`, `lib/forums.ts`, `lib/forumNotice.ts`,
+  `routes/forums.ts`). A student posts a `thought`, `video`, `creator` or `food` post about one college; every other
+  student reads it only once the post's author's own counselor has approved it. **One table**, `forum_posts`: the author
+  (`student_id`), the college, `kind`, `title`, `body`, `url`, `status` (`pending | approved | rejected | reported`), the
+  counselor's `review_note` (<= 500) with `reviewed_by` / `reviewed_at`, `reported_by` / `reported_at`, and the author's
+  `author_first` (<= 40) and `author_year` (four digits or null) **copied onto the row when it is written**, so a post
+  never reads another student's profile: a first name and a class year, never a last name, and "A student" when the
+  profile has no name. **Read rule (RLS):** the author reads their own posts in every state; any student reads an
+  `approved` post, across practices; the author's ASSIGNED counselor reads all of their posts
+  (`private.forum_is_assigned_counselor(student, viewer)`: `profiles.counselor_id` is the viewer **and** the viewer is an
+  approved counselor). **Deliberately not `can_view_student` / `is_counselor_of`**: those admit collaborators (and the
+  student), and a collaborator is not who approves a minor's post. Parents and pending counselors read nothing (the
+  approval gate). **Clients read through a COLUMN grant** (exactly `FORUM_COLUMNS`' columns; `select=*` is refused):
+  `reported_by`, `reviewed_by` and `reviewed_at` are service-role only on purpose, so a reported author can never learn
+  through PostgREST who reported them; `student_id` is readable on approved posts (an opaque uuid, known and needed by the
+  routes for `mine`). **Clients write nothing** (select grant only): every write is the service role after the caller's own
+  read showed they may make it (their own RLS read of the post; for a create, their own profile), so a student can't
+  approve their own post through PostgREST. A post the caller can't see is 404, never 403 (a pending counselor is
+  stopped earlier, 403 `account_pending`). **Routes** (errors come back `{ error, code }`; bodies and queries are
+  strict, an unknown key is a 400): student (`requireRole("student")`):
+  `GET /me/forums ?view=feed|mine&collegeId&kind&limit` -> `{ posts }` (the feed is approved posts of every student, `mine`
+  the caller's own in every state; newest first; `limit` 1-200, default 100; 120 a minute); `POST /me/forums { kind,
+  collegeId, title, body?, link? }` -> 201, `pending` (10 an hour and 30 a day); `PATCH /me/forums/:id` (a partial of the
+  same; 60 an hour); `DELETE /me/forums/:id` -> 204 (60 an hour); `POST /me/forums/:id/report` -> `{ reported: true }` (30
+  an hour). Counselor (`requireRole("counselor")`): `GET /forums/review ?tab=review|approved&limit` -> `{ posts, counts: {
+  review, approved } }` (`review` is pending + reported, oldest first; `approved` newest first; 120 a minute); `POST
+  /forums/:id/review { decision: "approve" | "reject", note? (<= 500), updatedAt }` -> the post (120 a minute). A student
+  with no counselor, or whose counselor isn't approved, can read but not post or edit: 409 `forums_no_counselor` /
+  `forums_counselor_unavailable` (nobody could approve it). **The post rules** (`checkDraft`; the first problem wins, 400
+  `forum_title | forum_college | forum_body | forum_link`, and `forum_college` also when the college doesn't exist): a
+  title of 1-80 characters, a college, a body of at most 600 (a `thought` must have one), and a link that is **https
+  only** (any other scheme is refused, a bare host gets `https://`, an address with a name or password is refused). A
+  `video` or `creator` post needs a link and it must be on `youtube.com`, `youtu.be`, `tiktok.com` or `instagram.com`,
+  **matched on the host** (the site or a subdomain of it, so `youtube.com.evil.example` fails); a `thought` or `food`
+  post may carry any https link. The link is at most 2,000 characters, **rechecked after normalization** (percent-encoding
+  can lengthen it; the route answers 400 `forum_link` itself, not the table's generic CHECK refusal). The request
+  bodies cap the raw text first (title 200, body 2,000, link 4,000), and the migration holds the same limits as CHECKs.
+  **`lib/forumPosts.ts` is copied byte for byte to `meridies-demo` and `meridies-app` as `lib/forumPosts.ts`; change all
+  three together, never here alone.** **The status machine:** a new or edited post is `pending`; the counselor approves
+  (`approved`, note cleared) or rejects (`rejected`, a note required: a blank one is 400 `forum_review_note`), and either
+  decision clears `reported_at` (`reported_by` stays, the service-role-only record of who reported it); **Remove is a reject with a note** (no separate route; it pulls an approved post back); a
+  post already `rejected` answers 409 `forum_post_rejected` to both decisions (the author edits it first). Another
+  student's report moves an `approved` post to `reported` **at once**, so it leaves every feed and waits in the author's
+  counselor's review tab; the write is conditional on still `approved`, so two reports, or a report racing a decision,
+  write once (the loser is 404); reporting your own post is 409 `forum_own_post`, and `forum_not_live` is the defensive 409
+  for a post that isn't approved (RLS already makes another student's such post a 404). An author's PATCH (any state)
+  sends the post back to `pending`, clears the old note and refreshes the name snapshot, but **keeps the report**
+  (`reported_at` / `reported_by`), so an author can't wipe a report by editing: only a counselor's decision answers it. An
+  empty PATCH body `{}` is accepted and does the same to an approved post. **The review route's `updatedAt` is required**
+  (an ISO timestamp with an offset, sent back exactly as the API returned it, microseconds included): the counselor's own
+  RLS read of the post is the authorization check (404 for an approved counselor who isn't the author's assigned one,
+  collaborators included; a pending counselor is 403 `account_pending` at the gate and a student 403 from the role
+  guard), and the service-role write is `.eq("updated_at", ...)`,
+  so a post edited or reported since the counselor loaded it, or decided by a second request at once, is 409
+  `forum_post_changed` ("Reload to see the latest") and is never decided unseen. **The DTO** (`toDto`) carries no author,
+  reviewer or reporter id (`FORUM_COLUMNS` never selects `reviewed_by` / `reported_by`): `mine` says whether the caller
+  wrote it, and `reviewNote` / `reportedAt` are non-null only for the author and for the counselor's review routes. **Notices**
+  (`lib/forumNotice.ts`, `noticeForumPost`): a `system` notification with the href `/dashboard/counselor/forums` to the
+  AUTHOR's `profiles.counselor_id` (never a collaborator; a report reads it with the service role), only while that
+  counselor is approved (`isCounselorApproved`, fail closed). "sent" (after a create or edit; `low`; "<first> sent a Forums
+  post for review") at most once an hour and 20 a day per author; "reported" (`normal`; "A post by <first> was
+  reported") once per post a day. An edit within the hour of a create sends no notice (the same hourly key). The post's
+  text never goes into a notice or a log line. It never throws and never blocks the response (`void ...catch`). **When the
+  migration isn't there** every route that reaches the table answers 503 `forums_unavailable` ("Forums isn't switched on
+  yet"; a write also answers it without the service key); `forumErr` maps a missing table, column or embed (`42P01`, `42703`, `PGRST200`,
+  `PGRST202`, `PGRST204`, `PGRST205`) to it. **Deploy order:** either; without the migration every route answers 503; not
+  in `REQUIRED_SCHEMA`. **Not done:** video uploads (a link only), replies, likes, a dedicated notification kind (the
+  notice is `system`), a feed cursor (the feed has `limit`, max 200, and no cursor: add a keyset cursor when a college passes
+  that), and a redirector link on an allowed host (e.g. `l.instagram.com/?u=...`) is accepted, because the match is on the
+  host, so the counselor's review is the guard. **Before go-live:** applying the migration to production is held for
+  explicit approval, and the terms' guardian-consent question should be answered first (terms section 7 says counselors get
+  a parent or guardian's permission for students under 18; whether that covers posting for other students to read hasn't
+  been decided). Tests: `test/unit/forum-posts.test.ts`, `test/unit/forum-dto.test.ts`,
+  `test/integration/forums-db.test.mjs` (RLS and the CHECKs straight through the database),
+  `test/integration/forums.test.mjs` (needs the API); `test/unit/service-callsites.test.ts` lists `routes/forums.ts` and
+  `lib/forumNotice.ts`.
 - **A GPA can't be above its scale** (`lib/gpa.ts` `gpaOverScale`,
   `lib/gpaCheck.ts`, `20261029000002`, `20261029000004`): unweighted up to
   the number the scale names, weighted up to it plus one, or up to 110 on a
@@ -641,7 +888,12 @@ forget it.
   combine (class year, a college on the students' lists, an application status; a college and a status are read
   from the same list row; and financial aid status, below), then the students left ticked (`studentIds`), then who it goes to: `recipientType`
   `students` (their sign-in email) or `parents` (guardians with an address and alerts on, one email per address,
-  a student nobody can reach kept as a skipped row). `{first}`, `{student}` and `{me}` are filled per recipient (the
+  a student nobody can reach kept as a skipped row) or `both` (`20261130000002`, a CHECK change only: the students'
+  addresses and the parents' in one send, one message to each; an address a student and a parent share is mailed once,
+  as the student, and a student is a skipped row only when neither they nor a parent can be reached; **apply the migration
+  before the app offers "Both"**: until then a `both` blast fails the old CHECK before anything is sent, and the stored
+  value is read back as `students` by anything that predates it, so cancel queued `both` blasts before rolling back).
+  `{first}`, `{student}` and `{me}` are filled per recipient (the
   guardian's first name for a parent; the student's first name, "Ana and Luis" when siblings share one parent address
   and so one email; "your student" from a sender that has none, so braces never reach a family); a body that doesn't
   already greet gets "Hi <first>,". `POST /blasts` sends now, or
@@ -666,8 +918,9 @@ forget it.
   minutes). AxIS's `blasts.send` still names one audience; the op maps it to one filter. **Every family gets a
   message of its own** (`deliverBlast` calls `sendEmail` once per address: one `to`, no cc/bcc), so a family never sees
   who else the consultant works with; don't batch the sends. Tests:
-  `test/unit/blast-schedule.test.ts`, `test/integration/blasts.test.mjs`, `test/integration/blasts-separate.test.mjs`
-  (checks the real To/Cc/Bcc in Mailpit, for a send now and the cron).
+  `test/unit/blast-schedule.test.ts`, `test/unit/blast-both.test.ts` (who "both" reaches, on a fake database),
+  `test/integration/blasts.test.mjs`, `test/integration/blasts-both.test.mjs` (a send now and the cron, to both),
+  `test/integration/blasts-separate.test.mjs` (checks the real To/Cc/Bcc in Mailpit, for a send now and the cron).
 - **The blast's financial aid filter** (`aid` on the audience; no migration). `{ form: "fafsa" | "css", mode:
   "include" | "exclude", statuses: [...] }`: the FAFSA's or the CSS Profile's status, exactly the two statuses the
   Financial aid page shows (`student_aid_profiles.fafsa_status` / `css_status`), never anything from inside a form.
@@ -681,11 +934,143 @@ forget it.
   and the app must not resend without it (that would widen the audience). **Rollback caution:** an API older than
   this ignores `filters.aid` when the cron sends a queued blast, so cancel queued aid-filtered blasts before rolling
   back. Tests: `test/unit/blast-aid-filter.test.ts`, `test/integration/blasts-aid.test.mjs`.
+- **A student manages the parents they added** (`20261122000001`; `routes/myGuardians.ts`, `lib/myGuardians.ts`,
+  `lib/parentNotice.ts`). Onboarding's Parents step and the student's Settings › Parents call `GET/POST /me/guardians`
+  and `PATCH/DELETE /me/guardians/:id` (student-only, no student id taken). **The rows are `guardians`**, the same ones
+  the Communication page, Parent contacts, blasts and alerts read: nothing is copied, so a parent a student adds is on
+  every counselor screen at once. The migration adds `guardians.added_by` (stamped by the insert trigger from
+  `auth.uid()`, never from the client; null for older rows and service-role inserts; the update trigger never changes
+  it) and two student policies. **The product call of `20261007000006` stands:** a student's addition starts with
+  alerts off and only the counselor switches it on (`PATCH /accountability/guardians/:id {alerts_enabled}`; the app's
+  composer has **Turn on** on the chip). What a student may do, enforced by RLS + `guardians_student_update_guard` and
+  mirrored in the DTO's `editable` / `removable`: a parent they added and the counselor hasn't switched on, anything
+  (name, relationship, email, phone; remove); one the counselor switched on, the name and relationship only (an email
+  or phone change raises 42501, the API says 403 `guardian_contact_locked`; no delete); one the counselor added, or
+  with no `added_by`, nothing (403 `guardian_locked`). A student never changes `alerts_enabled`, `receives_reports`,
+  `preferred_channel`, `is_primary`, `student_id` or `added_by` (the trigger keeps the old values), so a student can
+  never redirect or silence where their counselor's alerts go. Body: `{ name (1-120), relationship: Mother | Father |
+  Guardian | Other, email (required, lowercased), phone? (7-15 digits) }`, strict. Up to 4 parents in all
+  (`guardians_full`), one address once per student (`guardian_exists`). Limits per student: list 120/min, add 12/hour,
+  edit 30/hour, remove 30/hour. 503 `guardians_unavailable` until the migration is applied (the app says "isn't
+  switched on yet"). The composer's `family[]` and `/guardians/roster` rows carry `addedByStudent` (absent before the
+  migration: both fall back to the old columns on 42703), which the app shows as "Added by {first}".
+  **The parent notice** (`lib/parentNotice.ts`): when a student adds a parent or changes their email, that address gets
+  one short email, subject "{first} added you as a parent on Meridies": "{counselor} is {first}'s counselor and may
+  email you updates about {first}'s college applications", and, since parent accounts (`20261123000002`, "Parent accounts"
+  below), a **Create your parent account** button to a tokenized `/join-parent/<token>` link the API mints for
+  the student (`mintParentInvite` with the student's own id), or **Open your parent view** when the address already has a parent account. Before
+  that migration, or for an address that already has a student or counselor account, it keeps the old words ("nothing
+  to sign up for") and no link, because then they are true. The delivery record never holds the link (`recordText`).
+  Reply-To is the counselor's routed address (`replyAddressFor`, party parent) or their own email; with no
+  counselor yet the copy says one may write once the student connects, and there is no Reply-To. Same
+  `RESEND_API_KEY`, its own sender `RESEND_PARENTS_FROM` (falls back to `INVITE_FROM_EMAIL`; must be on a domain
+  verified in Resend), template `parent-added`, Resend tag `category=parent-added`, recorded in `message_deliveries`
+  (`recipient_kind` guardian) so the delivery webhook tracks it. **Once per address per student:** any earlier
+  `parent-added` row to that address for this student that reached the provider (queued, sent, delivered, bounced)
+  means no new email, so remove-and-re-add or a name fix sends nothing; a send that failed before leaving may be
+  retried. An address this student's messages bounced at or that marked one as spam gets none. **Nothing checks the
+  address is really a parent's**, so the email is built not to be worth abusing (bug sweep 2026-11-28, R1-1: a
+  self-signup student's display name put "ACTION REQUIRED: verify your Meridies account at ..." into the subject).
+  **Names are a safe first name only**, in the subject and the body: `safeFirstName` (`lib/parentCopy.ts`) keeps the
+  first word made only of letters (any script, accents and marks), hyphens and apostrophes, at most 30 characters, and
+  skips any word with a dot, @, slash, colon, digit or other symbol, so no domain, link or address survives; with
+  nothing left the student is "A student" ("the student" inside a sentence) and the parent's greeting is "Hello,". The
+  counselor's Invite email (`parentInviteEmail`) names both the same way. **Caps:** at most 8 notices a student a day,
+  and **at most 3 a day to one inbox across all students** (`PARENT_NOTICES_PER_ADDRESS_PER_DAY`, the DB-backed
+  `consumeRateLimit` on `recipientCapKey`: a sha256 of the address with a +tag dropped and Gmail's dots ignored, so
+  aliases share one count and the counter never holds the address; counted after the student's own cap). Over either:
+  no email and `not_sent`, never an error. Resend's Idempotency-Key covers two adds racing. It never fails the add
+  (`notice: sent | already_sent | not_sent` in the answer). Tests: `test/unit/my-guardians.test.ts` (rules, the email's
+  words, the safe name, the per-address cap, the routes on a memory store: validation, ownership, no double email, the rate limit), `test/integration/my-guardians.test.mjs`
+  (RLS and the trigger straight through PostgREST, the counselor's views, the email once), `hardening.test.mjs`.
+- **Parent accounts: a read-only Parent view** (`20261123000002`; `lib/parentAccounts.ts`, `lib/parentInvites.ts`,
+  `lib/parentToCounselor.ts`, `routes/parent.ts`, `routes/parentInvites.ts`). **This replaces the old rule "there is no
+  parent portal and no parent login"** (founder, 2026-11-11): a parent or guardian may now have a Meridies account with
+  role `parent`, which reads a Parent view of their child and can write to the counselor, and nothing else. Still no
+  in-app inbox: the parent's message is an email to the counselor, the counselor's answer an email back.
+  **How a parent gets in.** Only through an emailed link: the student's parent notice (above) or the counselor's
+  **Invite to Meridies** / **Resend invite** (`POST /parent-invites { guardianId }`: counselor, edit access, 40 an
+  hour, 3 a day per parent row; template `parent-invite`, Reply-To the counselor's routed address). The token is 32
+  random bytes; `parent_invites` holds only its sha256, the student, the guardian row it was sent for, the address, who
+  sent it, when it expires (30 days) and when it was used. `parent_invite_create_as` (`20261204000001`,
+  EXECUTE to service_role only) lets the guardian's own student or a counselor who manages that student's parents
+  (`can_manage_guardians`) mint one, judged for the CALLER's id from their verified token (`request.auth.userId`, never
+  a request value). **No client may record a token** (bug sweep 2026-11-28, A3): when the older `parent_invite_create`
+  was a client RPC taking the hash, a student could mint a link with a token they chose for a "parent" with any
+  address, redeem it, and see every student whose switched-on guardian row has that address. That function has no
+  client grant now and goes in a later PR. The function
+  refuses an address that already has a parent account (`has_account`: the email then says "Open your parent
+  view"), one that is a student's or counselor's sign-in (`other_account`, 409 `parent_email_taken`) and a parent the
+  counselor added and switched off (`guardian_off`). A new link for the same student and address revokes the unused
+  earlier ones. The join page posts the token in the BODY (`POST /parent-invites/preview`, `/accept`; 60 and 10 an hour
+  per address), never the path, so no log line carries it. `accept` re-reads the preview, creates the auth user for
+  exactly the invited address with `email_confirm: true` (the link reached only that inbox, so the address is proven
+  and production's confirmation email isn't needed), then `parent_invite_redeem` (EXECUTE to `service_role` only)
+  re-checks everything in one transaction (unused, unexpired, the guardian row still there for that student and
+  address, the auth user's confirmed email equal to the invitation's, a fresh profile) and sets `role = 'parent'`,
+  `role_confirmed`, `onboarding_complete` and `profiles.parent_email`; any refusal deletes the user it just made.
+  Redeeming uses up every unused invitation to that address. `handle_new_user` and `confirm_user_role` still accept
+  only student and counselor, so no client sign-up or OAuth role pick can make a parent.
+  **Google** (no migration): the app keeps the token in an httpOnly cookie across the OAuth round trip (never a query
+  string) and, back on its `/join-parent/google`, posts it to `POST /parent-invites/claim { token? }` as the signed-in
+  user (open to every role and to a pending counselor, 20 an hour). `claimDecision` (`lib/parentAccounts.ts`, pure):
+  a parent goes to their view (also how a parent signs in later with Google, no token); otherwise the auth user's
+  provider-verified address (read with the service role, `email_confirmed_at`) must equal the invited one,
+  case-insensitive, and then `parent_invite_redeem` makes the role-less first-sign-in account a parent. A different
+  Google account is 409 `invite_email_mismatch` with `maskedEmail` ("This invite was sent to m***@gmail.com. Sign in
+  with that Google account, or use email and password."); a student's or counselor's account with the invited address
+  gets the password path's 409 `email_taken`; a used, expired or bad link its own code; no invitation 404
+  `no_parent_account`. Every refusal leaves the invitation unused. The account a refused Google sign-in just made
+  (`isFreshAccount`: student role unconfirmed, no counselor or firm, onboarding not started, under 15 minutes old) is
+  deleted (`signedOut: true`), so it can never be onboarded as a student; an established account is never touched.
+  Tests: `test/unit/parent-accounts.test.ts`, `test/integration/parent-google.test.mjs`.
+  **The link is live, by address.** A parent sees a student while a `guardians` row of that student has
+  `lower(btrim(email)) = parent_email` and either `alerts_enabled` or `added_by = student_id` (a student's own
+  addition still waiting for the counselor's Turn on: **viewing isn't messaging**, and the student chose to share their
+  own record; a parent the COUNSELOR added and switched off sees nothing, since off there may be deliberate)
+  (`private.parent_links`, `private.guardian_grants_view`). Nothing is copied, so: removing the guardian row (the
+  counselor, or the student for their own not-yet-switched-on addition), changing its email, or switching a
+  counselor-added parent off ends access on the next request; a caseload transfer changes nothing (the rows are the
+  student's; the view names the new counselor); a second child whose guardian row has the same address appears at once
+  (the app's kid switcher), whoever their counselor is. `parent_email` has no client grant and a unique index.
+  **What a parent reads.** Their database is their own `profiles` row and nothing else: `private.account_open` (the
+  restrictive `approval_gate` on every table and `storage.objects`) answers false for role `parent`, as for a pending
+  counselor. The API refuses a parent on every route that doesn't set `config: { allowParent: true }` (403
+  `parent_account`, `blockedAsParent` in `plugins/supabaseAuth.ts`; open: `GET /auth/me`, `/parent/*`, `GET
+  /account/export`, `DELETE /account`). Everything else comes from two SECURITY DEFINER functions on the parent's own
+  client: `parent_children()` (the students, their counselor while approved, whether the parent may write) and
+  `parent_student_view(student)` (42501, the API's 404 `not_linked`, unless linked right now). Its sections follow the
+  counselor's family-visibility switches (`parents_get_tasks | colleges | essays`; no prefs row = all on), so a switch
+  off removes the section in the database's answer: **tasks** the student can see (`visible_to_student`: title,
+  status, due date; open ones and the last 14 days' finished; the API marks overdue in the student's time zone),
+  **colleges** (name, round, status, deadline, decision date, binding; never notes, fit or fees), **essays** as kind,
+  school, status, word count and limit (never a title, prompt or text), and **meetings** ahead (no switch; time and
+  mode, and the title, place and link only when the counselor invited the parents). While the student's counselor is
+  not approved (pending, revoked, none yet) there are no sections at all. Never: notes, AI output or research, files,
+  financial aid, messages, other students, anything counselor-only. `GET /parent/children`, `GET
+  /parent/children/:id` (both `Cache-Control: no-store`).
+  **Message {counselor}** (`POST /parent/children/:id/message { body }`, 4,000 characters, 10 an hour and 30 a day;
+  `GET .../messages` lists what this parent sent): emailed to the student's approved counselor's sign-in address
+  with Reply-To the parent's `parent_email` (template `parent-to-counselor`), and kept as an `inbound_messages` row
+  (party `parent`, the guardian row, `provider_message_id` `app-parent:<parent id>:<uuid>`), so it lists on the
+  counselor's `GET /communication/:id/replies` ("From the family"). Only once the counselor has switched that parent
+  on (`alerts_enabled`): before that, 409 `parent_not_switched_on` (a parent the counselor hasn't accepted doesn't put
+  words in front of them as "the family").
+  **The counselor's side.** The composer's `family[]` and `/guardians/roster` rows carry `parentAccount { state:
+  none | invited | expired | joined | off, invitedAt, expiresAt, delivery }` (`parent_invite_status`: the newest
+  unrevoked invitation and its email's `message_deliveries` status; absent before the migration, which the app reads
+  as "not switched on": no Invite). **Data rights:** a parent's `GET /account/export` is `{ kind: "parent", profile,
+  children, messagesSent }` and nothing of the student's record; `DELETE /account` works as for anyone (the guardian
+  rows are the student's and stay; their messages stay on the counselor's page). **Deploy order:** either; not in
+  `REQUIRED_SCHEMA` (only the parent routes need it). Before the migration the parent routes and `/parent-invites`
+  answer 503 `parent_accounts_unavailable` and the notice keeps its old words. Tests: `test/unit/parent-accounts.test.ts`,
+  `test/integration/parent-accounts.test.mjs` (the whole flow through Mailpit, and every PostgREST path as the parent).
 - **The parents directory is a view, not a mailing list** (`routes/guardians.ts`, `lib/guardianRoster.ts`; no migration).
   `GET /guardians/roster` and `GET /guardians/roster.csv`, approved counselors only (a student 403, a pending
   counselor 403 `account_pending`). It lists the `guardians` rows of the caller's caseload beside the student each
   belongs to, so a consultant can see every parent in one place and download it. **It stores, sends and changes
-  nothing and must not become any of those:** blasts and the composer derive who they reach from the roster at send
+  nothing and must not become any of those** (one exception, the founder's: a row's **Invite to Meridies**, the same
+  one-parent invitation as the Communication page's chip, `POST /parent-invites`; never a bulk or selected send): blasts and the composer derive who they reach from the roster at send
   time on purpose (see Email blasts above), so a curated "parents list" would be a second source of truth that goes
   stale and emails people who opted out. Don't add a send, a tag, a saved selection or an edit here; those belong on the
   student page, where the guardian row lives. **Read as the caller** (`request.db`, no service client), scoped by
@@ -811,8 +1196,8 @@ forget it.
   (a family isn't a student). The counselor's data export carries
   `contactActivities` and `contactFollowups` beside `contacts`. Not done: the
   contact's info and parents are not copied onto the student at conversion
-  (an invitation carries only name, grade, class year and note, so a copy would
-  have to write into the student's tables through the import machinery), and
+  (an invitation also carries the counselor's draft `info`, which accept copies into the student's blank fields, but
+  conversion does not fill it from the card), and
   follow-ups aren't in the Calendar feed (its kinds are a fixed set with
   seeded types) or on a cron-driven notification. An invitation always goes to
   the student's own address: a parent-only lead is not invitable. Tests:
@@ -917,8 +1302,8 @@ forget it.
   beyond é/ù/ì/ò/è/à or any non-Latin letter makes a text UCS-2 at 70 characters a segment. The first text to a number still carries
   the English "Reply STOP to opt out." line, which can take a full six-segment text one over. The email HTML gives every paragraph
   `dir="auto"` (Arabic, Urdu and Persian read right to left above their English) and `white-space:pre-line`. **The model** is
-  `TRANSLATE_MODEL` (default `DEEP_MODEL`: Haiku is too risky for Vietnamese, Hindi and Arabic; check `claude-sonnet-5-5` takes a
-  forced `tool_choice` before changing it, and add its `private.ai_prices` row first). The prompt keeps names, dates, numbers, links and
+  `TRANSLATE_MODEL` (default `DEEP_MODEL`, Claude Sonnet 5.5: Haiku is too risky for Vietnamese, Hindi and Arabic; an override needs
+  its `private.ai_prices` row first, and a retired model there breaks translation). The prompt keeps names, dates, numbers, links and
   paragraph breaks, keeps the English term in brackets the first time an admissions word appears, and wraps the message as data
   (`<` swapped for a look-alike so it can't close its block). **The answer is checked in code** (`cleanTranslation`): non-empty, a sane
   length for its source, an echoed English divider dropped, and every link and email address the source had present **exactly**
@@ -978,7 +1363,14 @@ forget it.
   charged, and a meeting whose own student isn't on its owner's caseload
   sends nothing and charges nothing. A new route that calls a provider about
   a stored row, or charges a limit keyed by a stored owner, checks ownership
-  the same way. **The one exception is student booking** (`lib/bookingCalendar.ts`, part 2 below): a student's
+  the same way. **The event's link** (`lib/calendarLink.ts`, no migration): `/meetings` answers carry `htmlLink`,
+  Google's event page `https://www.google.com/calendar/event?eid=<base64url("<eventId> <calendarId>")>`, computed
+  because nothing stores Google's own `htmlLink`. Every event is made on `calendars/primary`, whose id is the
+  connected account's address (`integration_tokens.account_email`; "primary" means nothing inside an eid), so the
+  link is only given to the meeting's owner (the eid spells out their address; a collaborator or student gets null and
+  the app opens that day), only for `calendar_provider` google, and null with no stored address. Outlook's `webLink`
+  isn't stored, so Outlook meetings have none. Tests: `test/unit/calendar-link.test.ts`.
+  **The one exception is student booking** (`lib/bookingCalendar.ts`, part 2 below): a student's
   own book / move / cancel acts on their counselor's calendar with the counselor's token.
 - **Student self-booking, part 1** (`20261111000001`; `lib/bookingSlots.ts`, `lib/booking.ts`, `routes/booking.ts`,
   `routes/studentBooking.ts`, `listBusy` in `lib/suiteApi.ts`). `booking_settings` (one row per counselor: `enabled`,
@@ -1012,6 +1404,26 @@ forget it.
   either; not in `REQUIRED_SCHEMA`; without it the routes answer 503 `booking_unavailable` (`bookingReady`). Tests:
   `test/unit/booking-slots.test.ts`, `booking-busy.test.ts`, `booking-service.test.ts`,
   `test/integration/booking-settings.test.mjs`.
+- **Student booking: the busy view** (no migration; `busyFor` in `lib/booking.ts`, `mergeBusy` / `openRanges` in
+  `lib/bookingSlots.ts`, `GET /me/booking/busy?from&to` in `routes/studentBooking.ts`). The student's Calendar greys out
+  the counselor's busy time, like Google Calendar's "Busy". Same gate and window rule as `/slots` (own approved
+  counselor, booking on, clamped to now..max days ahead, 14 days a request); answers `{ timeZone, from, to, open, busy }`:
+  `busy` is the counselor's scheduled Meridies meetings (any student's, public-link bookings included) and connected
+  calendar events merged into plain `{start, end}` ranges, **no buffer, and nothing that says what made them** (no
+  title, id, attendee or provider: another student's meeting reads the same as a dentist's appointment); `open` is the
+  weekly hours as instants (DST-safe), so the app shades the rest and never reads wall-clock hours itself. A calendar that can't
+  be read is the slots' 409 `calendar_reconnect_needed` / 503 `calendar_busy_unavailable`, never an empty `busy` that
+  reads as "all free". Tests: `test/unit/booking-busy-view.test.ts`.
+- **Every approved counselor starts with one meeting type** (`20261125000001`; no code). "Book a time" needs booking on AND an
+  active type, and a type was only ever made by hand, so a counselor who switched booking on still showed students
+  nothing. `private.seed_default_booking_type(uuid)` (SECURITY DEFINER, no client EXECUTE) inserts `Meeting`, 30 minutes,
+  `google-meet`, active, first, for an approved counselor with NO type rows (`on conflict do nothing` on the unique name
+  index, under an advisory lock); the migration backfills every such counselor once, and a trigger on `profiles` seeds one
+  at approval (null to set, or an approved row inserted; a failure there is a WARNING, never an error that blocks approval).
+  Seeded once, never again: the trigger fires only at approval, so a counselor who deletes or renames it keeps their choice
+  (only revoke-then-approve again re-seeds). Booking itself stays off until the counselor switches it on. The integration
+  harness (`user()`) deletes the seeded row after approving a test counselor so the booking suites still start from none;
+  `test/integration/booking-default-type.test.mjs` tests the seed. Not in `REQUIRED_SCHEMA`.
 - **Student self-booking, part 2: book, move, cancel** (`20261111000012`; `lib/bookingWrite.ts`,
   `lib/bookingCalendar.ts`, `routes/studentBooking.ts`). **This reverses "the counselor owns the calendar: a student
   cannot move their meetings"** (routes/meetings.ts's header now says so): a student may move or cancel their own
@@ -1065,25 +1477,166 @@ forget it.
   `REQUIRED_SCHEMA`. Tests: `test/unit/booking-write.test.ts`, `test/integration/booking-write.test.mjs` (needs the
   API and the run started with `BOOKING_BUSY_FIXTURE`; a counselor's grant row with no Google client configured is
   the failing provider).
+- **Student booking, part 3: the calendar for every mode, and a linked Google booking page** (`lib/bookingPage.ts`,
+  `createPlainCalendarEvent` in `lib/suiteApi.ts`, `createBookingPlainEvent` in `lib/bookingCalendar.ts`). An
+  in-person or phone booking now goes on the counselor's connected calendar too, as a plain event (no conference, no
+  attendees, `sendUpdates=none`; Google when connected with Calendar, else Outlook), stored in the same
+  `calendar_provider` / `calendar_event_id` pointer so a move or cancel follows it, with the same rollback as a Meet
+  type (a failed write releases the reservation, 503 `calendar_write_failed`); `POST /me/booking` answers
+  `calendar: "added" | "not-connected"`. A Meet/Teams booking with no calendar connected still books without a link,
+  and the counselor's notice now says so ("It has no Google Meet link yet: add one to the meeting..."). **The booking
+  page** is the counselor's own Google Calendar appointment schedule: `PUT /booking/settings { bookingPageUrl,
+  bookingPageMode }` (`""`/null removes it; `alongside` | `instead`), only `https://calendar.app.google/<id>` or
+  `https://calendar.google.com/calendar/...`, no credentials or port (`parseBookingPageUrl`; a stored value that
+  fails the rule is read as none). `GET /me/booking/types` adds `bookingPage: { url, counselorName }` whenever the
+  student's approved counselor has a settings row with a page, whatever `reason` says. `instead` makes Meridies'
+  own booking read as `paused` (`meridiesBookingOn`): no slots, books or moves, cancels still work. The columns are
+  `booking_settings.booking_page_url` / `booking_page_mode` (`20261118000001`, with a CHECK holding the same host rule;
+  either deploy order, not in `REQUIRED_SCHEMA`): until it is applied `bookingPageReady` (zero-row probe, ready kept, missing rechecked after 30 s) is false, no query names
+  the columns, `GET /booking/settings` says `bookingPageReady: false`, a PUT naming them is 503
+  `booking_page_unavailable`, and students see no link. Tests: `test/unit/booking-page.test.ts`, the plain-event
+  cases in `test/unit/booking-write.test.ts`.
+- **The public booking link** (`20261121000001`; `lib/publicBooking.ts`, `lib/publicBookingStore.ts`,
+  `routes/publicBooking.ts`, the slug routes in `routes/booking.ts`). Every counselor has a Calendly-style share link,
+  `/public/book/<slug>`, that anyone (a prospective family, no account) uses to book one of their active meeting
+  types in the same free slots their students see. **The slug** (`booking_settings.public_slug`, unique) is the name
+  slugified (accents folded, 40 characters, "counselor" when nothing is left) plus 5 characters from a 32-letter
+  alphabet without l/o/0/1 ("jane-doe-4f7km"); the migration backfilled every existing settings row, and the API
+  gives one to any row without it on its first `GET /booking/settings` (or PUT) with the service role
+  (`writeSlug`): **a user session can't write it** (`private.booking_settings_slug_guard`, keyed off current_user),
+  so a counselor can't pick "harvard-admissions". A counselor with no settings row reads `publicSlug: null` (making a
+  row on a GET would flip "never set up", which decides whether students may cancel). `GET /booking/settings` adds
+  `publicSlug` and `publicBookingEnabled` (default true); `PUT` takes `publicBookingEnabled`; `POST
+  /booking/public-link/rotate` (10 an hour) answers `{ publicSlug }` with a new suffix and the old link 404s at once
+  (409 `booking_not_set_up` with no settings row). **The public routes** (absolute paths, no auth, service role,
+  everything keyed by the counselor the slug resolved to): `GET /public/book/:slug` -> `{ counselor: { name,
+  practiceName (the firm's name, null when solo), logoUrl (https only), timezone }, types: [{ id, name,
+  durationMinutes, mode }] }`, never the counselor's email; `GET /public/book/:slug/slots?typeId&from&to` -> exactly
+  `GET /me/booking/slots`' answer (`slotsFor`); `POST /public/book/:slug { typeId, startsAt, name (1-120), email,
+  phone? (40), note? (1000), website? }` (strict, no control characters) -> 201 `{ booking: { id, startsAt, endsAt,
+  mode, joinUrl, typeName } }`. An unknown or malformed slug, `public_booking_enabled` off, booking paused or never set
+  up, replaced by the Google booking page (`instead`), or an unapproved counselor are **the same 404
+  `booking_link_not_found`** (`publicLinkOpen`), so a link says nothing about the account. **Booking** is the student
+  path's rules: the start must be one the slots offer now (`slotOpen`), duration and mode from the type, at most 3
+  upcoming bookings per address per counselor (409 `too_many_bookings`), reserved with
+  `public.book_public_slot` (service role only) under **the same advisory lock** as `book_meeting_slot`, which
+  re-checks approval, booking on, the link on, the type and its exact length, and overlap with meetings and public
+  bookings; a race or a stale slot is 409 `slot_unavailable`. Then the counselor's connected calendar, like a
+  student's booking (Meet/Teams conference event when that provider is connected, else a plain event on Google then
+  Outlook; titled "<type> with <name>", the booker's email, phone and note in the description; a provider failure
+  releases the row, 503 `calendar_write_failed`; `createPublicBookingEvent` in `lib/bookingCalendar.ts` is the second
+  deliberate use of the counselor's token, for a row naming the slug's counselor, scheduled, with no event yet).
+  **After the answer** (never fails the booking): the booker gets an email with an .ics REQUEST (UID
+  `meeting-public-<id>@meridiesai.com`, organizer the counselor, Reply-To the counselor; template
+  `public-booking-confirmation`), the counselor a bell notice and an email with an .ics PUBLISH copy ("Maria Lopez
+  booked Intro call on Tue, Jan 5, 9:00 AM EST", the email, phone and note, Reply-To the booker; template
+  `public-booking-counselor`), and `public.public_booking_to_pipeline` puts the booker on the Contact Pipeline: a
+  contact of the counselor's workspace whose parent or student email matches (open first), else a new one in the
+  first stage (name as the card's title, email and phone in the parent fields, owner the counselor, source "Booking
+  link"), plus a `meeting` timeline entry "Booked <type> for <date>"; no stages yet (pipeline never opened) means no
+  card. **The honeypot**: a non-empty `website` gets a 201 decoy booking and nothing is stored or sent (the link and
+  type are still resolved). **Limits**: in process 60 reads / 10 books a minute per address; DB-backed 600 reads and
+  10 books an hour per address, 5 books a day per booker address (hashed key, across counselors), 40 a day per
+  counselor. **Busy everywhere**: `meetingBusy` (student slots and the link's) adds scheduled public bookings, and
+  the migration re-creates `book_meeting_slot` / `reschedule_meeting_slot` with the same check, so a student can't
+  take a family's slot. **Storage**: `public_bookings`, a table of its own rather than a nullable
+  `meetings.student_id` (every per-student read, the owner guard, the attendee trigger, the invite rounds and caseload
+  transfer key on it); owner-only RLS (select, and update of `status` only, scheduled -> cancelled, which stamps
+  `cancelled_at`), no anon or student access, approval gate; `manage_token_hash` is reserved for a later "manage my
+  booking" link and nothing writes it yet. **The calendar feed**: the counselor's whole calendar (not one student's)
+  carries each as kind `meeting`, `id` `meeting:<booking id>`, title "<type> with <name>", `studentId: null`,
+  `publicBooking: true` (not a `meetings` row: the app mustn't open it with `/meetings/:id`) and, in the app's feed,
+  `htmlLink` (its Google event page, `lib/calendarLink.ts`; null on Outlook or with no event); the subscribed iCal
+  feed says only "Meeting". **The counselor cancels one** (`lib/publicBookingCancel.ts`, routes in `routes/booking.ts`, no migration):
+  `GET /booking/public/:id` -> `{ booking: { id, typeName, mode, name, email, phone, note, startsAt, endsAt, status,
+  joinUrl, calendarProvider, contactId, cancelledAt, createdAt } }` (the caller's own row on their own client, else 404
+  `booking_not_found`); `POST /booking/public/:id/cancel` (counselor only, 60 an hour) -> `{ booking, calendarRemoved }`:
+  a conditional `scheduled -> cancelled` on the caller's session (the `status` grant; the guard stamps `cancelled_at`;
+  a second or racing cancel is 409 `already_cancelled` and emails nobody), which frees the slot (everything counts
+  scheduled bookings only); then the event on the counselor's own calendar is deleted with **their own** token
+  (`deleteCalendarEvent`; best effort like a student's cancel: `calendarRemoved: false` when the provider failed, ids
+  logged, the pointer kept since a session writes only `status`). After the answer: the booker gets
+  `public-booking-cancellation` (Reply-To the counselor) with an .ics CANCEL for the original invite (same UID
+  `meeting-public-<id>@meridiesai.com`, SEQUENCE 1; the invite was 0), and a booking with `contact_id` gets a
+  `meeting` timeline entry "Cancelled <type> on <date>" in the counselor's booking zone (inserted on the caller's
+  session). Both answer 503 `public_booking_unavailable` before the migration. Tests:
+  `test/unit/public-booking-cancel.test.ts`, `test/integration/public-booking-cancel.test.mjs` (MAILPIT_URL for the
+  .ics). **Not built**: the booker's own cancel/reschedule link, public bookings in the data export. **Deploy order:** either; not
+  in `REQUIRED_SCHEMA`. Until applied (`publicBookingReady`, zero-row probes, ready kept, missing rechecked after 30 s)
+  the public routes and rotate answer 503 `public_booking_unavailable` (also without the service key), settings leave
+  the two fields out, a PUT naming `publicBookingEnabled` is 503, and slots and the feed read no public bookings.
+  Tests: `test/unit/public-booking.test.ts`, `test/integration/public-booking.test.mjs`.
 - **The practice system folders can't be deleted.** "Practice templates" and
   "Policy & research" are `is_system` folders keyed by `folders.system_key`,
   unique per owner. They can be renamed but not deleted or moved, because the
   Colleges tab files research into "Policy & research" by key. Counselors who
   existed at migration time were backfilled; newer ones get them on their
   first Files read (`lib/practiceFolders.ts`).
-- **A polygon holds at most ten visible axes.** A trigger refuses the
-  eleventh (errcode 23514); a default axis the counselor removes is `hidden`,
+- **Estimate with AI scores the polygon, and a counselor's number still wins** (`20261125000002`; `lib/polygonEstimate.ts`,
+  `POST /ai/polygon-estimate { studentId }`, counselor with edit access, 20 a minute, `ai_runs` module `polygon-estimate`,
+  governed by the practice's "AI summaries" switch). It builds the `student-ai` context (which leaves the polygon itself
+  out, so the model never anchors on the scores it replaces), asks DEEP_MODEL for one 0-100 integer and a reason of at
+  most 240 characters per visible axis, and `cleanEstimate` keeps only the student's own axis keys, rounds and clamps the
+  score and bounds the reason (nothing usable is a 503). A `null` score means no evidence at all for that axis: the axis
+  keeps its formula score and the reason says what is missing. **The scale is the admitted-student polygon's**
+  (`college_admitted_profiles`: MIT/Stanford 95-99, NYU/Michigan/Berkeley 85-94), so a counselor can lay the two shapes
+  over each other; it is not "a solid student is 50". Results go in `student_polygon_axes.ai_score` / `ai_rationale` /
+  `ai_scored_at`; `auto_score` is never touched, so the counselor's polygon read does not overwrite an estimate.
+  **Precedence is `manual_score` > `ai_score` > `auto_score`**, in the generated `score` column (dropped and re-added by the
+  migration, so the history trigger records an AI-driven move like any other) and in `toAxisDto`. `POST
+  /:id/polygon/reset` clears AI estimates too (and still works before the migration: it retries without the AI
+  columns). The reason (`aiRationale`) is the counselor's: `polygonResponse` blanks it for a student's read and the legacy
+  `toPolygonAxis` (which reaches students) carries `aiScore` only. **Deploy order:** migration first; before it the route
+  answers 503 "Estimate with AI isn't switched on yet" and everything else is unchanged. Not in `REQUIRED_SCHEMA`.
+  **Recs and the six detail nodes are axes too** (`20261126000001`): Leadership, Awards, Service, Research, Arts and
+  School fit (`EXTRA_NODE_GUIDE` in `lib/polygonEstimate.ts`) are default polygon axes that start **hidden**, and Recs
+  (`recs`, derived: recommendation `deliverables` complete over assigned) is a default axis that starts shown, so the 2D
+  chart and the 3D solid are one set of nodes and a node deleted in either is the same hide/delete. Estimate with AI scores
+  every visible axis plus any of the six that is hidden (`loadPolygon`'s `hidden`); `student_stat_nodes`
+  (`20261125000003`) is no longer read or written (its scores were copied onto the axes by the migration; the table is left
+  in place). `loadPolygon` no longer returns `nodes`. Legacy readers of the axes (`GET /polygon`, `GET /students/:id`,
+  `/overview/student-summaries`) skip hidden axes, so a hidden one is never drawn. `POST /:id/polygon/reset` puts the six
+  back to hidden. **Deploy order:** migration, API, then app (an app first draws the five-axis solid). Tests:
+  `test/unit/polygon-estimate.test.ts`. Known limit: activities carry no impact tier, so depth is inferred from
+  text; on a thin record a repeat run moves a score by about 5 points, not more.
+- **A polygon holds at most twelve visible axes.** A trigger refuses the
+  thirteenth (errcode 23514; ten before `20261126000001`); a default axis the counselor removes is `hidden`,
   not deleted, so its history keeps its parent. `ensure_default_polygon_axes`
-  seeds the demo's five only for a student with no axes at all.
+  seeds the five, Recs and the six hidden detail axes only for a student with no axes at all.
 - **`ai_runs_module_check` is extended additively.** The migrations that add
   a module label (`mass-invite`, `college-research`, `email-template`,
-  `profile-update`, `submission-review`, `import-mapping`, `import-cleanup`, `message-translate`, `catalog-proposals`) read
+  `profile-update`, `submission-review`, `import-mapping`, `import-cleanup`, `message-translate`, `catalog-proposals`, `college-features`) read
   the current CHECK back and add theirs, so they never drop another area's
   label and re-running one is harmless. Keep the `AiModule` union in
   `lib/anthropic.ts` in step; an unknown label fails the audit insert, not the
   request, so it would go unnoticed.
 - **Essay word counts are the database's** (`essays_set_word_count`, also on
   `essay_versions`); routes don't accept a client's count.
+- **A pasted Doc link has no count until its text is read** (`lib/essayText.ts`, `lib/coherenceDocs.ts`; no
+  migration). An essay that only carries `external_url` has an empty body and `word_count` 0 until
+  `POST /application/essays/sync` or a Narrative Coherence run reads the Doc in, so 0 there is "not read yet", not
+  "empty": `essayTextState` calls a pasted link with no text and no `text_synced_at` `pending` (a first read stamps
+  `text_synced_at` even for an empty Doc), and tells it from `read`, `unreadable` and `empty`. A linked Doc is read
+  only with the grant of whoever linked it (`link_owner_id`, `linkedGoogleDoc`) through sync's own
+  `exportDocTextResult` (`readLinkedEssay`, which both sync and Coherence call). The essay DTO's `readable` is false
+  while `pending` (the app shows "—", not 0). `GET /application/coherence` counts a pending personal statement as on
+  file (each doc carries `textState`; `pickStatement` still prefers one with text) and `POST /application/coherence`
+  reads ticked pending Docs first (`readTicked`, at most 25, four at a time) and answers 409 `coherence_docs_unread`
+  naming each ticked document it couldn't read and why (`unreadDocsMessage`), never a report that quietly left one
+  out. Tests: `test/unit/essay-text.test.ts`.
+- **A Doc's count is the essay's, kept current** (`lib/essayText.ts`; no migration; tests
+  `test/unit/essay-word-count.test.ts`, `test/integration/essays-relink.test.mjs`).
+  - Only the essay counts: a linked or Drive-picked Doc is cut down with `essayOnly` (AxIS quotes the start and end,
+    code takes that slice; the essay's `prompt` is the hint when a Doc holds several), the rule uploads already use.
+    `essay_kind` "other" (materials) is counted whole.
+  - Read again only when Drive's `modifiedAt` is after `text_synced_at` (`stillCurrent`); every real read stamps
+    `text_synced_at`. Rows read before `READ_RULE_SINCE` are read once more so whole-Doc text gets cut down; move that
+    constant forward if the fix ships after it.
+  - Essays sync also re-reads essays filed from a Drive pick (`readPickedEssay`): only by `documents.owner_id`, only a
+    confirmed Google Doc, cut down under the document AI rules. A Coherence run re-reads ticked linked Docs that changed
+    (a failure there keeps the text on file).
+  - `PATCH /application/essays/:id` with a different `externalUrl` (and no `body`) clears the old text to `pending`,
+    then reads the new Doc if the caller may. Removing the link keeps the text.
 
 ### The student view (SV Demo v2)
 
@@ -1142,6 +1695,7 @@ the database (`20261010*`):
   cap, a full sheet answers before any read), and answers `{ added, skippedDuplicates, full }`. The app calls it right
   after an upload filed as `activity-list`. Honors are not written; no `profile_updates` log row (that table's insert
   policy is the student's own). Test: `test/unit/activity-import.test.ts`.
+- **The roster's Last login** (no migration). `GET /students` rows carry `lastActiveAt` (`profiles.last_active_at`, stamped hourly by `touchLastActive`; `rosterLastActive` in `lib/inactivity.ts`: an ISO instant, null when never or unreadable); the school practice type is `profile.practiceType`, no column. Counselor-only: `GET /students/:id` and `/me` don't carry it. Test: `test/unit/rosterActivity.test.ts`.
 - **The questionnaire fills the record** (`20261023010001`-`04`). The
   onboarding questionnaire saves `profiles.profile.intakeAnswers` (`PATCH
   /auth/me`, the profile bounded at 300,000 bytes measured after the merge,
@@ -1264,6 +1818,69 @@ the database (`20261010*`):
   task `complete` (the guard trigger). `GET /invites/building` lists
   invitations with `confirmed_at` null, each request with its status, files,
   answer and AxIS's read.
+- **A counselor can add a student's documents before the student joins** (`20261124000008`;
+  `lib/invitationDocuments.ts`, `routes/invites.ts`). An invitation is the only record of a new student until they
+  accept (no `profiles` row, no student folder), so files are **staged against the invitation**:
+  `invitation_documents` (counselor-owned RLS, approval gate; no anon grant). The browser uploads to
+  `student-documents` at `<counselor id>/<invitation id>/<ts>-<name>` (the first segment is the uploader's own id, which
+  the bucket policy already accepts) and registers it with `POST /invites/:id/documents { storagePath, filename, kind?,
+  title?, mimeType?, sizeBytes? }` (counselor only; the path must be exactly that shape, no SVG/HTML, `assertPathClaimable`,
+  500 a day, at most 50 per invitation; 409 `invitation_accepted` once they have joined, so the app switches to the
+  student's own Files routes; 409 `invitation_closed` for a revoked one). `GET /invites/:id/documents` lists,
+  `DELETE /invites/:id/documents/:docId` removes the row and the object. `GET /invites/building` adds `documentCount`
+  (staged files on a pending invitation; 0 once accepted). **On accept** the trigger `invitation_documents_on_accepted`
+  (SECURITY DEFINER, after update on `invitations`, the pipeline-contact trigger's pattern) calls
+  `ensure_student_folder`, files each staged row as a `documents` row in it (owner and uploader the counselor, `source
+  'upload'`; financial, IEP/504 and counselor-only kinds are kept out of AI and not queued for extraction, the rest are
+  queued), and deletes the staged rows; the object never moves. **A resend or a second send** revokes the pending
+  invitation and inserts a new one, and `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`) only
+  from the Resend's own invitation (`POST /invites/:id/resend` passes `resendOf`) or from a replaced invitation whose
+  name and the new one's are both non-blank and equal under `sameStudentName` (`stagedDocumentSources`, the rule the
+  info carry below uses). Otherwise they stay on the revoked invitation (bug sweep 2026-11-28, A1): parents often share
+  one address, and a sibling invited there later (a different name, or none) must never receive another child's
+  transcript or IEP/504. The supersede returns each replaced row's `full_name` for this.
+  **The student guard** `private.documents_guard_student_restricted` is redefined in the same migration to hold only the
+  `authenticated` and `anon` roles: `accept_invitation` runs in the STUDENT's session, so without that the trigger's own
+  insert was refused (it queues extraction and files restricted kinds under the counselor). Not in `REQUIRED_SCHEMA`;
+  without the file the routes answer 503 `invitation_documents_unavailable` (`invitationDocumentsReady`) and
+  `documentCount` reads 0. **Not done:** staged files of a revoked or dismissed invitation stay in Storage (a sibling's
+  case above leaves them there too, and a later invite or Resend replaces only a still-pending invitation, so it never
+  brings them back); nothing creates essay or activity rows from them. Tests: `test/unit/invitation-documents.test.ts`,
+  `test/integration/invitation-documents.test.mjs`.
+- **A counselor can fill in a student's info before the student joins** (`20261127000001`; `lib/invitationInfo.ts`,
+  `routes/invites.ts`). `invitations.info` (jsonb, `{}` by default, a check keeps it an object with `pg_column_size(info) <= 40000`) holds
+  what the info card would, keyed by `infoPatchSchema`'s camelCase keys minus `gradYear` (that is `invitations.grad_year`)
+  plus `highSchoolId` and `privateNote` (4000). The app writes it only through the API's routes, but a counselor's own client could technically write the column
+  (`grant update (info)` to `authenticated`, nothing for `anon`; a student can't read it); it is bounded by the
+  40000-byte check and the accept trigger tolerates garbage. The counselor's data export (`/account/export`) reads
+  invitations with `*`, so it now includes `info` (the counselor's own data). `GET /invites/:id/info` answers the card's shape
+  (`draftInfoView`: what a draft can't know is empty) and `PATCH /invites/:id/info` (body `draftInfoPatchSchema`, strict;
+  a null or "" clears a key; `highSchool` is matched to the catalog on every patch that carries it; a patch that
+  touches a GPA, the scale or the birthday is checked against the stored draft with the patch on top and refused 400
+  when the student's tables would refuse it: `draftValueProblem`, the GPA range, `gpaOverScale` in the card's words, and
+  "Birthday must be between 1980 and 2030.") merges through
+  `merge_invitation_info`, one atomic RPC, so two quick edits to different fields lose neither. 404 for another
+  counselor's invitation, 409 `invitation_accepted` ("They've joined, so their details live on their own page now.";
+  GET still answers) or `invitation_closed` (revoked, or any status but pending), and 503 `invitation_info_unavailable` before the
+  migration; `GET /invites/building` adds `infoCount` (the key count, 0 for `{}`), **absent before the migration**, which
+  is how the app knows to keep linking the card to the old page. **On accept** the trigger `invitation_info_on_accepted`
+  copies it into the student's record **filling blanks only**, a value the student already has is never overwritten,
+  in five destinations (profile phone and school, `student_personal_details`, `student_academics`, the primary parent,
+  the private note; the three GPA columns fill together and only when all three are blank, a scale alone counting as
+  a GPA on file, while SAT, ACT, rank and rigor fill one by one), each in its own sub-block that warns with the destination, the invitation id and the sqlstate
+  only (never a value: a minor's birthday) and never blocks accepting; `high_school_id` only when the student's school is
+  also blank; the parent is inserted when the student has none and the draft has an email or phone (a parent name alone
+  is NOT copied, `guardians` needs one of them), as counselor-added with alerts on, which the guardians guard would
+  otherwise undo (it sees the accepting student as the adder), so the trigger sets `meridies.axis_restore`
+  transaction-locally around that insert. **A resend or a second send** carries it
+  (`carryInvitationInfo`, called by `insertInvitation` after `moveStagedDocuments`; `pickInfoToCarry` is the rule) only
+  from the Resend (`POST /invites/:id/resend` passes `resendOf`) or from a superseded row whose name and the new one's are
+  both non-blank and equal under `sameStudentName`; otherwise it stays on the revoked row and is NOT copied, because parents
+  often share one address and a sibling invited there later (a different name, or none) must never receive another
+  child's details. The old row keeps its copy; best effort, never throws, logs the error code only. **Deploy order:**
+  migration first is the recommended order, either order is safe; not in `REQUIRED_SCHEMA`, and without the file the routes answer 503, `infoCount` is absent and
+  nothing else about invitations changes (the carry issues its select, which fails with 42703 before the migration, and then returns quietly). Tests:
+  `test/unit/invitation-info.test.ts`, `test/integration/invitation-info.test.mjs`.
 - **Setup steps clear themselves** (`lib/studentSetup.ts`). For a confirmed
   student, `GET /work-items?includeDerived=true` adds `origin: "setup"` rows
   (GPA & scores, strength profile, recommend colleges, activities, guardian,
@@ -1347,8 +1964,12 @@ the database (`20261010*`):
   (`runWebResearch` on `DISCOVERY_MODEL`, module `college-research`, the school's name and town only, no
   student) keeps a URL only when it was cited, seen in the run, reads as a profile, and `checkLink` says
   ok. A catalog school stores it (an empty field only) and `profile_lookup_at`, so a school with no
-  profile isn't searched again for 30 days. 5 an hour per user plus the daily AI quota. A school not in
-  the catalog gets the link back, unstored. Before the migration nothing is remembered.
+  profile isn't searched again for 30 days. 5 an hour per user plus the daily AI budget, a student's at the
+  student limits (`AI_STUDENT_DAILY_*`). A student needs an approved counselor (403 `counselor_not_connected`,
+  `assertAiAllowed`); it is not one of the "Let students use AI tools" switch's tools. A school not in the
+  catalog gets the link back, unstored in the database, and this process remembers the answer (found or not) by
+  the folded name and town for the same 30 days (at most 2,000 schools, lost on restart), so a repeat, by anyone,
+  runs no new search (sweep 2026-11-28, X2). Before the migration a catalog school is not remembered.
 - **Settings is the display name and the theme** (`PATCH /me/settings`). The
   theme defaults to `light` (`20261013000001`); "Device" (`system`) is a
   choice, never the default.
@@ -1382,23 +2003,38 @@ the database (`20261010*`):
 
 ### Students' AI tools (`20261111000020`-`22`)
 
-A student can run Build College Lists, Narrative Coherence, Activities Build and the scholarship Ask box, each the
-counselor's tool with small changes, **only while their practice has switched "Let students use AI tools" on**.
-Decided 2026-11-07 (Brandon), and it replaces the older position that kept students off these tools (the "essay
-restriction" below still holds: nothing here writes essay prose).
+A student can run Build College Lists, Narrative Coherence, Activities Build, the scholarship Ask box and the
+questionnaire's AI fill, each the counselor's tool with small changes, **only while their practice has switched "Let
+students use AI tools" on**. Decided 2026-11-07 (Brandon), and it replaces the older position that kept students off
+these tools (the "essay restriction" below still holds: nothing here writes essay prose).
 
 - **The switch** is `practice_settings.student_ai_tools`, **off by default** (a practice with no row, and every
   existing row, reads off). `lib/practiceSettings.ts` reads it for a student fail-closed (`studentPracticeSettings`:
   no counselor, an unapproved counselor, a read error or an older `my_practice_ai_settings()` all read off), and
   retries its select without the column when the migration isn't applied. `assertAiAllowed` holds a **student** on
-  the four tool modules (`narrative-coherence`, `concierge`, `college-list`, `scholarship-match`: `STUDENT_TOOL_MODULES`),
-  never a counselor; `requireStudentAiTools` / `assertStudentAiTools` gate the routes that spend no model call
-  themselves; `GET /me/ai-tools` answers `{ enabled }` for the app (never an error). Only a firm owner/admin or a solo
-  counselor changes it (`PATCH /settings/privacy { studentAiTools }`).
-- **A lower cap.** A student's daily limits are `AI_STUDENT_DAILY_CALLS` (40) and `AI_STUDENT_DAILY_USD` ($1);
-  `runStructured` passes the caller's role to the budget (`BudgetSubject.role`), so no DB change. The monthly limits and
-  the company ceiling are shared, so many students can still use up the day's ceiling: that is why the switch is off by
-  default. (A combined student-pool line would be the real protection if it is ever on by default.)
+  the five tool modules (`narrative-coherence`, `concierge`, `college-list`, `scholarship-match`, and since
+  2026-11-28 `intake-fill`, `POST /me/intake/fill`, which only the student's onboarding and profile-questions pages
+  call: `STUDENT_TOOL_MODULES`), never a counselor; off is 403 `student_ai_tools_off`. `requireStudentAiTools` /
+  `assertStudentAiTools` gate the routes that spend no model call themselves; `GET /me/ai-tools` answers
+  `{ enabled }` for the app (never an error). Only a firm owner/admin or a solo counselor changes it
+  (`PATCH /settings/privacy { studentAiTools }`).
+- **No approved counselor, no AI** (sweep 2026-11-28, X2/A9). For a student, `assertAiAllowed` reads the practice on
+  **every** module, not only the gated ones: no counselor, an unapproved or revoked one, or a read that failed is 403
+  `counselor_not_connected` ("Your counselor needs to connect first..."), so a self-registered student spends nothing
+  (the school profile lookup, Profile Update and every other ungated module included). A student of an approved
+  counselor still runs the ungated modules (Profile Update, the school profile lookup) whatever the switch says. A
+  counselor's ungated modules read nothing new. `POST /ai/essay-advice` is counselor-only (`requireRole`): no student
+  screen calls it, and its prompt is written for the counselor.
+- **A lower cap.** A student's daily limits are `AI_STUDENT_DAILY_CALLS` (40) and `AI_STUDENT_DAILY_USD` ($1). Every
+  model call a request makes picks its budget subject through `userSubject(userId, role)` (`lib/aiBudget.ts`):
+  `runStructured`, `streamChat`, web research (`researchSubject`), AxIS (`lib/axis/llm.ts`) and the meeting summary's
+  test double. Only a counselor gets the counselor's limits; any other role gets a student's. A job acting for a
+  counselor with no request (`runStructuredUnattended`) keeps `{ userId }`, the counselor's. No DB change.
+  `test/unit/ai-gate-callsites.test.ts` fails on a bare `reserve({ userId ... })`. (Before 2026-11-28 web research
+  passed no role, so a student's school-profile lookup, Sonnet with web search, was charged at the counselor's $10 and
+  300 calls a day.) The monthly limits and the company ceiling are shared, so many students can still use up the
+  day's ceiling: that is why the switch is off by default. (A combined student-pool line would be the real protection
+  if it is ever on by default.)
 - **Build College Lists.** `GET /colleges/list-builder/{schools,defaults}`, `POST /colleges/list-builder` and
   `POST /ai/college-list-chat` accept a student (`requireRoleIn("counselor","student")` + the switch; `resolveStudentId`
   pins them to themselves); `explain` and the alumni-outcome notes stay the counselor's. `POST /colleges/list-builder/add`
@@ -1504,6 +2140,13 @@ in the same folder is never touched. **Reads:** `avatar_url` is never returned r
 add `avatarEditable`. Without the service key or the bucket the routes answer 503 `avatar_unavailable` and reads show no
 photo. Tests: `test/unit/student-avatar.test.ts`.
 
+**A counselor's own picture** (`routes/counselorAvatar.ts`; app Settings › Customize). Same storage and rules, no id in the
+address: `POST /profile/avatar/upload-url` and `PUT /profile/avatar` (`requireRole("counselor")`, so a pending counselor
+is refused like everywhere else), the folder is the caller's own id, and the write runs on the caller's own client.
+`GET /auth/me` already signs the caller's `avatar_url`, and now sends `avatarEditable: true` to a counselor, which is how
+the app knows the routes exist (an older API sends none, so the control stays hidden). Without the service key or the
+bucket the routes answer 503 `avatar_unavailable`.
+
 ### Calendar: internal deadlines, test dates and the subscribed feed (`20261111000002`)
 
 **More on the feed** (`lib/calendarFeed.ts`). Besides the school's deadline (`college:<row>`), a college list row's
@@ -1513,8 +2156,53 @@ filter and hand-entered dedupe as the school's, and the same `ref` (the row id),
 student's `student_academics.planned_test_date` is a `milestone` `test:<student>` of pseudo-type `test` (like
 `personal`: not a `FeedKind`, since `calendar_event_type_assignments.event_kind` is check-constrained), titled
 "Planned test date", detail the status (Scheduled, Prepping, Retaking), skipped when `test_status` is `taken` or
-`test-optional`. Both show on the counselor's calendar (whole or one student) and the student's own. Pure parts:
+`test-optional`. Both show on the counselor's calendar (whole or one student) and the student's own.
+`practice: true` marks a practice event (`calendar_events`): the counselor's own to move, and also on the shared events in
+a student's feed, so a client gates dragging on role as well. `seriesId` (a meeting's or practice event's repeating series,
+null for a one-off) is there only once `20261129000003` is applied: the meeting select names `series_id` only after
+`seriesReady()` (`lib/seriesSchema.ts`, a zero-row probe: ready kept, missing rechecked after 30 s) sees the column, because
+an explicit select naming it earlier is a 42703 and a 500 for every counselor's calendar; a practice event reads `select *`
+and carries it when its row has the key. Pure parts:
 `collegeFeedItems`, `testFeedItems`. Tests: `test/unit/calendar-feed.test.ts`, `test/integration/calendar-feed.test.mjs`.
+
+**Repeating series** (`20261129000003`; `lib/recurrence.ts`, `lib/seriesSchema.ts`, `lib/seriesInvites.ts`, the
+`/series` routes in `routes/meetings.ts` and `routes/calendar.ts`). A repeating meeting or practice event is ordinary rows,
+one per occurrence, sharing a nullable `series_id` (an id the API mints; it names no table, null is a one-off). There is
+no recurrence rule stored and no master row: every occurrence is edited, moved, held or deleted like any meeting.
+`POST /meetings/series` (counselor, 20 a minute) takes a meeting's fields with `date`, `startMinutes`, `durationMins`,
+an IANA `timeZone` and `repeat: { preset: daily | weekdays | weekly | biweekly | monthly, count (2-52) | until }`; every
+occurrence starts at the same wall-clock time in that zone (across a DST change) and ends `durationMins` later. Limits
+(`MAX_SERIES` 52, `MAX_SERIES_WITH_LINKS` 12 with `createConference`, `MAX_SPAN_DAYS` 366) are a 400 in words, never a
+silent truncation. All or nothing: provider events first, then ONE insert and the attendee rows; any failure deletes what
+was made. With calendar links the provider calls stop after 45 s (`SERIES_PROVIDER_DEADLINE_MS`): everything made is
+deleted and the answer is 503 `calendar_slow` ("Calendar is slow, nothing was booked. Try again with fewer meetings or
+without a calendar link."). The app must not auto-retry a failed series create and must refetch before reporting
+failure (a create the app gave up on may still have finished). `PATCH /meetings/series/:seriesId { anchorId, scope: following | all, timeZone, notifyAttendees?, patch }`
+changes the anchor and every later row (`following`) or every upcoming one (`all`), per row through `applyMeetingPatch`
+(the same code as `PATCH /meetings/:id`): a move shifts each row by the anchor's wall-clock change (days, minutes), so a
+row moved by hand keeps its offset; an end sets one length; `patch` takes only title, agenda, location, startsAt,
+endsAt, and at least one of them (mode, link, status, attendees, guardians and the invite switch are per meeting: a 400). Held,
+no-show, cancelled and past rows are never touched and counted in `skipped`; a row that fails is left as it was and listed
+in `failed` (`{ id, date, message }`) with the answer still 200. `DELETE /meetings/series/:seriesId?anchorId&scope&timeZone`
+deletes the same rows (attendee rows cascade). Practice events: `POST /calendar/events/series` (`startMinutes: null` makes
+all-day rows), `PATCH` / `DELETE /calendar/events/series/:seriesId` the same scopes on the caller's own rows (`all` from
+today in `timeZone`; an all-day row only has its date shifted). Another counselor's series is a 404, a student 403.
+**One series change is one invite round** (`lib/seriesInvites.ts`): one email per recipient (the students attending,
+guardians when invited, the counselor's copy) listing every affected date, charged once to `meeting-invites:<owner>` for a
+create or an update and never for a cancel, so a 12-row series doesn't email a family 12 times or spend 12 of the 60 an
+hour. The safe variant, until a real-inbox test of multi-event invites: only the create attaches a file (ONE .ics,
+`METHOD:PUBLISH`, a VEVENT per occurrence with its own UID and SEQUENCE, no ATTENDEE); an update and a cancel are
+text-only lists of the changed or cancelled dates ("change them there: your calendar keeps the old times until you do").
+An update tells only about still-scheduled rows whose family-visible fields changed; `ics_sequence` is the trigger's, so
+it rises only on changed rows. **The `series_unavailable` convention:** every series route asks `seriesReady()` first and
+answers 503 `{ code: "series_unavailable", error: "Repeating events aren't switched on yet." }` until the column exists;
+the feed then leaves `seriesId` out. **A meeting's own answers carry it too**: `GET /meetings`, `GET /meetings/:id` and the
+POST/PATCH answers (all `select *` through `toMeeting`) return `seriesId` (the series id, or null for a one-off) when the row has a
+`series_id` key and no key at all before the migration, so the app's meeting modal can offer the series scope (it opens every
+meeting through `GET /meetings/:id`, not the feed). **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests:
+`test/unit/kpi-meeting-dto.test.ts` (the `seriesId` cases), `test/unit/recurrence.test.ts`, `series-schema.test.ts`, `series-invites.test.ts`, `meetings-series-route.test.ts`,
+`meetings-series-scope-route.test.ts`, `calendar-series-route.test.ts`, `meetings-patch-characterization.test.ts`;
+`test/integration/meeting-series.test.mjs` (emails counted per recipient in `message_deliveries` and Mailpit).
 
 **Subscribing** (`routes/calendarIcal.ts`, `lib/calendarIcal.ts`, `buildFeedIcs` / `feedIcsEvents` in `lib/ics.ts`).
 `POST /calendar/ical` (counselor, 10 an hour) makes the feed URL, or replaces it (the old one stops at once), and
@@ -1638,7 +2326,9 @@ scholarship is a `scholarship_matches` row: `POST /aid/scholarships` adds one by
 once awarded: winning with no figure assumes the amount applied for, any other outcome clears it), `deadline`
 and `requirements` (`[{ id, label, done }]`). "Applying to N" is `student_personal_details.colleges_planned`
 (`collegesPlanned` on the info routes). `GET /overview/student-summaries` adds `gradYear`, `collegesPlanned`,
-`applying`, `results` and `scholarships` per student. `lib/resultsAvailability.ts` turns a missing column into
+`applying`, `results` and `scholarships` per student, and `recommendations` (`{ planned, done }`: the student's
+`deliverables` of kind `recommendation`, and how many are `complete`; the card's "Recs" stat, no migration, the app
+treats it as optional). `lib/resultsAvailability.ts` turns a missing column into
 `503 college_results_unavailable`; the summaries read the new columns separately so they degrade, never fail.
 `scholarships.awards` is what the Overview's per-student dropdown shows, and it is detail only (a failed read leaves it
 empty, never fails the page): `won` is the tracker's awarded rows by name (`{ name, cents }`; the tracker stores no
@@ -1647,6 +2337,36 @@ school and no per-year figure, so neither is claimed) and `bySchool` is one row 
 (what the manual award-letter form saves: a total and no line items, and what the comparator uses), else its scholarship
 line items added up; a letter with one scholarship line is named by it, otherwise "Scholarships". Grants and zeros are left
 out. The two lists are never added together and `wonCents` is still the tracker's alone. At most 25 of each per student.
+
+### Application rounds and official deadlines (`20261126100002`; `lib/officialDeadlines.ts`)
+
+A school on a student's list is applied in one round, `student_colleges.round` (ED, ED2, EA, REA, SCEA, RD, rolling,
+priority; the board's round badge, student and counselor both pick it), and that round's date is
+`student_colleges.deadline` (the board's "Due", typed by hand when Meridies has no date). `custom_deadline` is the
+counselor's own earlier date and is not the round's.
+
+- **Official per-round dates live in ONE place: `public.college_round_deadlines`**, one row per (college_id,
+  admission_cycle, round): `deadline` (a real date with its year), `source_url` (required: the page it was read on),
+  `evidence` (the sentence that states it, at most 300 characters), `checked_at`. The cycle is `currentCycle()`'s key
+  ("2026-2027", turning over August 1, the same as `college_supplements`). **A scraper or a curated load writes here
+  with the service role, upserting on the primary key** (`on conflict (college_id, admission_cycle, round) do update`);
+  no client writes it. The database refuses a round outside the list, a cycle that isn't two years in a row, and a
+  date outside its cycle (July 1 of its first year to August 31 of its second), so last year's page can't be filed
+  as this year's. Every signed-in user reads it (the auto-fill runs as the caller); the approval gate is attached.
+- **Where a date comes from** (`knownDate`): the official row for this cycle, else the catalog's curated summary
+  (`colleges.deadlines`, "Regular Decision": "Jan 5", `catalogDeadline`), else nothing. `college_site_info.deadlines`
+  ("Look up info & photo", model-read) is never used for it.
+- **Adding a school** (`addToList`: POST /application/college-list, the list builder, accepted recommendations)
+  fills the round's date. **Changing the round** (PATCH /application/college-list/:id, AxIS's `college_list.update`,
+  whose undo puts the old date back) without a date in the same body follows `deadlineAfterRoundChange`: the new
+  round's known date replaces whatever was there, a typed date included; with none known, a date that was filled in
+  for the old round is cleared and a typed one stays; picking the same round again only fills an empty date. A school
+  typed in by hand has no dates on file, so its typed date never moves.
+- **GET /application/essays** `colleges` carry `round`, `deadline` and `status` (`toEssayCollege`), for the Essays
+  section's "ED · Nov 1" and "Next deadline" in the app; never the counselor's date, fit or notes.
+- **Deploy order: either.** Before the migration every read answers "no official dates" (remembered five minutes)
+  and the curated summary fills as before; not in `REQUIRED_SCHEMA`. Tests: `test/unit/round-deadlines.test.ts`,
+  `test/integration/round-deadlines.test.mjs`.
 
 ### Past students (`GET /alumni/analysis`, no migration)
 
@@ -1833,8 +2553,10 @@ distance, size, control, admit rate, test policy, net price at an income band,
 majors, HBCU/HSI/women's/religious, setting, fit) and pages. Fit
 (reach/target/likely) is `studentOdds` in SQL and is labelled a Meridies
 estimate. `GET /colleges/search` keeps its array response; the total and next
-cursor are the `X-Total-Count` / `X-Next-Cursor` headers. No embeddings: the AI
-rule is Anthropic only.
+cursor are the `X-Total-Count` / `X-Next-Cursor` headers. Search uses no
+embeddings. (`college_opportunities.embedding`, `vector(384)`, since
+`20261119000001`, is filled by the in-process model in `lib/embeddings.ts`, the one
+exception to the Anthropic-only rule; see "List-builder learning".)
 
 ### Resource library and curated datasets
 
@@ -1916,8 +2638,8 @@ scripts/ingest/events-csv.ts --file <csv> [--dry-run]` (columns in
 `hub_events` accepts, a file with one bad row loads nothing, and a
 `college_unitid` must already be in the catalog. Rows become Meridies-wide
 listings (`created_by` and `firm_id` null), which every approved counselor
-sees. `hub_events` has no unique constraint, so the loader matches on the
-natural key (name, host, start_date), trimmed and ignoring case, among
+sees. The loader matches on the natural key (name, host, start_date),
+trimmed and ignoring case (the `hub_events_meridies_key` unique index), among
 Meridies-wide rows only: a re-run updates in place, never duplicates, never
 touches a counselor's own listing, and deletes nothing. A URL is not the key,
 because a recurring webinar shares one page across dates. Renaming an event in
@@ -1925,7 +2647,15 @@ the file inserts a new row; remove the old one by hand. Service role from env.
 Optional `audience` column: `counselor | student | everyone`; blank means
 everyone for an info session, tour, virtual visit or open house, counselor
 for the rest. Loaded rows are `source = 'csv'`, and a curated row always wins
-over a discovered one with the same key.
+over a discovered one with the same key. Every row must cite its
+`source_url` (the organizer's page or PDF the dates were read on) and
+`checked_on` (YYYY-MM-DD, not in the future); they land in `source_url` and
+`last_verified_at` (no migration: discovery added both columns), and a row
+without them fails the file. The checked-in season file is
+`scripts/ingest/data/events-2026-27.csv` (93 verified rows: counselor
+conferences, workshops and webinars, plus NACAC and NEACAC college fairs with
+audience `everyone`); how to add rows is in `scripts/ingest/data/README.md`.
+
 
 **Events Hub discovery** (`lib/eventsDiscovery.ts`, `20261021000001`) finds
 colleges' own upcoming events, so the hub isn't empty and students get real
@@ -2206,6 +2936,95 @@ there).
   documented shapes (see its README), and the cron route is only tested for
   401 and 409.
 
+### College features ingest (`20261124000007`; `lib/ingest/collegeFeatures.ts`, `siteCrawl.ts`, `collegeFeaturesRun.ts`)
+
+Reads colleges' own websites once and fills `college_core_features` and `college_opportunities`. A script, not a
+route or a cron: `npm run ingest:features -- --limit 20` (the most-listed colleges across every roster,
+`topRosterColleges` in `lib/rosterColleges.ts`) or `-- --college <id,...>`; `--dry-run` crawls and extracts and writes
+nothing to the catalog; `--force` re-reads pages whose text hasn't changed; `--concurrency N` (default 3, at most 8).
+Needs the service role key, `ANTHROPIC_API_KEY`, and `20261119000001` + `20261124000007` (it refuses to start
+without them, naming both). A real run holds the `college-features` job lease (6 hours), so two can't overlap.
+
+- **Crawling** (`siteCrawl.ts`; every fetch is `lib/links.ts`). robots.txt per host (RFC 9309): the group naming
+  `Meridies-LinkReader`/`meridies`, else `*`; longest rule wins, Allow on a tie, `*` and `$` matched with `indexOf`
+  (no backtracking). Missing (404/410) allows all; refused, 5xx or unreachable allows nothing and the college reads
+  `blocked`. Crawl-delay is honoured up to 30 s (more: `blocked`). One request a second per host (`HostThrottle`,
+  `www.` and the bare name one host), redirect hops included, through `beforeRequest`, which also refuses a hop off
+  the school's domain (`onSchoolDomain`) before it is sent. Pages come from robots.txt's Sitemap lines, else
+  `/sitemap.xml` (one level of sitemap index, at most three children, never news/events/people), then the home
+  page's links when the sitemap gave too few. They are picked by whole words in the path and link text over six
+  topics (academics/majors/programs, research, honors, co-op/internships, study abroad, centers/institutes), one of
+  each first; news, events, people, admissions, giving, graduate/professional schools, files, dated and long-slug
+  paths are skipped. Up to 10 pages read (16 tried). Text is the page's `<main>` without nav/footer/aside
+  (`extractMainText`), cleaned (`cleanPageText`) and hashed (sha256 of the cleaned text, never the HTML).
+- **Skipping.** `college_source_pages` (service role only) keeps each page's URL, hash, length and fetch time. A page
+  whose hash matches is not sent to the model; a college with no changed page costs no call (`unchanged`). Pages
+  under 200 characters are never sent. The hashes are written last, so a run that fails part way re-reads them.
+- **Extraction.** One Haiku call per college with changed pages (`FAST_MODEL`, module `college-features`, the
+  `college-features` system budget of 1,500 calls a month plus the company line; an `ai_runs` row per call, no
+  actor). Pages go in as `<page url>` blocks, each cut to 6,000 characters and defanged, with the untrusted-content
+  rule. The request is data (`buildExtractionRequest`) and the answer is grounded apart (`groundExtraction`), so the
+  live call can become a Message Batches entry (`toBatchRequest`, `custom_id` = college id) without touching either.
+  The call runs at temperature 0 (`EXTRACTION_TEMPERATURE`; the first run varied a lot between runs without it). Haiku
+  4.5 takes it on the API version SDK 0.x sends; **remove it before moving to `@anthropic-ai/sdk` 1.0.0** (API version
+  2026-10-21 refuses `temperature` on every model) or to a Claude 4.7+ / Haiku 5.5 model. `runStructured` /
+  `runSystemStructured` send `temperature` only when a caller sets it and only on the forced-tool path
+  (`structuredRequest`: a thinking model such as Sonnet 5.5 refuses it, so it never gets one); this job is the only caller.
+- **Grounding** (dropped and counted, never repaired): a feature key not in `CORE_FEATURES`, a category not in
+  `OPPORTUNITY_CATEGORIES`, a value outside 0-1, a `source_url` that isn't a page read this call, a quote that isn't
+  on THAT page (`quoteIsOn` from `lib/collegeSiteInfo.ts`: 12+ characters after folding case, quotes, dashes and
+  spaces), a quote that is only a heading (`quoteIsHeading`, `headingOnly`: under three words, or up to eight
+  capitalised words with no figure, like CMU's study_abroad 0.5 on "Study Abroad"), a feature quote without that
+  feature's topic words (`quoteIsOnTopic`, `offTopic`: a double-major sentence isn't about required courses; both
+  checked before duplicates, so an on-topic second answer for a key still counts), an opportunity name not on its
+  page, an opportunity that isn't for undergraduates (`notUndergraduate`: the model's required `audience` other than
+  `undergraduates`, or a name that says so for certain, `nameIsNotUndergraduate`: graduate and professional schools
+  and degrees, "BC Law"-style college-plus-school names, a single course ("Introduction to Wines", a course code),
+  faculty seminars and development, K-12, pre-college and teachers; a name holding "undergraduate" or "bachelor", or
+  starting pre-law / pre-med, is never caught; a public venue such as "Lawrence Hall of Science" has nothing in its
+  name to check and rests on `audience` and the prompt; a missing or unknown `audience` is `invalid`), an
+  opportunity quote that is only its name, or its name plus its acronym (`quoteIsOnlyName`, `nameOnlyQuote`: a
+  directory listing such as a research-units page says nothing about what it offers, so a description written from
+  it is a guess), an opportunity quote that doesn't name it (`quoteNamesOpportunity`, `quoteNotAbout`: no word of its
+  own name outside generic ones (program, center, research...) and the college's own name, nor its acronym; a name
+  of generic words only must be in the quote whole; "Located here: Anthropology, Archaeology" doesn't name the
+  Archaeological Research Facility), a description holding a figure its page doesn't (`figures`), and duplicates
+  (first per key; opportunities by normalized name, at most 40). The script prints each college's non-zero drop
+  counts. Descriptions are cut to two sentences
+  and 400 characters. A feature the pages don't speak to is not written: unknown stays unknown (null is never
+  written by this job). The quote proves the words are on the page, not that the value is right: a value is the
+  model's reading.
+- **Storing.** Features upsert on (college, key). A stored feature **whose source page the model read this run** and
+  that the run didn't confirm (left out, or dropped by a check) is deleted at once (`planFeatures`, `featuresCleared`
+  in the report): one value matching reads as fact, so it doesn't wait for a second miss the way an opportunity does;
+  confirmed from another page it is upserted instead. Opportunities match the college's rows by `opportunityKey`
+  (case, accents, punctuation, "&"/"and", a leading "the" folded): seen -> fields and `last_seen_at` updated, `active`
+  true, `missed_runs` 0; new -> inserted; an active row not found **whose source page the model read this run** ->
+  `missed_runs` + 1, and the second miss in a row (`MISSES_TO_DEACTIVATE`) sets `active = false`; an active row whose
+  name this run judged not for undergraduates (`notForUndergraduates`) -> `active = false` at once, whatever page it
+  was on. A row on a page not read (unchanged, or no longer picked) isn't touched. No opportunity row is deleted.
+  New or changed rows are embedded
+  ("name: description", `lib/embeddings.ts`, 16 a batch); `content_hash` is the sha256 of that text and is set only
+  with a vector, so an embedding failure stores the row without one and the next run that sees it embeds it.
+- **Yield report.** Printed at the end and written as one `ai_runs` row (module `college-features`, `input.kind`
+  `run-summary`, the per-college lines and totals in `output`, total tokens): per college pages fetched and read,
+  text characters, features found and cleared, opportunities found, new/seen/missed, tokens. Low yield is flagged
+  (`lowYieldReason`): pages averaging under 500 characters, a home page with almost no links, or nothing extracted;
+  usually a JavaScript-rendered site, which this job doesn't render (no browser). The run stops on an AI budget
+  refusal (429) or three failed colleges in a row; the rest read `stopped`, exit code 2.
+- **Known limits.** The topics don't target student-life pages, so `greek_life`, `athletics_culture` and
+  `residential` will mostly stay unknown. A partial re-read sends only the changed pages, so a feature is re-judged
+  from them alone (the newest quote wins). An opportunity whose page drops out of the picks is never marked missed.
+  A model that omits a real program on two re-reads of its page in a row deactivates it until it is seen again, and
+  one that omits a real feature on one re-read clears it until a re-read finds it. Clearing and switching off need
+  the page re-read: an unchanged page isn't, so clean up after a rule change with `--force`; a program the new rules
+  make the model leave out still takes two forced runs (a program it still reports but the code rejects as not for
+  undergraduates goes on the first).
+- **Deploy order:** either; the job is the only reader. Not in `REQUIRED_SCHEMA`. Tests (fixtures, no network):
+  `test/unit/college-features.test.ts` (grounding, who an opportunity is for, the upsert diff and feature clearing
+  over runs, skipping, dry run, stopping, robots,
+  sitemaps, picking, main text, the throttle and the crawl on a fake site).
+
 ### Catalog data: yearly refresh
 
 | When | Source | Who | How |
@@ -2214,6 +3033,7 @@ there).
 | Weekly (cron) | Library links | automatic | `POST /internal/resources/link-check` |
 | Weekly (cron) | Colleges' upcoming events and visit pages | automatic | `POST /internal/events/discover` |
 | Monthly (cron) | Campus photos (Wikimedia Commons via Wikidata) | automatic; the team edits the picks CSV | `POST /internal/ingest/college-photos` |
+| By hand, when roster lists grow (a re-run skips unchanged sites) | Colleges' own pages: core features and opportunities | engineer | `npm run ingest:features -- --limit N` |
 | When NCES publishes (usually late summer) | IPEDS Admissions (`ADM<year>.zip`) | engineer | `scripts/ingest/ipeds-admissions.ts --year <year>` |
 | August | Common App requirements grid (new cycle) | counselor team compiles, engineer loads | `curated-csv.ts --dataset requirements` |
 | August–October | UC application, Cal State Apply (dates, requirements) | counselor team | `requirements`, and update the library rows' `opens_on`/`closes_on`/`cycle` in a migration |
@@ -2273,14 +3093,55 @@ Migration `20261114000001_web_push.sql`, `src/lib/push.ts`, `src/routes/push.ts`
 503 `push_unavailable`, the sweep does nothing. **What a lock screen shows is generic by kind, never a title or body**
 (they can name a student or quote their work); making names opt-in is a practice setting that is not built. Only approved
 counselors are pushed; 404/410 devices are deleted; a notification over an hour old is marked handled without a push; more
-than three for one person in a run become one summary. Not done: per-event toggles, the due-tomorrow student reminder and
-meeting-starting-soon pushes (their own sources, not notification rows).
+than three for one person in a run become one summary. A row the person already read in the app is marked handled
+without a push. A row with `push_after` waits until then, and its hour counts from then (below). Not done: per-event
+toggles, the due-tomorrow student reminder and meeting-starting-soon pushes (their own sources, not notification rows).
+
+### Student updates (`20261126100001`, no route code)
+
+A student's OWN change tells their counselor (`profiles.counselor_id`, approved only): adding or removing an activity
+or an award (`group_key` `activities`), adding or removing a college on their list (`colleges`), moving a college between
+Reach / Target / Safety (`college-fit`), and adding a file (`files`: a `documents` row the student uploaded or brought in
+from Drive). Triggers decide it, so every route and direct PostgREST write is covered: "own" is `auth.uid()` = the
+student at trigger depth 1, so a counselor (and AxIS working for one), a parent, the service role (imports, caseload
+transfer, the server's fit tag on a list-builder add) and rows another trigger writes (the onboarding questionnaire's
+activities, a counselor's staged files filed on accept) tell nobody. **One bell row per (counselor, student,
+`group_key`) while it is open** (neither pushed nor read; a unique partial index, `notifications_open_group_idx`): a
+further change updates it in place (`kind` `student-update`, `urgency` low, `group_detail` keeps the counts and up to 10
+names a side; title "Maya added 3 colleges: Duke, NYU, Cornell" or "Maya added 2 activities and removed 1", the body the
+names the title had no room for; `created_at` moves to the latest change so the bell shows it as new). A row with nothing
+to name it by yet is counted, never named with a stand-in: the Application page's sheets add a blank activity or honor
+and fill it in afterwards, so that add reads "Maya added 1 activity". `push_after` is 20
+minutes after the latest change, so the phone buzzes once ("A student updated their profile."), 20 quiet minutes after
+the last change; once pushed or read the group is closed and the next change opens a new row. Insert/delete triggers are
+per statement (one write however many rows) and swallow any error with a warning, so a student's save never fails
+over a notice. **Moving between tiers can't happen today**: `private.student_colleges_counselor_columns` refuses a
+student's `fit` change (fit is the counselor's call), so `college-fit` stays silent until that rule changes. With push
+off (no VAPID keys) nothing is ever pushed, so a group stays open until the counselor reads it. **Deploy order:**
+migration first: `notifications.push_after` is in `REQUIRED_SCHEMA` (the dispatch reads it every run); the previous
+build pushes a group as soon as it sees it, which only makes groups shorter. Tests: `test/unit/push-dispatch.test.ts`,
+`test/integration/student-update-notifications.test.mjs`.
 
 ## Scheduled jobs
 
+**A cron never fails curl for an outage or a crash** (`lib/cronGuard.ts`; incident 2026-12-14: Supabase's REST API
+stopped answering, every cron 500'd every run, and Railway sent hundreds of "Deployment crashed" emails, since each
+`curl -f` that exits non-zero is one). Every `POST /internal/*` job route and `POST /communication/internal/dispatch`
+use `preHandler: [cronGate], errorHandler: cronErrorHandler`. The gate checks `CRON_SECRET` exactly as before (a wrong
+or missing secret is still 401/503, so a misconfigured cron still fails loudly), then the shared cached 2-second
+database probe (`lib/dbProbe.ts`, also `/health`'s): down, the run is skipped with 200 `{ ran: false, skipped: true,
+reason: "database_unavailable" }` (every dispatcher claims its rows, so the next run picks up what is due). A 5xx thrown
+inside a run is logged ("cron run failed"), still written to the heartbeat, and answered 200 `{ ran: false, reason:
+"error" }`; a 4xx passes to the app's error handler unchanged. **The team gets one email instead**: the first skipped run
+of an outage emails `ALERT_EMAIL` (else `COMPANY_CONTACT_EMAIL`) once, the first clean probe after it once more, and a
+failing route at most once an hour (per process; needs `RESEND_API_KEY`, not `OPS_ALERTS_ENABLED`). `/internal/status`
+still answers 503 while jobs are stale or failing. A new cron route takes the same two options. Tests:
+`test/unit/cron-guard.test.ts`.
+
 The escalation sweep (`runEscalationSweep` in `lib/accountability.ts`) turns red
 flags whose timer expired into parent alerts (a flag about a task that isn't
-shared with the student is skipped, with a reason). One implementation, three
+shared with the student is skipped, with a reason); the dispatch cron sends them
+(see "Parent alerts ride the second cron" below). One implementation, three
 triggers:
 
 - **The dashboard button** — `POST /accountability/sweep`, the caller's own
@@ -2312,6 +3173,18 @@ error is held, not sent. Every run writes one `audit_log` row
 (`accountability.sweep.{manual,cron,interval}`). Without
 `SUPABASE_SERVICE_ROLE_KEY` a scheduled run logs and skips.
 
+**Which flags escalate, and who stops one** (bug sweep 2026-11-28, A8). The sweep takes only `open` flags whose
+`escalate_at` has passed (a task that moved resolves its flag instead). A counselor stops one with `PATCH
+/accountability/red-flags/:id { status: "acknowledged" | "resolved" | "cancelled" }` (AxIS's
+`accountability.update_red_flag` is the same call): "acknowledged" means "seen it, don't escalate", so the sweep never
+takes it. A student can't change a flag through the API at all (403, refused before the flag is read): their
+"acknowledged" used to switch off the parent alert their counselor set up, and the app has no student button for it.
+**Nor through PostgREST** (`20261205000001`): the student UPDATE policy `red_flags_acknowledge_self` is gone (a
+student's direct PATCH changes 0 rows) and `private.red_flags_student_update_guard` refuses any change by the flag's
+own student (42501) as a second line; counselors (`red_flags_write_counselor`) and the service role are unchanged.
+Tests: `test/unit/red-flag-acknowledge.test.ts`, `test/integration/red-flag-acknowledge.test.mjs` (the API refusal,
+the direct PostgREST attempt, the counselor's unchanged acknowledge, and the sweep).
+
 **The AxIS trash purge rides on the sweep.** After a scheduled run (cron or
 interval, not the dashboard button) `purgeAxisTrash` (`lib/axisTrash.ts`)
 deletes AxIS trash past 30 days (`axis_trash_purge`, `20261108000003`) and
@@ -2334,10 +3207,49 @@ Railway cron, every 5–15 minutes:
 curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" \
   "https://<api-host>/communication/internal/dispatch"
 ```
-Without it scheduled messages never go out. Each row is claimed with a
+Without it scheduled messages and parent alerts never go out. Each row is claimed with a
 conditional `scheduled -> queued` update before it is sent, so overlapping
 runs can't send it twice; one inside its counselor's quiet hours is moved to
 the next window. There is no in-process interval for this one.
+
+**Parent alerts ride the second cron** (`lib/parentAlertDispatch.ts`; bug sweep 2026-11-28, J1; no migration).
+Before this nothing sent a parent alert that was left for later, so "Send escalations to parents automatically" and
+alerts held for quiet hours did nothing. Now `POST /communication/internal/dispatch` runs `dispatchParentAlerts` after
+the composer's messages, under the `parent-alert-dispatch` lease; its answer's `parentAlerts` is the run's tally
+(`sent`, `failed`, `retrying`, `held`, `cancelled`, `suppressed`, `waiting`, `expired`), it never fails the dispatch,
+and it reports under the `message-dispatch` heartbeat.
+- **Who writes what.** The sweep writes `queued` when automatic sending is on and it is outside quiet hours, and
+  `scheduled` for the next send window inside them. With automatic sending off it writes `scheduled` with **no send
+  time** and `suppressed_reason` "Waiting for you: ..." (`WAITS_FOR_COUNSELOR`): the app's switch says "Off: the alert
+  is written and waits for you", so the cron never sends it (no screen sends it yet either). `POST
+  /accountability/parent-alerts` still delivers in-request; held by quiet hours it is `scheduled` for the next window.
+- **Nothing over 48 hours old is ever sent** (`ALERT_MAX_AGE_HOURS`). Each run first cancels every `queued` row and
+  every `scheduled` row with a send time written more than 48 hours ago, with `suppressed_reason` "Not sent: it waited
+  more than 48 hours, so it was cancelled rather than sent late", and the due read never reaches past that. On the
+  first run after this shipped that is every alert the bug had left waiting, so families don't get weeks of old alerts
+  at once. A row waiting for the counselor is left as it is.
+- **Due** is `scheduled` with its time come, or `queued` at least 10 minutes old (`QUEUED_GRACE_MS`: younger, the
+  request that wrote it is still delivering it) whose claim or retry time, if any, has come; 100 a run, oldest first.
+- **Re-checked when it goes, failing closed** (what the manual send checks): the counselor still approved
+  (`approvedCounselorIds`), the student still on their roster and not archived, alerts still on and the throttle clear
+  (`alertBlockedReason`: the days between alerts count sends from either path), outside quiet hours (else moved to the
+  next window), the guardian still this student's with alerts on and the parents still switched on (`copy_parents`),
+  and the student's copy still on (`copy_student`). Recipients are only dropped, never added. The address is the
+  guardian's on file when it goes: the row keeps none, and a student can't change an alerts-on guardian's email or
+  phone (`20261122000001`). An escalation also needs automatic sending still on (else it is parked waiting for the
+  counselor), its red flag not resolved or cancelled (a student's "acknowledged" does not stop it), its task still
+  shared and not moved since (`deliverableMoved`, the sweep's own test), and tasks still shown to the parents. A
+  refusal ends the row with the reason in `suppressed_reason` (`suppressed` for the throttle or alerts switched off, as
+  the manual send does; `cancelled` otherwise); a read error leaves the row for the next run.
+- **Claimed, capped, retried.** A row is claimed with a conditional update on the status and send time it was read
+  with (to `queued`, `scheduled_for` = now + 15 minutes, so a crash mid-send is picked up again after that), so two
+  runs or a caseload transfer can't act on it at once. At most 50 a day per counselor (`PARENT_ALERT_DAILY_CAP`, the
+  manual route's allowance; over it the row waits an hour). `deliverParentAlert` sends it with the counselor as the
+  sender, and every email carries Resend's idempotency key `parent-alert:<alert>:<recipient kind>:<recipient id>` (the
+  in-request send too), so a retry never mails anyone twice. A provider failure is tried again an hour later, 3 rounds
+  at most (counted from the alert's `message_deliveries` rows), then `failed` with the error; nobody reachable, or a
+  text-only alert while no text provider is set up, is `failed` at once. Tests:
+  `test/unit/parent-alert-dispatch.test.ts`, `test/integration/parent-alert-dispatch.test.mjs`.
 
 **The third cron: import sweep.** `POST /internal/imports/sweep`, same bearer
 token, every 5-15 minutes (see "Import pipeline"):
@@ -2392,10 +3304,125 @@ The model never writes a result list and never changes the catalog.
   (`catalogListCandidates`) and, with `explain: true`, adds one AxIS line per
   school shown. The order is always the fit model's.
 
+## List-builder learning (`20261119000001`, `20261120000001`; `lib/listLearning.ts`)
+
+What Build College Lists showed and what people then did with each school, kept so ranking weights can be learned
+later. **Nothing here changes a ranking**; nothing reads these tables yet.
+
+- **`list_builder_impressions`**: one row per school a `POST /colleges/list-builder` answer showed (after `explain`,
+  so a failed answer logs nothing). `run_id` is the same for every row of one answer; `position` is 1-based within
+  its band's column as shown (after the offset's rotation); `band` reach|target|likely; `odds` the fit model's
+  percent (0.5-94, null without a published admit rate). `criteria` is the ListCriteria **without free text**
+  (`learningCriteria`: majors become `majorFields`, the fields the ranking matched; the origin becomes `originSet`;
+  plus `relaxed`, `offset`, `perTier` and the chat's dropped schools, `excluded`, ids, at most 50, and
+  `excludedCount`). `features` is the ListSchool fields the ranking reads, `miles`, `curated`, and the school's
+  `bandRank` / `bandTotal` in the whole band.
+- **`list_builder_choices`**: one row per school `added` to or `removed` from a list, or `recommended` (a counselor's
+  Recommend, which is Build College Lists' own button for a counselor; the brief asked for add/remove only, so this
+  third action is ours). `source` is where the change was made: `list_builder` (the student's Add to my list),
+  `axis` (any request AxIS made, read from its in-process `x-meridies-axis` header, which only labels the row), else
+  `manual`. `run_id` / `position` are the newest impression of that school for that student in the last 30 days, or
+  both null. A school typed in by hand (no `college_id`) is not logged.
+- **Where it is called** (`test/unit/list-learning.test.ts` fails when a new direct insert/delete on
+  `student_colleges` appears): `addToList` (the board's Add, accepting a Recommended card, research's accept, and
+  AxIS's `college_list.add` / `accept_recommendation`, which call those routes; `opts.choice` names the source, null
+  when the caller logs a batch), `POST /colleges/list-builder/add` (one batch), `DELETE /application/college-list/:id`
+  (only when a row really went), `POST /application/college-list/recommendations`, the older `/student-colleges`
+  collection routes (`afterWrite` / the new `afterDelete` hook in `lib/collection.ts`), and an AxIS **Restore** of a
+  removed school (`routes/axis.ts`, `logRestoredChoice`: the database re-inserts that row, so no route sees it).
+  **Not logged:** a counselor dismissing a Recommended card, and the older `PATCH /student-colleges/:id` changing a
+  row's `college_id`.
+- **Rules.** Service role only (no grants or policies for anon/authenticated; approval gate attached). Ids, numbers
+  and fixed labels only. **Never awaited, never throws**: a failure is a warning; while the tables are missing the
+  first failure warns once and nothing is tried for five minutes. The firm is the student's counselor's
+  (`profiles.firm_id` of `counselor_id`). **Leaving accounts out:** `profiles.exclude_from_learning`
+  (`20261120000001`) on the student's counselor, or `firms.exclude_from_learning` on that counselor's firm, skips the
+  student entirely, and a flagged counselor acting on a student shared with them is skipped too. On production every
+  counselor is solo (no `firms` rows, 2026-11-11), so the counselor flag is the one that matters. Both are set by hand
+  as `postgres` (`update public.profiles set exclude_from_learning = true where id in ('<counselor id>', ...)`), read
+  by clients but never written by them, and default to false, so a counselor who signs up later is logged; flag a new
+  team, demo or test account when it is made. Any flag that can't be read logs nothing (fail closed; without
+  `20261120000001` nothing is logged at all). Deleting a student's account deletes their rows (`student_id`
+  cascades); deleting the acting account keeps the rows and sets `actor_id` null. **Not in the data export**: the export
+  reads as the caller under RLS and no client can read these tables (like `ai_runs` and `audit_log`); what a student
+  actually chose is already there as `student_colleges`. Answer a formal access request by `student_id` with SQL.
+- **Catalog tables for the matching work** (same migration, empty): `college_core_features` (`college_id`,
+  `feature_key`, `value` 0-1 or null for unknown, `quote`, `source_url`, `extracted_at`; primary key (college,
+  key)) and `college_opportunities` (programs a college offers, `embedding extensions.vector(384)` with an HNSW cosine
+  index, `content_hash`, `first_seen_at` / `last_seen_at`, `active`). pgvector is enabled in `extensions`. Read by any
+  signed-in user, written by service_role only, like `college_site_info`.
+- **Deploy order:** either, for both files; not in `REQUIRED_SCHEMA`. Without them the list builder and every list
+  write work as before and log nothing. Tests: `test/unit/list-learning.test.ts`, `test/integration/list-learning.test.mjs`.
+- **The match contract** (`lib/listContract.ts`, no migration): the ten `CORE_FEATURES` (`college_core_features.feature_key`;
+  `universal` ones only help a match, `taste` ones follow the student's preference), `OPPORTUNITY_CATEGORIES` with prior
+  weights, `CARD_FEATURE_MAP` (preference card key -> feature and sign; the sign follows the card's situation, so the
+  `housing` card, "guaranteed for one year only", is -1 on `residential`), `MATCH_CONFIG` and `LEARNING_CONFIG`.
+  Definitions only; nothing reads them yet. Keys are stored, so add, never rename. `test/unit/list-contract.test.ts`
+  checks every mapped card exists in the seed (`20261105000006`).
+- **Embeddings** (`lib/embeddings.ts`): `embed(texts)` runs `Supabase/gte-small` in process with
+  `@huggingface/transformers` (mean pooling, unit length, 384 numbers, the `college_opportunities.embedding` size).
+  **fp32 on purpose**: the 8-bit model's vectors shift with the rest of the batch. Input past 512 tokens (about 400
+  words) is cut off silently. The model (about 130 MB) downloads from the Hugging Face Hub on first use into
+  `node_modules/@huggingface/transformers/.cache` (lost on each Railway deploy); `warmEmbeddings()` loads it and never
+  throws; `src/index.ts` calls it at boot when `LIST_MATCH_ENABLED=true` (and only then). `.npmrc` sets `onnxruntime-node-install=skip` so installs on Linux don't
+  download onnxruntime's CUDA libraries. `test/unit/embeddings.test.ts` is the one unit test that uses the network.
+
+## List matching (`LIST_MATCH_ENABLED`, `20261124000006`; `lib/listMatch.ts`, `lib/listMatchLoad.ts`)
+
+Build College Lists orders each band (reach / target / likely) by a match score instead of odds alone. **Odds still
+decide the band**, and no school is removed or moved to another band for its score. **Off by default**: with
+`LIST_MATCH_ENABLED` unset or `false`, `POST /colleges/list-builder` answers exactly what it did (no new keys, the same
+order, the same explain prompt), nothing new is read and the embedding model is never loaded. Real feature data
+doesn't exist yet (`college_core_features` and `college_opportunities` are empty), so with the flag on and empty
+tables every school has no score and the list stays in odds order.
+
+- **Weights** (`studentWeights`). Card ratings map evenly from `love` +1 to `really-bad` -1 (`RATINGS` in
+  `lib/preferences.ts`), are centred on the student's own average over every card they rated, and rescaled so their
+  most extreme card is ±1 (`cardSignals`): a student who rates everything the same gets 0 everywhere. Through
+  `CARD_FEATURE_MAP` (with its sign): a **taste** feature's weight is the card's (0 with no card: no taste is
+  guessed); a **universal** feature's is `UNIVERSAL_DEFAULT_WEIGHT` (0.5) plus the card's, held to 0..1, so a card can
+  raise it or switch it off but never turn it against a school. No card sort: every universal feature 0.5, every taste
+  feature 0.
+- **Core score** (`coreScore`): over the features the school has a value for only (null or missing is skipped, never
+  0), sum of weight x (2v - 1) over sum of |weight|, mapped to 0-1. The value is centred because 0 means the feature's
+  absence or opposite: uncentred, a student who wants a fixed core (curriculum_flexibility weight negative) could never
+  score a school above neutral. Null with no known feature or all weights 0.
+- **Opportunity score**: `public.match_college_opportunities(p_college_ids, p_embedding, p_weights, p_top_k)`
+  (SECURITY INVOKER, EXECUTE to authenticated, read as the caller) returns each college's `MATCH_CONFIG.topK` active
+  opportunities by cosine similarity to the student's interest vector, each times its category's prior weight (passed
+  in from `OPPORTUNITY_CATEGORIES`; a category with no weight is left out). The raw score is their average
+  (`opportunityRaw`: 40 weak matches can't beat 3 strong), min-max rescaled across the list's schools (best 1, worst 0;
+  no spread 0.5). **Final** = `coreShare` x core + `opportunityShare` x opportunity, or the one that exists.
+- **Order** (`buildList(student, schools, criteria, match?)`, `rankWithinBands`): inside a band, scored schools by
+  score, then the rest in the odds order; each band keeps its slots in the flat list. Each pick carries `match`
+  (`matchScore`, `coreScore`, `opportunityScore`, `topOpportunities`), and so does each school in the answer
+  (`listPickDto`: `topOpportunities` as `{ name, category, quote, sourceUrl }`). The impression snapshot
+  (`learningFeatures`) adds the three scores, numbers only.
+- **The interest vector** (`interestParagraph`, `interestVector`): intended majors, the headline, up to 8 activities
+  and the prompts of the cards rated `love`, read on the caller's client through `columns()` (the allowlist gains
+  `student_preference_cards.rating` and `preference_cards.card_key, prompt`), at most 1,600 characters, most telling
+  first. Embedded in process and sent to no model; cached in `student_interest_embeddings` (service role only, no
+  client grants, approval gate, cascades with the student) by the sha256 of the model name and the paragraph, so it
+  is embedded again only when the paragraph changes. The request waits at most `EMBED_DEADLINE_MS` (2.5 s) for it;
+  past that the run has no opportunity scores and the vector is cached when it arrives.
+- **Explain** (`explain: true`, counselor): with matching on, each school's `topOpportunities` go into the prompt as
+  untrusted data with keys (`p1`, `p2`, ...); a reason lists the keys it cites, and `reasonCitesOnlyOwn` drops any
+  reason citing another school's key, naming another school's program, or (with its own program names taken out)
+  still using a program word (program, center, lab, research, honors, abroad, internship...).
+- **Never fails the list.** Every read is soft: a failure is logged by code and that part is left out; nothing left
+  is the odds order. A missing migration (`20261119000001` for the features, `20261124000006` for the RPC) warns once
+  and that part isn't asked for 5 minutes. The model's library is imported lazily; if it can't load, core scores only.
+- **Deploy order:** either; not in `REQUIRED_SCHEMA`. Turning it on: apply `20261119000001` and `20261124000006`, set
+  `LIST_MATCH_ENABLED=true` on Railway (each deploy downloads the model again at boot, about 130 MB). Tests:
+  `test/unit/list-match.test.ts` (fixtures only: centering, defaults, unknown features, top K, band order, flag off).
+
 ## Anthropic / AI rules
 
 **All product AI goes through Anthropic.** No other providers unless the team
-explicitly decides otherwise.
+explicitly decides otherwise. The one decided exception (2026-11-11): text
+embeddings for college matching run in this process (`lib/embeddings.ts`,
+open-weights `Supabase/gte-small`). No text leaves the server; only the model's
+weights are downloaded from Hugging Face. Generation stays Anthropic only.
 
 - **Speed first** — counselors use these live, in session with a family
 - **Default model:** `claude-haiku-4-5` (`FAST_MODEL` in `lib/anthropic.ts`)
@@ -2407,7 +3434,17 @@ explicitly decides otherwise.
   and the Application page's Coherence, Recommended column and Activities
   Build (`routes/applicationAi.ts`). Everything the v10 sync added beyond
   those (college research, the Build College Lists bar, Mass invite, email
-  templates, the composer's drafts) runs on Haiku, and so does Profile Update
+  templates, the composer's drafts) runs on Haiku, and so does Profile Update.
+  `DEEP_MODEL` is `claude-sonnet-5-5` (`claude-sonnet-4-5` retires 2026-11-30). It answers a forced
+  `tool_choice` with a 400 and thinks on every request, so for it (`refusesForcedTool`) `runStructured`
+  sends structured outputs instead of the forced tool (`structuredRequest`; the tool schema through
+  `outputSchema`, which keeps `enum` and turns length and count bounds into description hints), and both
+  it and `streamChat` send adaptive thinking at `THINKING_EFFORT` (`low`) with max_tokens raised for the
+  thinking and the newer tokenizer (`withThinkingRoom`). The two program recommenders (`/ai/concierge`,
+  Activities Build) pass `effort: "high"` and their prompts say "Aim for six to eight": without both,
+  Sonnet 5.5 read "a short honest list beats a long invented one" as one to four programs, and at low
+  or medium it sometimes wrote its doubts into the names. A refusal (`stop_reason: "refusal"`) is a 422
+  `ai_declined`, audited `blocked`. Haiku 4.5 calls are unchanged: forced tool, no thinking, no effort
 - **Opus** effectively never on a hot path, and never without documenting why
 - Every model must support image and file attachments
 - Never enable `thinking` / `effort` on models that don't support them
@@ -2431,7 +3468,7 @@ failed after it started, which may still be billed: the whole reservation stays)
   month; company-wide `AI_DAILY_CEILING_USD` $100 per UTC day. Weighted input counts each
   token at its price relative to the model's uncached input (cache reads at the model's
   read ratio, writes at 2x until the 5m/1h split is recorded). A system job reserves its
-  own monthly calls (`SYSTEM_CALLS_PER_MONTH`: `events-discovery` 2,000, `catalog-proposals` 500) and the company
+  own monthly calls (`SYSTEM_CALLS_PER_MONTH`: `events-discovery` 2,000, `catalog-proposals` 500, `college-features` 1,500) and the company
   line; `budget-subjects.test.ts` fails on a budget charged to a made-up account.
 - **Refusals:** a user cap answers 429 "You've hit today's AI limit. It resets in 5
   hours." (hours to 00:00 UTC, rounded up) or "Monthly AI usage limit reached."; the
@@ -2458,7 +3495,8 @@ failed after it started, which may still be billed: the whole reservation stays)
   **To change a price:** a new migration that updates the row (`update private.ai_prices
   set input_usd = ..., updated_at = now() where model = '...'`); add a row for a new model
   in the same PR that starts using it. Known exception: `lib/imports/spend.ts` keeps its
-  own two prices for the per-import 200-cent cap (they match the table today).
+  own prices (Haiku 4.5, Sonnet 4.5, Sonnet 5.5) for the per-import 200-cent cap (they
+  match the table today).
 - **Deploy order:** either. Without the migration the gate falls back as above; with it
   and the previous build, nothing calls the new functions. Not in `REQUIRED_SCHEMA`. The
   counters (`private.ai_budget`) and prices have no client grants; the functions are
@@ -2601,7 +3639,15 @@ anyone copying it.
   (`ai_messages.outside_quotes`), keeps the chat flagged while it is among
   the 12 replayed messages, and reaches the memory fold as "[quote from
   <source>]" (`foldTranscript`, which also checks each answer against the
-  chat's stored file texts), so the summary never holds the words. Every
+  chat's stored file texts), so the summary never holds the words. A
+  paraphrase can still reach it, so **once `20261203000002` is in**
+  (`taintReady`) each answer also stores `ai_messages.read_outside` (its
+  turn's `state.outside`), and a fold over any answer that read outside
+  content, quoted free text or was never checked sets
+  `ai_conversations.summary_outside` (sticky); while that summary is in use
+  every instant change waits for Confirm (`outside-content`). Before it the
+  summary is trusted as before and the gap is logged; not in
+  `REQUIRED_SCHEMA`. Tests: `test/unit/axis-summary-taint.test.ts`. Every
   answer under the rule is stored with its runs (`[]` when clean); a replayed
   answer without them (saved before the migration, or by `/chat`) keeps the
   chat flagged, so an existing chat asks first for about six turns after the
@@ -2678,19 +3724,19 @@ action already restored leaves the card undone. A restore rewrites nothing: 19 t
 it runs (`meridies.axis_restore = 'on'`, listed in the migration, which stops if one is missing). Three rows come back
 changed so a restore can't undo what happened since: a sequence enrollment comes back `paused` at its own step, a
 school the student enrolled in comes back `accepted` when they've enrolled elsewhere since, and a meeting comes back
-without its calendar pointer. **A restore sends nothing, except a meeting's invitation** (Elvin, 11/8;
-`lib/axisRestoreMeetings.ts`, `20261113000001`): the delete took the event off the calendar and emailed a
-cancellation, so after the restore the undo route asks `axis_trash_restored_meetings(action)` (the deleter only; the
-meetings the restore brought back, from the trash rows, each with the calendar it was on) which also raises each
-one's `ics_sequence` above the cancellation's (the `meetings_ics_sequence` trigger wouldn't let a client). A meeting
-still ahead that was on the caller's own Google or Microsoft calendar is put back there the way a new meeting is
-(`createConferenceEvent`, a new link; a failure is logged and the invitation still goes, without the old link, which
-died with the deleted event; an event the row couldn't be pointed at is deleted again; a collaborator's restore
-keeps the link, since their delete never touched the owner's calendar), then it gets a new meeting's round (`prepareInviteRound` with no "before": invites
-on, scheduled, not over, the usual fail-closed recipients). The answer adds `invited: true` when a round went out. A
-past meeting, invites off or no one to email sends nothing. It is the counselor's own click on the card; AxIS can't
-call the undo route. Before `20261113000001` (PGRST202) the restore sends nothing, as before; either deploy order, not
-in `REQUIRED_SCHEMA`. Tests: `test/unit/axis-restore-meetings.test.ts` and the meeting section of
+without its calendar pointer. **A restore sends nothing, a meeting included** (Elvin, 11/26: restore quietly; it
+re-sent the invitation from 11/8 to 11/26; `lib/axisRestoreMeetings.ts`, `20261113000001`): the delete took the event
+off the calendar and emailed a cancellation, so after the restore the undo route asks
+`axis_trash_restored_meetings(action)` (the deleter only; the meetings the restore brought back, from the trash rows,
+each with the calendar it was on) which also raises each one's `ics_sequence` above the cancellation's (the
+`meetings_ics_sequence` trigger wouldn't let a client). A meeting still ahead that was on the caller's own Google or
+Microsoft calendar (or was a Zoom meeting) is put back there the way a new meeting is (`createConferenceEvent`, a new
+link; no attendees, Google with `sendUpdates=none`, so the provider emails nobody either; a failure is logged and the
+old link, which died with the deleted event, is cleared; an event the row couldn't be pointed at is deleted again; a
+collaborator's restore keeps the link, since their delete never touched the owner's calendar). No invitation or
+update is emailed and the answer has no `invited` field; the counselor can resend the invitation from the meeting.
+It is the counselor's own click on the card; AxIS can't call the undo route. Before `20261113000001` (PGRST202) the
+meeting comes back without a calendar event; either deploy order, not in `REQUIRED_SCHEMA`. Tests: `test/unit/axis-restore-meetings.test.ts` and the meeting section of
 `test/integration/axis-trash.test.mjs`.
 A document AxIS deletes keeps its Storage object until the trash's purge, which keeps a file any remaining trash row
 still needs. A client can set the database header itself (straight to PostgREST), but that only keeps a copy of its
@@ -2701,7 +3747,7 @@ make them restorable; a stage's delete moves its cards, so adding a stage has no
 a deleted task, meeting or report is kept and put back, so a reminder already sent isn't sent again. Before the migration a covered delete is refused with "AxIS can't delete things until
 the database update 20261108000003_axis_trash is applied." **Deploy order:** either; not in `REQUIRED_SCHEMA`.
 Tests: `test/unit/axis-trash.test.ts`, `test/integration/axis-trash-db.test.mjs`, `test/integration/axis-trash.test.mjs`
-(every covered op through the API, a caseload move, an expired card, nothing sent but a restored meeting's invitation).
+(every covered op through the API, a caseload move, an expired card, nothing sent, a restored meeting included).
 
 **Deploy order.** Apply `20261019000001_axis_operations.sql` (widens the
 `axis_actions` type and status checks, payload cap 32 KB). Either order is
@@ -2845,7 +3891,7 @@ notetaker integration stays off; no migration. Tests: `test/unit/transcript-clea
 ### The essay restriction is a hard product constraint
 
 The product stays well clear of writing, or closely approximating, essay prose.
-`/ai/essay-advice` returns bullets only, and so does Narrative Coherence on
+`/ai/essay-advice` (counselor only) returns bullets only, and so does Narrative Coherence on
 the Application page (`routes/applicationAi.ts`), the one v10 surface that
 reads a student's prose: `NO_PROSE_SYSTEM` in, `enforceNoProse()` out.
 
@@ -2928,6 +3974,34 @@ an essay named by kind and school, never its title, prompt or text. A week with
 nothing to report gets no draft. The job never sends. Tests:
 `test/unit/weekly-digest.test.ts`, `test/integration/weekly-digest.test.mjs`.
 
+**What a student's parents receive** (`lib/familyVisibility.ts`, `GET`/`PUT /accountability/family-visibility`;
+migration `20261117000001` adds `student_alert_prefs.parents_get_tasks | parents_get_colleges | parents_get_essays`,
+booleans default true, either deploy order). These are the counselor's per-student switches for the kinds of
+information Meridies sends a family **on its own**, and, since parent accounts (`20261123000002`, "Parent accounts"
+below; the founder reversed the earlier "no parent login or portal" rule on 2026-11-11), **also what the read-only
+Parent view shows**: a switch off removes that section from the parent's view, enforced in the database
+(`parent_student_view`), not hidden by the app. Every switch on is
+exactly what was sent before they existed, and the weekly report is then returned untouched. The kinds are only the ones
+something automatic sends: `tasks` (the weekly report's "Finished this week" and "Coming up or overdue", and the
+escalation sweep's parent alert, whose subject names the task), `colleges` (the weekly report's college deadlines, which
+name schools on the list) and `essays` (its word counts; the digest never carries essay text). Financial aid, college
+results and meeting notes have no automatic family message today, so there is no switch for them: add one with the send
+that needs it. Not filtered, because the counselor writes or decides them at that moment: the composer (its GET carries
+`familyVisibility` as a reminder; null when unreadable, it never fails the composer), a hand-sent parent alert, a blast,
+a meeting that invites the guardians, and any non-weekly family report (written or edited by the counselor).
+Enforced at send time, failing closed (`loadFamilyVisibility` throws on a read error; "column not found" alone means
+not switched on yet, i.e. a database without `20261117000001`: `available: false`, everything on, and the PUT answers 503
+`family_visibility_unavailable`):
+`GET /reports/family/:id/recipients` and `approve-send` filter a weekly report's stored text section by section
+(`DIGEST_HEADERS` in `weeklyDigestContent.ts`, shared with the builder so they can't drift), the summary's counts too
+(a summary of another shape is dropped and the text falls back to the filtered body); the preview answers
+`familyVisibility { available, leftOut: [{ category, label }], nothingLeft }`, and with nothing left `canSend` is false
+and approve-send is a 409 `report_nothing_to_send`. The draft itself keeps its text. Dispatch re-checks a weekly report's
+message (`weeklyReportHides`): a kind switched off after approval cancels it with the reason. The sweep leaves the parents
+off an alert with `tasks` off (the student's copy still goes; with no copy the flag is skipped and stays open,
+`TASKS_OFF_REASON`). One column per kind so two switches saved at once can't undo each other. Tests:
+`test/unit/family-visibility.test.ts`, `test/integration/family-visibility.test.mjs` (runs in either state).
+
 `/ai/file-filing` suggests a folder and never moves a file. It verifies the
 model's `folderId` against the list it was offered and drops to low confidence
 when the id doesn't match, because a fabricated folder id would file a
@@ -2950,7 +4024,13 @@ false`), so a name that answers a public address to the check and 127.0.0.1 to
 the connection (DNS rebinding) never reaches the second answer; the hostname
 still goes out as the Host header and TLS server name.
 If another feature ever needs to fetch a user-supplied URL, route it through
-there rather than calling `fetch` directly. What it reads (up to 2 MB) is
+there rather than calling `fetch` directly. A crawler (the college features
+ingest) passes `beforeRequest`, called with every request's URL, redirect hops
+included, after validation and before anything is sent: it waits its per-host
+turn there and throws to refuse (robots.txt, a hop off the school's site).
+`fetchCrawlFile` reads robots.txt and sitemaps the same way, and `fetchSitePage`
+with `mainContent` returns the page's `<main>` text without menus and footers
+(`extractMainText`, linear). What it reads (up to 2 MB) is
 turned into text by `extractText` with the linear scanners in
 `lib/linearText.ts`, never with a regular expression: a page of "<a" or
 "<script" with no closing token made the old patterns run for minutes on the
@@ -2969,6 +4049,26 @@ answer an empty or overlong one. `POST /files/links` answers a failed read's cod
 `url` with `normalizeLink` (no fetch) and refuses a link whose path names a file
 (`fileKindOf`: PDF, Word, images…; "use Add a file") **before** making a folder, and answers
 `url` as it will be stored. Tests: `test/unit/links.test.ts`.
+
+**A read link keeps its page text for AxIS** (`lib/linkText.ts`, migration `20261123000001`,
+`document_links.page_text`, at most 40,000 characters). The read stores the extracted text with the
+digest (`digestUpdate`), only onto a link still open to AI; the keep-out trigger clears it with the
+summary. `GET /files/links` never selects it (`LINK_LIST_COLUMNS`). AxIS reads it through the
+`files.read_link` lookup (`GET /files/links/:id/text`, counselors, 120 a minute): served only while the
+link is "AI may read it", read, and the practice has both AI summaries and document reading on, else a
+409 in words; at most 12,000 characters, inside one untrusted `web page` block (the address, domain and title stay inside it), and the lookup
+is `outside` (changes after it wait for a click). Before the migration the read retries its write
+without the column and the route answers "read it again". Tests: `test/unit/link-text.test.ts`.
+
+**Which school a research link is filed under** (`lib/collegeMatch.ts`, `POST /colleges/research/folder`):
+the link's host first (the school's catalog `website` or any subdomain of it, by whole labels; else a known
+admissions site off the school's domain, `ADMISSIONS_DOMAINS`, e.g. `mitadmissions.org` → `mit.edu`, keyed by
+main domain so it finds the same school in every environment), then a name or alias in the path's words, and
+only when those find nothing the page's `<title>` (`fetchPageMeta`, at most 6 seconds, a failure is no title).
+Careful by design: whole words, longest match wins ("Penn State" over "Penn"), a tie between two schools is
+General, ordinary-word aliases ("Cal", "Union", "State") never match alone, and in a title an acronym or
+one-word alias matches only as written ("MIT", not "mit"). Add an entry to `ADMISSIONS_DOMAINS` only for a
+site the school itself runs, not a system portal or a blog. Tests: `test/unit/college-match.test.ts`.
 
 ### Connected apps (Google / Microsoft OAuth)
 
@@ -3076,6 +4176,32 @@ These calls go to fixed provider hosts
 with provider-issued ids, so they are not the `lib/links.ts` SSRF surface.
 Every route answers 503 with the missing setting when a provider is unset.
 
+**Zoom is meetings only** (`20261128000001`; `lib/oauth.ts`, `lib/suiteApi.ts`, `routes/integrations.ts`). A counselor connects
+their Zoom account like Google (`GET /integrations/zoom/authorize`, `POST /integrations/zoom/complete`, `DELETE
+/integrations/zoom`, code + PKCE through the same state table), and a meeting with `mode: "zoom"` and `createConference:
+true` (`POST`/`PATCH /meetings`) creates a scheduled Zoom meeting on that account and stores its join link
+(`joinUrl`, `calendarProvider: "zoom"`; the pointer's `calendar_event_id` is the Zoom meeting id). A pasted `joinUrl` with
+mode zoom and no `createConference` is stored like the other modes. Moving, renaming, cancelling or deleting the meeting
+does the same in Zoom (`PATCH /v2/meetings/{id}` with the start and the length together: `syncCalendar` completes a one-sided
+change from the row, an end alone keeping the stored start and a start alone the stored length; `DELETE` with `schedule_for_reminder=false`, 404 is success). It is **not a suite**: `SuiteProvider` stays Google and
+Microsoft (most code reads `provider === "google" ? Google : Microsoft`, so a third value would fall into Graph), and
+`ConnectProvider = SuiteProvider | "zoom"` (`CONNECT_PROVIDERS`) is used only by connect/refresh/revoke, account closure,
+the meeting-event calls and the pointer readers (`meetingCalendar`, `axisRestoreMeetings`, `bookingCalendar`'s move and
+delete). Files, picker, busy time and plain events stay `SuiteProvider`, so Zoom can't reach them. Zoom takes the app's id and
+secret as HTTP Basic at the token, refresh and revoke calls (never in the form), asks for no scope in the consent URL (the
+Marketplace app carries them: `meeting:write:meeting`, `meeting:update:meeting`, `meeting:delete:meeting`, `user:read:user`),
+reads the account from `GET /v2/users/me`, rotates the refresh token (the compare-and-swap above covers it), and a reconnect
+as another Zoom account is 409 `zoom_other_account`. A missing or lapsed grant is 409 `zoom_disconnected` / `zoom_reconnect`
+(also a grant without a meeting scope). `GET /integrations/providers` lists `zoom` in the same shape (`driveGranted` and
+`pickerReady` false, `maxFiles` 0) with `calendarEnabled` true when the create scope was granted: Zoom has no calendar to
+turn on, and the app reads the field as "can create a Zoom link". The subscribed `.ics` leaves the link out as before; the
+`/calendar/feed` meeting items carry `joinUrl` and `mode` (counselors and students only: parent accounts are refused on that
+route). A student's move or cancel of such a meeting (`/me/booking`) follows the Zoom meeting with the counselor's token;
+a Zoom meeting is not on their Google/Outlook calendar, so the emailed invite round still sends the counselor their own copy.
+Booking types, public bookings and `book_meeting_slot` stay Meet / Teams / in person / phone. `ZOOM_CLIENT_ID` /
+`ZOOM_CLIENT_SECRET` unset: Zoom answers unavailable. Until Zoom publishes the Marketplace app only users of the account that
+owns it can authorize it. Tests: `test/unit/zoom-connector.test.ts`.
+
 ### Emailed calendar invites (no Google or Microsoft needed)
 
 The Google / Outlook event above has no attendees and emails nobody. A
@@ -3107,7 +4233,8 @@ calendar can add.
   `RSVP=FALSE` (Meridies has no inbound mail). UID `meeting-<id>@meridiesai.com`
   for the life of the meeting; SEQUENCE is `meetings.ics_sequence`, written
   only by a trigger that raises it on every change a calendar shows (and on
-  `send_invites` switching) and ignores any client value. Delete sends the
+  `send_invites` or, since `20261118000001`, `guardians_invited` switching, so a guardian put back on a meeting
+  gets an invite that outranks their cancellation) and ignores any client value. Delete sends the
   last sequence plus one. Times are UTC; typed text is escaped as TEXT or a
   quoted parameter so it can't start a property.
 - **What goes out.** Booking, switching invites on, and un-cancelling: REQUEST
@@ -3202,7 +4329,8 @@ counselor's own practice, or for a student their counselor's
 keyed by the caller's own profile, else `my_practice_ai_settings()` on the
 student's token, `20261024000053`; failing closed without an answer;
 `assertAiAllowed` applies it to every gated module a student reaches,
-submission review included). Students don't see waived recommendation letters, IEP/504 or
+submission review included, and reads it for a student on every other AI module too: no answer is 403
+`counselor_not_connected`, so a student without an approved counselor runs no AI at all). Students don't see waived recommendation letters, IEP/504 or
 counselor-only documents they didn't upload (`documents_student_restricted_select`),
 nor the task-document links of those files (`deliverable_documents_student_restricted_select`),
 nor their names in the activity log (the upload's `progress_events` row omits the filename).
@@ -3529,9 +4657,43 @@ column and tables.
   API splits one answer into text blocks at citation boundaries, so
   `parseCandidates` joins the blocks in order and gives each JSON candidate
   object the citations of every block that overlaps it; an object that overlaps
-  no citation is dropped. At most 8 candidates and 5 sources each. Colleges
-  search the official-site allowlist (`researchDomains`); activities search the
-  open web minus the blocklist.
+  no citation is dropped, with one exception for colleges: the model often
+  writes its citation into the JSON as text, which the API can't attach, so a
+  college object with no citation takes up to two pages the run really saw
+  (search results and fetches, `extractSeenPages` -> `ResearchResult.seenPages`)
+  whose title, or a part of it split at " | ", " - ", ": ", starts with the
+  college's whole name of two or more words (`sourcesByTitle`; "State
+  University" never takes a "Ball State University" page). Those still go
+  through the keeper below; the run logs how many were `recovered`.
+  Before the JSON is read, the model's own markup is
+  taken out of the joined text (`stripModelMarkupMapped`, spans mapped back to
+  the original): citation wrappers it wrote as text (`<cite index="3-1">…</cite>`,
+  or `<cite index=\"3-1\">` escaped inside a JSON string, which the API can't
+  turn into a citation), other stray XML-like tags and `[S1]` markers; the words
+  inside a tag stay. Bare quotes in such a tag used to break the object, so the
+  candidate was lost; escaped ones were stored and shown ("Cost: <cite …>There
+  is no application fee.</cite>"). `cleanText` applies the same rule to every
+  stored field (title, summary, why, deadline, cost, source titles), and
+  `20261122000031_research_strip_model_markup.sql` cleans rows stored before
+  (and the task or list row an accept made from them). `RESEARCH_FAKE`'s
+  `fixture:markup` focus returns candidates written that way.
+  At most 8
+  candidates and 5 sources each. Colleges search the official-site allowlist
+  (`researchDomains`); activities search the open web minus the blocklist.
+- **A balanced list.** The college ask wants about a third reach, target and
+  likely, judged against the brief's GPA and test bands (highly selective
+  reach and target schools when the bands are high), spread across the country
+  with two or three near the brief's region; "options near the region are
+  welcome" is said only for activities. The match step keeps every reasonable
+  candidate (drops only clear misfits or schools already on the list), and may
+  set `fit` (reach / target / likely, optional in `MATCH_SCHEMA`); a valid fit is
+  stored in `details.fit` and accepting a college puts it on the list row's fit
+  tag. Spend: no new model call, no change to searches, fetches, turns, model
+  or effort; the research prompt grows by about 120 tokens and each pick by a
+  few output tokens.
+- **Link checks run at once** (`LINK_CHECKS` = 6 at a time, each distinct page
+  once): one check can take its 10-second timeout, and checking one after
+  another made a run with a few slow sites wait most of a minute.
 - **Before anything is stored** (`validatePicks`): a pick must name a real,
   unused candidate and have an effort of low, medium or high; `why` is at most
   200 characters and two sentences, otherwise the pick is dropped whole (never
@@ -3567,7 +4729,7 @@ column and tables.
   match step or the reason checks) is stored as `succeeded` with an empty list
   but expires at once, so the next request runs again. Each run logs its counts
   with the run id (numbers only): answer parts, candidate objects found,
-  candidates parsed, kept by the keeper, picked, stored. The scanner steps into an
+  candidates parsed, recovered by title, kept by the keeper, picked, stored. The scanner steps into an
   object with no string `title`, so a `{"candidates":[...]}` wrapper yields its
   inner candidates. Failed and discarded runs are never served.
 - **Recommendations.** `recommendations` and `research_runs` are readable by a
@@ -3956,7 +5118,13 @@ step 1's and is never gated.
   inflates `word/document.xml` to `MAX_XML_BYTES` (2 MB) at most, reads a .txt
   up to `MAX_TEXT_FILE_BYTES` (1 MB), and treats text past `MAX_TEXT_CHARS`
   (200,000) as unreadable, because a 37 KB archive used to expand to 19 MB and
-  cost over a second of parsing per request. `documents.size_bytes` is the
+  cost over a second of parsing per request. A zip entry is never inflated
+  just to see that it is there: a contract's DOCX check (`sniffContract`) finds
+  `word/document.xml` in the central directory with `zipEntry`
+  (`lib/fileSniff.ts`) and inflates nothing, because fflate's `unzipSync`
+  decodes a whole entry whatever size it declares (an entry declaring 1,000
+  bytes that inflated to 256 MiB took 0.6 s, about 20 s at the 10 MB cap; bug
+  sweep 2026-11-28, C5). `documents.size_bytes` is the
   client's word: read a Storage object with `downloadCapped`
   (`lib/storageDownload.ts`), which streams and stops past the cap, never with
   `download()`, which buffers the whole object (up to the bucket's 50 MB)
@@ -4028,6 +5196,25 @@ code `lib/caseloadTransfer.ts`, routes in `routes/management.ts` and
 - **Hand-kept table list.** `caseload-transfer.test.mjs` fails when a new
   cascading counselor-owned column appears on a student table that the
   transfer doesn't handle and that isn't on its "stays" list. Decide it there.
+- **Both consultants' view.** `caseload-transfer-access.test.mjs` builds a
+  realistic firm (`caseload-transfer-fixture.mjs`: ten students with guardians,
+  notes, meetings, Storage files in the student folder and a subfolder, tasks
+  with stages, a college list with recommendations and a result, essays with
+  versions and marks, scheduled sends, a pipeline contact; every address
+  `@transfer-test.local`, removed at the end), moves one student, a split and
+  the rest, and checks table by table that the receiver reads and edits what
+  the old counselor could and the old counselor reads nothing (API 404,
+  PostgREST empty), then removes the student-less consultant with a plain
+  Remove (their pipeline goes to the owner) and closes their account.
+- **Storage follows the files** (`20261116000001`). The documents bucket's
+  select/delete policies honour `storage.objects.owner_id`, so the transfer
+  re-points the objects of the documents it moves (the migration backfills
+  earlier transfers): the old counselor can't list, download, sign or delete
+  them afterwards. Step l) also moves a student-linked firm contact's creator
+  (`counselor_id`, which cascades on account deletion), and
+  `remove_firm_member` hands a leaving member's firm pipeline stages and the
+  contacts they made or own to the firm owner (counted in the
+  `firm.member_removed` audit row).
 - **Temporary delegation** is specified in the spec (§13) and not built.
 
 ## Teams, guardians, delivery status, data rights, monitoring
@@ -4079,7 +5266,8 @@ code `lib/caseloadTransfer.ts`, routes in `routes/management.ts` and
   `GET /account/students/:id/export` (counselor) read through the caller's RLS
   client, so an export holds exactly what that person can already see (the
   counselor's export of a student includes `recommendations` and `research_runs`;
-  the student's own export holds neither).
+  the student's own export holds neither, but adds their own Forums posts as `records.forum_posts`, `FORUM_COLUMNS` only). The list-builder learning tables are in
+  no export, by that rule: no client can read them (see "List-builder learning").
   **AxIS chats** (`lib/axisChatExport.ts`; no migration) are in all three exports, in four parts: the chat
   (`ai_conversations`), its messages, its action cards (`axis_actions`) and its attached files, each file row with
   the text the server read from it (`extracted_text`, `extract_kind`, `extract_cut`; never the file's bytes). Every
@@ -4238,7 +5426,10 @@ code `lib/caseloadTransfer.ts`, routes in `routes/management.ts` and
   counselor approval gate (`access`, `access-review`, `service-callsites`),
   the questionnaire sync's read side and activity-type list (`intake-sync`),
   caseload transfer bodies and answers (`caseload-transfer`), campus photos
-  (`college-photos*`), /health's key check (`anthropic-key-check`), the
+  (`college-photos*`), /health's key check (`anthropic-key-check`), DEEP_MODEL's
+  request on Sonnet 5.5 (`structured-outputs`: structured outputs instead of the
+  forced tool, the schema conversion, refusals and cut-off answers, against a
+  stand-in Messages API), the
   import pipeline (`import-*`: parsing and the zip guard, the capped
   child process, profile and masking, sensitive values, the plan and presets,
   the AI mapping with its spend, rows and matching, values, rollout),
@@ -4276,7 +5467,8 @@ code `lib/caseloadTransfer.ts`, routes in `routes/management.ts` and
   `imports-step2-api`, `-rls`, `-malicious`, `-dedupe`, `-invites`,
   `-retention`, `-guard`, `-security`, with the API on `IMPORTS_ROLLOUT=all IMPORTS_AI=off`),
   `caseload-transfer` (every persona, every table that follows a student,
-  removal, the firm setting), `regex-dos` (the regular-expression attacks:
+  removal, the firm setting), `caseload-transfer-access` (a realistic firm moved
+  in three steps, seen as the old and the new counselor), `regex-dos` (the regular-expression attacks:
   a student's document, a Mass invite paste, an import file and its header
   row, a .docx that inflates to 19 MB and a 10 MB .txt registered with no
   size, each read six times at once; `/health` keeps answering while each
@@ -4363,6 +5555,7 @@ npm run dev               # http://localhost:4000
 | `SUPABASE_ANON_KEY` | The key every user-scoped query runs under |
 | `SUPABASE_SERVICE_ROLE_KEY` | Optional; rate limits/quotas/audit degrade without it |
 | `ANTHROPIC_API_KEY` | Optional; `/ai/*` returns 503 without it |
+| `RESEND_PARENTS_FROM` | Optional; the sender of the notice a parent gets when a student adds them ("Name <address>" on a domain verified in Resend). Unset: `INVITE_FROM_EMAIL`. Same `RESEND_API_KEY` |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | Optional; without them (and a sender) SMS is recorded `queued`, never sent |
 | `TWILIO_FROM_NUMBER` or `TWILIO_MESSAGING_SERVICE_SID` | The SMS sender: an E.164 number, or a Messaging Service (wins if both) |
 | `CORS_ORIGIN` | Allowed frontend origins, comma-separated |
@@ -4373,6 +5566,7 @@ npm run dev               # http://localhost:4000
 | `IMPORT_HOLD_EXPIRY_ENABLED` | Optional; `true` turns on held-data expiry and warning emails in the import sweep. Off until the Ready-to-apply page ships |
 | `IMPORTS_ROLLOUT` / `IMPORTS_PILOT` | The Import page: `off`, `pilot` (default; only the practices in `IMPORTS_PILOT`, firm or solo counselor ids, comma-separated) or `all`. Ready to apply is never gated |
 | `IMPORTS_AI` | `on` (default) or `off`: the AI column mapping's kill switch |
+| `LIST_MATCH_ENABLED` | `true` ranks each Build College Lists band by match score and loads the embedding model at boot (see "List matching"); default off, the list is odds order exactly as before |
 | `AGREEMENTS_ENABLED` | `true` turns on agreements (`/agreements`, `/agree/:token`); default off, every route 404 `agreements_off`. Keep off in production until the consent wording in `lib/agreementConsent.ts` is reviewed |
 | `RESEARCH_FAKE` | Tests only (`fixture`): research, match and link check return canned answers, no model or web calls. Works only when `NODE_ENV` is `development` or `test`; the server refuses to start otherwise, and logs a warning whenever it is on |
 | `SWEEP_INTERVAL_MINUTES` | Optional; runs the accountability sweep in-process on this schedule |
@@ -4382,11 +5576,12 @@ npm run dev               # http://localhost:4000
 | `GOOGLE_PICKER_MAX_FILES` | Optional; files per pick, 1-50, default 10 |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT` | Optional; Microsoft connect (tenant defaults to `common`). Redirect URI to register: `<APP_URL>/dashboard/counselor/data-hub/callback/microsoft` |
 | `MICROSOFT_PICKER_MAX_FILES` | Optional; files per OneDrive pick, 1-50, default 10 (for the picker in PR B) |
+| `ZOOM_CLIENT_ID` / `ZOOM_CLIENT_SECRET` | Optional; Zoom connect (a Marketplace General, user-managed OAuth app). Redirect URI to register: `<APP_URL>/dashboard/counselor/data-hub/callback/zoom` |
 | `APP_URL` | The app's origin: invite links, and the OAuth redirect URIs above — must match what is registered exactly |
 | `INTEGRATION_TOKEN_KEY` | 32 bytes base64; encrypts OAuth tokens. Changing it forces every reconnect |
 | `ACCESS_REVIEW_EMAIL` | Optional; inbox for counselor access requests. Defaults to `team@meridiesai.com`. The review link is built from `PUBLIC_API_URL` |
 | `STRIPE_SECRET_KEY` | Optional; the Meridies platform account's secret key (`sk_live_…`, or a restricted `rk_live_…`). Payment Tracker card payments (Stripe Connect). Without it, or without the next one, the service role key, `PUBLIC_API_URL` or migration `20261102000001`, `GET /pipeline/stripe` answers `configured: false` and the other Stripe routes 503 `stripe_unavailable` |
-| `STRIPE_WEBHOOK_SECRET` | Optional; signing secret (`whsec_…`) of the Connect webhook endpoint `<PUBLIC_API_URL>/webhooks/stripe` ("Events on connected accounts": `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.refund.updated`, `account.updated`, `account.application.deauthorized`) |
+| `STRIPE_WEBHOOK_SECRET` | Optional; signing secret (`whsec_…`) of the Connect webhook endpoint `<PUBLIC_API_URL>/webhooks/stripe` ("Events on connected accounts": `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `payment_intent.payment_failed`, `charge.refunded`, `charge.refund.updated`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `account.updated`, `account.application.deauthorized`). Test mode: an `sk_test_` key and a test endpoint's secret; events of the other mode are ignored |
 | `PUBLIC_API_URL` | This API's public origin: Twilio's status callback, the access review link, and card payments' pay links (`/pay/<token>`) |
 
 `GET /health` reports `{ status, database, schema, anthropic, serviceRole }` — presence
@@ -4449,3 +5644,11 @@ coherent step that builds on its own (a migration with its route, one screen,
 one fix). A PR the size of the v10 sync (around 20k lines) carries at least 25
 to 40 commits, never one. Squash merge still gives `main` one commit; the steps
 are for whoever reviews the PR.
+
+## Signed platform terms (20261207000001)
+
+`POST /terms/accept` with `signerName` stores the typed name and the whole signed document on
+`platform_terms_acceptances` (`lib/termsDocument.ts`). The text is `legal/<TERMS_VERSION>/`, a copy of
+meridies-landing's `content/legal/`: when the website's text changes, add a new version folder and bump
+`TERMS_VERSION`. The team reads signatures in the Supabase table editor or exports them with
+`npm run terms:export`. A deleted account keeps its record (`user_id` becomes null).

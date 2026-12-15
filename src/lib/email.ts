@@ -32,6 +32,16 @@ type Logger = {
 };
 
 const RESEND_ENDPOINT = `${resendBase}/emails`;
+/**
+ * How long one send may take. Without it a stalled connection held the request
+ * (or a whole cron run, with every message queued behind it) until a restart.
+ */
+const EMAIL_TIMEOUT_MS = 15_000;
+
+const isTimeout = (err: unknown): boolean => {
+  const name = typeof err === "object" && err !== null && "name" in err ? String((err as { name: unknown }).name) : "";
+  return name === "TimeoutError" || name === "AbortError";
+};
 
 export type OutboundResult = {
   /** Provider message id, when the provider accepted it. */
@@ -84,6 +94,8 @@ type SendEmailArgs = DeliveryColumns & {
   attachments?: EmailAttachment[];
   /** Where a reply goes when it isn't the From address (a valid address, server-chosen). */
   replyTo?: string;
+  /** Copied on the same message (an invoice's Cc, at most 5, each already validated). Never used for a blast. */
+  cc?: string[];
   /**
    * The sender's name, shown as "Name via Meridies <address>". The address is
    * still ours (the verified one); only the display name changes, so a parent
@@ -98,8 +110,22 @@ type SendEmailArgs = DeliveryColumns & {
   retryOn429?: boolean;
   /** Extra message headers (e.g. List-Unsubscribe on a recurring email). */
   headers?: Record<string, string>;
+  /**
+   * The configured sender ("Name <address>") when it isn't INVITE_FROM_EMAIL: a message with its own identity, such
+   * as the parent notice (RESEND_PARENTS_FROM). Server config only, never a client value.
+   */
+  from?: string;
+  /** Resend tags, so the provider's own logs can be filtered by kind (ASCII letters, digits, _ and - only). */
+  tags?: { name: string; value: string }[];
   logger?: Logger;
 };
+
+/** Resend refuses a tag outside [A-Za-z0-9_-] (256 characters at most); a bad one is dropped, never the email. */
+export function cleanTags(tags: { name: string; value: string }[] | undefined): { name: string; value: string }[] | undefined {
+  const ok = (v: string) => /^[A-Za-z0-9_-]{1,256}$/.test(v);
+  const kept = (tags ?? []).filter((t) => ok(t.name) && ok(t.value));
+  return kept.length ? kept : undefined;
+}
 
 /**
  * Write the audit row. Never fatal: a logging failure must not fail the send it
@@ -137,16 +163,18 @@ export function fromHeader(configured: string, name?: string | null): string {
 /** Mailpit's send API (local development only, see `DEV_MAIL_URL`). */
 async function sendToDevMail(
   base: string,
-  m: { to: string; subject: string; html: string; text: string; attachments?: EmailAttachment[]; replyTo?: string; headers?: Record<string, string>; fromName?: string | null }
+  m: { to: string; cc?: string[]; subject: string; html: string; text: string; attachments?: EmailAttachment[]; replyTo?: string; headers?: Record<string, string>; fromName?: string | null; from?: string }
 ): Promise<{ providerId: string | null; sent: boolean; errorText: string | null }> {
-  const from = /^(.*?)\s*<([^>]+)>$/.exec(fromHeader(env.INVITE_FROM_EMAIL, m.fromName));
+  const configured = m.from ?? env.INVITE_FROM_EMAIL;
+  const from = /^(.*?)\s*<([^>]+)>$/.exec(fromHeader(configured, m.fromName));
   try {
     const res = await fetch(new URL("/api/v1/send", base), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        From: from ? { Name: from[1], Email: from[2] } : { Email: env.INVITE_FROM_EMAIL },
+        From: from ? { Name: from[1], Email: from[2] } : { Email: configured },
         To: [{ Email: m.to }],
+        ...(m.cc?.length ? { Cc: m.cc.slice(0, 5).map((Email) => ({ Email })) } : {}),
         Subject: m.subject,
         HTML: m.html,
         Text: m.text,
@@ -156,6 +184,7 @@ async function sendToDevMail(
           ? { Attachments: m.attachments.map((a) => ({ Content: a.content, Filename: a.filename, ContentType: a.contentType })) }
           : {}),
       }),
+      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
     });
     const payload = (await res.json().catch(() => ({}))) as { ID?: string };
     if (res.ok && payload.ID) return { providerId: `dev-mail:${payload.ID}`, sent: true, errorText: null };
@@ -191,8 +220,10 @@ export async function sendEmail(args: SendEmailArgs): Promise<OutboundResult> {
       text,
       attachments,
       replyTo: args.replyTo,
+      cc: args.cc,
       headers: args.headers,
       fromName: args.fromName,
+      from: args.from,
     }));
     if (!sent) logger?.error({ template, err: errorText }, "dev mail send failed");
   } else if (!hasResend) {
@@ -201,13 +232,15 @@ export async function sendEmail(args: SendEmailArgs): Promise<OutboundResult> {
   } else {
     try {
       const body = JSON.stringify({
-        from: fromHeader(env.INVITE_FROM_EMAIL, args.fromName),
+        from: fromHeader(args.from ?? env.INVITE_FROM_EMAIL, args.fromName),
         to: [to],
+        ...(args.cc?.length ? { cc: args.cc.slice(0, 5) } : {}),
         subject,
         html,
         text,
         ...(args.replyTo ? { reply_to: args.replyTo } : {}),
         ...(args.headers ? { headers: args.headers } : {}),
+        ...(cleanTags(args.tags) ? { tags: cleanTags(args.tags) } : {}),
         ...(attachments
           ? { attachments: attachments.map((a) => ({ filename: a.filename, content: a.content, content_type: a.contentType })) }
           : {}),
@@ -221,6 +254,8 @@ export async function sendEmail(args: SendEmailArgs): Promise<OutboundResult> {
             ...(args.idempotencyKey ? { "Idempotency-Key": args.idempotencyKey.slice(0, 256) } : {}),
           },
           body,
+          // A new deadline for each attempt (the 429 retry is a second call).
+          signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
         });
       let res = await post();
       if (res.status === 429 && args.retryOn429) {
@@ -237,7 +272,8 @@ export async function sendEmail(args: SendEmailArgs): Promise<OutboundResult> {
         logger?.error({ status: res.status, template, err: errorText }, "email send failed");
       }
     } catch (err) {
-      errorText = err instanceof Error ? err.message : String(err);
+      // A timeout is a failed send like any network error: recorded below, never thrown.
+      errorText = isTimeout(err) ? "Email provider timed out" : err instanceof Error ? err.message : String(err);
       logger?.error({ template, err: errorText }, "email send threw");
     }
   }
@@ -481,7 +517,7 @@ export function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function escapeAttr(s: string): string {
+export function escapeAttr(s: string): string {
   return escapeHtml(s).replace(/"/g, "&quot;");
 }
 

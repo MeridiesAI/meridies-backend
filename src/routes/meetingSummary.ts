@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { hasAnthropic } from "../env.js";
 import { FAST_MODEL, runStructured } from "../lib/anthropic.js";
-import { estimatePromptTokens, reserve, settle } from "../lib/aiBudget.js";
+import { estimatePromptTokens, reserve, settle, userSubject } from "../lib/aiBudget.js";
 import { readTranscriptFile } from "../lib/documentText.js";
 import { HttpError, unavailable } from "../lib/errors.js";
 import { requireRole, resolveStudentId } from "../lib/guards.js";
@@ -33,7 +33,7 @@ const BODY_LIMIT = 3 * 1024 * 1024;
  */
 async function budgetedFake(request: FastifyRequest, step: SummaryStep): ReturnType<SummaryCall> {
   const hold = await reserve(
-    { userId: request.auth.userId },
+    userSubject(request.auth.userId, request.profile?.role),
     {
       model: FAST_MODEL,
       maxOutputTokens: step.maxTokens,
@@ -64,7 +64,9 @@ export default async function meetingSummaryRoutes(app: FastifyInstance) {
     "/meeting-summary",
     {
       bodyLimit: BODY_LIMIT,
-      preHandler: [
+      // onRequest, not preHandler: Fastify reads and parses the body between the two, and up to
+      // 3 MB must not be buffered and parsed for a caller who is not a signed-in counselor.
+      onRequest: [
         app.authenticate,
         requireRole("counselor"),
         limit("ai:meeting-summary", 10, 60, "You're running AI tools very fast. Give it a minute."),

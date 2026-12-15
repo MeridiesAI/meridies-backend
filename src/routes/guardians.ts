@@ -42,6 +42,7 @@ import {
   type RosterStudent,
 } from "../lib/guardianRoster.js";
 import { limit } from "../lib/limits.js";
+import { loadParentAccounts } from "../lib/parentInvites.js";
 import { readPaged, type PageFetch } from "../lib/pagedRead.js";
 
 type Row = Record<string, unknown>;
@@ -101,20 +102,23 @@ async function countGuardiansOf(request: FastifyRequest, studentIds: readonly st
   return total;
 }
 
+const GUARDIAN_COLUMNS = "id, student_id, full_name, email, phone, relationship, alerts_enabled, receives_reports";
+
 async function readGuardians(request: FastifyRequest, studentIds: readonly string[]): Promise<RosterGuardian[]> {
   const out: RosterGuardian[] = [];
   for (const chunk of chunks(studentIds, IN_CHUNK)) {
     // One allowance for the whole request, not one per chunk: the cap is on what a request reads.
-    const rows = await readAll(
-      (from, to) =>
-        request.db
-          .from("guardians")
-          .select("id, student_id, full_name, email, phone, relationship, alerts_enabled, receives_reports")
-          .in("student_id", chunk)
-          .order("id")
-          .range(from, to),
-      ROSTER_READ_CAP - out.length
-    );
+    const page = (columns: string) =>
+      readPaged(
+        (from, to) => request.db.from("guardians").select(columns).in("student_id", chunk).order("id").range(from, to),
+        { cap: ROSTER_READ_CAP - out.length }
+      );
+    // `added_by` (20261122000001) labels a parent the student added; an older database lists the same rows without it.
+    let r = await page(`${GUARDIAN_COLUMNS}, added_by`);
+    if ((r.error as { code?: string } | null)?.code === "42703") r = await page(GUARDIAN_COLUMNS);
+    if (r.error) throw fromPostgrest(r.error as { code?: string; message?: string });
+    if (r.truncated) throw readTooLarge();
+    const rows = r.rows;
     for (const r of rows) out.push(toRosterGuardian(r));
   }
   return out;
@@ -140,8 +144,15 @@ export default async function guardianRoutes(app: FastifyInstance) {
       const query = parseRosterQuery(request.query);
       const { students, guardians, sharedNotShown } = await loadDirectory(request, query);
       const page = pageRoster(buildRoster(students, guardians, query.q), query);
+      // The page's parent account states, for the row's Invite (20261123000002). One parent at a time, never a
+      // bulk send: the directory still sends nothing on its own. Left off when unreadable or not switched on.
+      const accounts = await loadParentAccounts(request.db, page.guardians.map((g) => g.studentId), request.log);
       reply.header("Cache-Control", "no-store");
-      return { ...page, sharedNotShown };
+      return {
+        ...page,
+        guardians: accounts ? page.guardians.map((g) => ({ ...g, parentAccount: accounts.get(g.id) ?? { state: "none" as const, invitedAt: null, expiresAt: null, delivery: null } })) : page.guardians,
+        sharedNotShown,
+      };
     }
   );
 

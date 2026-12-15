@@ -29,6 +29,7 @@ import {
   logSkipped,
   probeAxisSchema,
   runSseTurn,
+  taintReady,
   unavailableBody,
 } from "../lib/axis/failsafe.js";
 import { foldIfLong, saveState } from "../lib/axis/memory.js";
@@ -48,7 +49,8 @@ import { hasAnthropic } from "../env.js";
 import { badRequest, conflict, forbidden, fromPostgrest, HttpError, notFound, unavailable } from "../lib/errors.js";
 import { requireRole, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
-import { reinviteRestoredMeetings } from "../lib/axisRestoreMeetings.js";
+import { resyncRestoredMeetings } from "../lib/axisRestoreMeetings.js";
+import { logRestoredChoice } from "../lib/listLearning.js";
 import { storableRuns } from "../lib/axis/quotes.js";
 
 const messageSchema = z
@@ -153,6 +155,7 @@ export default async function axisRoutes(app: FastifyInstance) {
             request, conversationId: id, studentId, content: body.content, emit, signal, prepaid, newFiles: attached.length > 0,
             messageId: userMsg.id as string,
           });
+          const taintOk = await taintReady(request.db, request.log).catch(() => false);
           const { data: saved, error: saveErr } = await request.db
             .from("ai_messages")
             .insert({
@@ -165,6 +168,9 @@ export default async function axisRoutes(app: FastifyInstance) {
               // The runs the answer quoted from free text (lib/axis/quotes.ts), [] when clean. Only once
               // 20261108000004 is in (quotesChecked), so the column is never named before it exists; capped to fit it.
               ...(turn.quotesChecked ? { outside_quotes: storableRuns(turn.quotes) } : {}),
+              // Whether this turn read outside content (the dialogue state's flag), for the memory fold's summary
+              // taint. Only once 20261203000002 is in, so the insert never names a missing column.
+              ...(taintOk ? { read_outside: turn.state.outside === true } : {}),
               sources: turn.sources,
               ai_run_id: turn.runId,
             })
@@ -341,7 +347,7 @@ export default async function axisRoutes(app: FastifyInstance) {
     const id = idParam(request);
     const { data: row, error } = await request.db
       .from("axis_actions")
-      .select("id, type, status, result")
+      .select("id, type, status, result, payload")
       .eq("id", id)
       .maybeSingle();
     if (error) throw actionsError(error);
@@ -377,10 +383,12 @@ export default async function axisRoutes(app: FastifyInstance) {
         if (answer.reason === "not-approved") throw forbidden(restoreSentence(answer.reason));
         throw conflict(restoreSentence(String(answer.reason ?? "")));
       }
-      // A restored meeting sends its invitation again (Elvin, 11/8): the delete emailed a cancellation. Nothing
-      // else a restore brings back sends anything. Never throws; `invited` only when a round went out.
-      const { invited } = await reinviteRestoredMeetings(request, id);
-      return { id, status: "undone", restored: answer.restored ?? 0, paused: answer.paused ?? [], ...(invited ? { invited: true } : {}) };
+      // A restored meeting goes back on the counselor's calendar quietly (Elvin, 11/26): no invitation or update is
+      // emailed, and nothing else a restore brings back sends anything either. Never throws.
+      await resyncRestoredMeetings(request, id);
+      // A school taken off a list and restored is back on it: logged for list-builder learning. Never awaited.
+      void logRestoredChoice(request, row.payload);
+      return { id, status: "undone", restored: answer.restored ?? 0, paused: answer.paused ?? [] };
     }
     let answer: unknown;
     try {

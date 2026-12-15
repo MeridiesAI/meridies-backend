@@ -13,6 +13,7 @@
  *    term of scrubber.
  */
 
+import { isUnderMinAge, UNDER_AGE_MESSAGE } from "./age.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FastifyBaseLogger, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -26,7 +27,7 @@ import { toRankBand } from "./serialize.js";
 
 type Row = Record<string, unknown>;
 
-export const MAX_AXES = 10;
+export const MAX_AXES = 12;
 
 const s = (v: unknown): string | null => (v == null || v === "" ? null : String(v));
 const n = (v: unknown): number | null => {
@@ -233,7 +234,7 @@ export const infoPatchSchema = z
     parentEmail: z.union([z.string().trim().email().max(254), z.literal("")]).nullable(),
     parentPhone: optionalText(40),
     gender: z.enum(["female", "male", "non-binary", "undisclosed"]).nullable(),
-    birthday: z.string().date().nullable(),
+    birthday: z.string().date().refine((v) => !isUnderMinAge(v), { message: UNDER_AGE_MESSAGE }).nullable(),
     citizenship: z.enum(["us-citizen", "permanent-resident", "international"]).nullable(),
     firstGen: z.boolean().nullable(),
     livingWithParent: z.boolean().nullable(),
@@ -408,7 +409,7 @@ export async function deriveAxisScores(
   db: SupabaseClient,
   studentId: string
 ): Promise<Record<string, number | null>> {
-  const [academics, courses, activities, awards, essays] = await Promise.all([
+  const [academics, courses, activities, awards, essays, recs] = await Promise.all([
     db
       .from("student_academics")
       .select("gpa_weighted, gpa_scale, sat_superscore, act_composite, rigor_count")
@@ -418,8 +419,10 @@ export async function deriveAxisScores(
     db.from("activities").select("id", { count: "exact", head: true }).eq("student_id", studentId),
     db.from("awards").select("id", { count: "exact", head: true }).eq("student_id", studentId),
     db.from("essays").select("status").eq("student_id", studentId),
+    // Recommendation-letter tasks: the card's "Recs" stat counts them.
+    db.from("deliverables").select("status").eq("student_id", studentId).eq("kind", "recommendation"),
   ]);
-  for (const r of [academics, courses, activities, awards, essays]) {
+  for (const r of [academics, courses, activities, awards, essays, recs]) {
     if (r.error) throw fromPostgrest(r.error);
   }
 
@@ -439,6 +442,8 @@ export async function deriveAxisScores(
 
   const essayRows = (essays.data ?? []) as Row[];
 
+  const recRows = (recs.data ?? []) as Row[];
+
   const grades = gpa === null ? null : clampPct((gpa / 4.5) * 100);
   return {
     grades,
@@ -450,6 +455,8 @@ export async function deriveAxisScores(
       activityCount + awardCount === 0
         ? null
         : clampPct(((activityCount / 5) * 0.65 + (awardCount / 4) * 0.35) * 100),
+    recs:
+      recRows.length === 0 ? null : clampPct((recRows.filter((r) => r.status === "complete").length / recRows.length) * 100),
     essays:
       essayRows.length === 0
         ? null
@@ -465,10 +472,14 @@ export type PolygonAxisDto = {
   key: string;
   label: string;
   description: string | null;
-  /** The counselor's score where set, else the derived one; null when neither exists. */
+  /** The counselor's score where set, else the AI's estimate, else the derived one; null when none exists. */
   score: number | null;
   autoScore: number | null;
   manualScore: number | null;
+  /** Estimate with AI: the model's 0-100 read and why (the reason is the counselor's, never the student's). */
+  aiScore: number | null;
+  aiRationale: string | null;
+  aiScoredAt: string | null;
   isManual: boolean;
   custom: boolean;
   hidden: boolean;
@@ -478,14 +489,18 @@ export type PolygonAxisDto = {
 export function toAxisDto(r: Row): PolygonAxisDto {
   const manual = n(r.manual_score);
   const auto = n(r.auto_score);
+  const ai = n(r.ai_score);
   return {
     id: String(r.id),
     key: String(r.key),
     label: String(r.label),
     description: s(r.description),
-    score: manual ?? auto,
+    score: manual ?? ai ?? auto,
     autoScore: auto,
     manualScore: manual,
+    aiScore: ai,
+    aiRationale: s(r.ai_rationale),
+    aiScoredAt: s(r.ai_scored_at),
     isManual: manual !== null,
     custom: r.source === "custom",
     hidden: r.hidden === true,
@@ -584,7 +599,9 @@ export type PolygonResponse = {
   readOnly: boolean;
 };
 
-function polygonResponse(axes: PolygonAxisDto[], readOnly: boolean): PolygonResponse {
+function polygonResponse(all: PolygonAxisDto[], readOnly: boolean): PolygonResponse {
+  // The model's reasoning is the counselor's working note; the student reads the number only.
+  const axes = readOnly ? all.map((a) => ({ ...a, aiRationale: null })) : all;
   const visible = axes.filter((a) => !a.hidden);
   return {
     axes: visible,

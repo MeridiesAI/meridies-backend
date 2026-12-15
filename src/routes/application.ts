@@ -28,6 +28,7 @@ import { serializeErr } from "../lib/requestLog.js";
 import { resolveStudentId } from "../lib/guards.js";
 import { loadIntakeFills, questionnaireRowIds } from "../lib/intakeFills.js";
 import { limit } from "../lib/limits.js";
+import { logChoice, type ChoiceSource } from "../lib/listLearning.js";
 import { resultsUnavailable } from "../lib/resultsAvailability.js";
 import { getRemoteFile, exportGoogleDocText } from "../lib/suiteApi.js";
 import { essayBodyChanged } from "../lib/inactivity.js";
@@ -41,8 +42,8 @@ import {
   type SupplementLayout,
 } from "../lib/supplementLayout.js";
 import { noticeEssayEdit } from "../lib/essayNotice.js";
+import { deadlineAfterRoundChange, knownDate, loadOfficialDeadlines } from "../lib/officialDeadlines.js";
 import {
-  catalogDeadline,
   ESSAY_SELECT,
   GRADES,
   initialsOf,
@@ -50,6 +51,7 @@ import {
   RECOGNITION,
   STAGE_STATUS,
   TIMINGS,
+  toEssayCollege,
   toEssayDoc,
   toListCollege,
   toRecommendation,
@@ -65,11 +67,10 @@ import {
   currentCycle,
   docTitle,
   exportDocText,
-  exportDocTextResult,
-  googleDocIdFromUrl,
   splitAnswers,
   type DocPrompt,
 } from "../lib/supplementDocs.js";
+import { ESSAY_TEXT_COLUMNS, linkedGoogleDoc, readLinkedEssay, readPickedEssay } from "../lib/essayText.js";
 
 type Row = Record<string, unknown>;
 
@@ -153,7 +154,10 @@ const isStudent = (request: FastifyRequest) => request.profile.role === "student
 
 /**
  * Put a school on a list. Used by "Add" and by accepting a recommendation, so
- * both dedupe the same way: by catalog identity, then by name.
+ * both dedupe the same way: by catalog identity, then by name. Every add is
+ * logged for list-builder learning (lib/listLearning.ts, never awaited) as
+ * `opts.choice` (default "manual"; AxIS's requests read "axis" whatever is
+ * passed); null means the caller logs it, as a batch.
  */
 export async function addToList(
   request: FastifyRequest,
@@ -166,7 +170,8 @@ export async function addToList(
     status?: (typeof STATUSES)[number];
     intendedMajor?: string | null;
     deadline?: string | null;
-  }
+  },
+  opts: { choice?: ChoiceSource | null } = {}
 ): Promise<Row> {
   let catalog: Row | null = null;
   if (input.collegeId) {
@@ -196,6 +201,13 @@ export async function addToList(
 
   const round = input.round ?? "RD";
   const maxOrder = (existing.data ?? []).length;
+  // The round's date: the official one for this cycle, else the catalog's curated one (lib/officialDeadlines.ts).
+  let deadline = input.deadline ?? null;
+  if (deadline === null && catalog) {
+    const cycle = currentCycle();
+    const official = await loadOfficialDeadlines(request.db, String(catalog.id), cycle, request.log);
+    deadline = knownDate({ official, curated: catalog.deadlines, cycle }, round);
+  }
   const insert: Row = {
     student_id: studentId,
     college_id: catalog ? catalog.id : null,
@@ -204,7 +216,7 @@ export async function addToList(
     brand_color: catalog?.brand_color ?? null,
     round,
     status: input.status ?? "not-started",
-    deadline: input.deadline ?? (catalog ? catalogDeadline(catalog.deadlines, round) : null),
+    deadline,
     intended_major: input.intendedMajor ?? null,
     added_by: request.auth.userId,
     sort_order: Math.min(maxOrder, 999),
@@ -214,6 +226,9 @@ export async function addToList(
 
   const { data, error } = await request.db.from("student_colleges").insert(insert).select(LIST_SELECT).single();
   if (error) throw fromPostgrest(error);
+  if (opts.choice !== null) {
+    void logChoice(request, { studentId, collegeId: (data as Row).college_id as string | null, action: "added", source: opts.choice ?? "manual" });
+  }
   return data as Row;
 }
 
@@ -482,14 +497,20 @@ export default async function applicationRoutes(app: FastifyInstance) {
       const update: Row = {};
       if (b.round !== undefined) {
         update.round = b.round;
-        // A round change moves the deadline with it, unless the counselor had
-        // already typed their own date over the catalog's.
+        // The date belongs to the round (lib/officialDeadlines.ts): the new round's official or curated date
+        // fills in, and a date filled in for the old round goes when the new one has none. A school typed in by
+        // hand has no dates on file, so its typed date stays.
         const college = (current.college ?? null) as Row | null;
         if (b.deadline === undefined && college) {
-          const was = catalogDeadline(college.deadlines, (current.round as string | null) ?? null);
-          if (current.deadline == null || current.deadline === was) {
-            update.deadline = catalogDeadline(college.deadlines, b.round);
-          }
+          const cycle = currentCycle();
+          const official = await loadOfficialDeadlines(request.db, (college.id as string | null) ?? null, cycle, request.log);
+          const next = deadlineAfterRoundChange(
+            (current.deadline as string | null) ?? null,
+            (current.round as string | null) ?? null,
+            b.round,
+            { official, curated: college.deadlines, cycle }
+          );
+          if (next !== undefined) update.deadline = next;
         }
       }
       if (b.fit !== undefined) update.fit = b.fit;
@@ -544,8 +565,17 @@ export default async function applicationRoutes(app: FastifyInstance) {
       const { id } = idParam.parse(request.params);
       const current = await loadListRow(request, id);
       await resolveStudentId(request, String(current.student_id), "edit");
-      const { error } = await request.db.from("student_colleges").delete().eq("id", id);
+      const { data: gone, error } = await request.db.from("student_colleges").delete().eq("id", id).select("id");
       if (error) throw fromPostgrest(error);
+      // Logged only when a row really went (RLS turns a refused delete into zero rows, not an error).
+      if ((gone ?? []).length > 0) {
+        void logChoice(request, {
+          studentId: String(current.student_id),
+          collegeId: (current.college_id as string | null) ?? null,
+          action: "removed",
+          source: "manual",
+        });
+      }
       return { deleted: true };
     }
   );
@@ -588,6 +618,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
           .select("*")
           .single();
         if (error) throw fromPostgrest(error);
+        void logChoice(request, { studentId, collegeId: b.collegeId ?? null, action: "recommended", source: "manual" });
         return reply.code(200).send(toRecommendation(data as Row));
       }
 
@@ -605,6 +636,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
         .select("*")
         .single();
       if (error) throw fromPostgrest(error);
+      void logChoice(request, { studentId, collegeId: b.collegeId ?? null, action: "recommended", source: "manual" });
       return reply.code(201).send(toRecommendation(data as Row));
     }
   );
@@ -700,13 +732,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
 
       return {
         cycle,
-        colleges: rows.map((r) => ({
-          id: String(r.id),
-          collegeId: (r.college_id as string | null) ?? null,
-          name: String(r.name),
-          initials: String(r.initials ?? "") || initialsOf(String(r.name)),
-          color: String(r.brand_color ?? "") || "#176b45",
-        })),
+        colleges: rows.map((r) => toEssayCollege(r)),
         essays: (essays.data ?? []).map((r) => essayDto(request, r as Row)),
         prompts: (prompts.data ?? []).map((r) => toSupplementPrompt(r as Row)),
         docs: (docs.data ?? []).map((r) => ({
@@ -886,7 +912,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
       // The body is read only to tell the counselor it changed (lib/essayNotice.ts); it is never logged.
       const { data: current, error: readError } = await request.db
         .from("essays")
-        .select(b.body !== undefined ? "student_id, body" : "student_id")
+        .select(b.body !== undefined ? "student_id, body, external_url" : "student_id, external_url")
         .eq("id", id)
         .maybeSingle<Row>();
       if (readError) throw fromPostgrest(readError);
@@ -906,13 +932,23 @@ export default async function applicationRoutes(app: FastifyInstance) {
         update.text_status = "read";
       }
       if (b.externalUrl !== undefined) update.external_url = b.externalUrl;
+      // A different Doc: the old Doc's text and count go, and the row reads "not read yet" until the new one is read
+      // (just below, when the caller may read it). Removing the link keeps the text, so typed work isn't lost.
+      const relinked = Boolean(b.externalUrl) && b.externalUrl !== current.external_url && b.body === undefined;
+      if (relinked) Object.assign(update, { body: "", text_status: "pending", text_synced_at: null });
       if (b.status !== undefined) update.status = b.status;
       if (b.dueDate !== undefined) update.due_date = b.dueDate;
       if (b.sortOrder !== undefined) update.sort_order = b.sortOrder;
 
-      const { data, error } = await request.db.from("essays").update(update).eq("id", id).select(ESSAY_SELECT).maybeSingle();
+      const { data: saved, error } = await request.db.from("essays").update(update).eq("id", id).select(ESSAY_SELECT).maybeSingle();
       if (error) throw fromPostgrest(error);
-      if (!data) throw notFound();
+      if (!saved) throw notFound();
+      let data = saved as Row;
+      if (relinked) {
+        // Best effort: a Doc the caller can't read yet stays "not read yet" and Essays offers to pick it.
+        const r = await readLinkedEssay(request, data, { select: ESSAY_SELECT }).catch(() => null);
+        if (r?.ok && r.row) data = r.row;
+      }
       if (b.body !== undefined) {
         await logEssayProgress(request, studentId, data as Row, "update");
         if (essayBodyChanged(current.body as string | null, b.body)) void noticeEssayEdit(request, studentId, id);
@@ -977,7 +1013,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
       if (b.essayId) {
         const { data, error: curError } = await request.db
           .from("essays")
-          .select("id, student_id, essay_kind, body")
+          .select("id, student_id, essay_kind, body, prompt")
           .eq("id", b.essayId)
           .maybeSingle();
         if (curError) throw fromPostgrest(curError);
@@ -988,7 +1024,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
       const kind = current ? String(current.essay_kind ?? "supplement") : (b.essayKind ?? "supplement");
       if (text && kind !== "other") {
         const aiAllowed = documentReadableForTask(toAiDoc(doc as Row), true).allowed;
-        text = (await essayOnly(request, studentId, text, { aiAllowed })).text;
+        text = (await essayOnly(request, studentId, text, { aiAllowed, prompt: current ? (current.prompt as string | null) : null })).text;
       }
 
       if (b.essayId) {
@@ -1063,9 +1099,19 @@ export default async function applicationRoutes(app: FastifyInstance) {
         .limit(25);
       const { data: essays } = await request.db
         .from("essays")
-        .select("id, body, supplement_doc_id, college_supplement_id, prompt, external_url, link_owner_id, document_id")
+        .select(`id, body, college_supplement_id, ${ESSAY_TEXT_COLUMNS}`)
         .eq("student_id", studentId)
         .limit(300);
+      // Essays filed from a Doc the caller picked in Drive, read again when the Doc changed (lib/essayText.ts).
+      const pickedIds = [...new Set((essays ?? []).map((e) => e.document_id).filter((id): id is string => typeof id === "string"))];
+      const { data: pickedDocs } = pickedIds.length
+        ? await request.db
+            .from("documents")
+            .select("id, student_id, owner_id, external_provider, external_file_id, external_drive_id, kind_confirmed, available_to_llm, kind, ai_access, ferpa_waived")
+            .in("id", pickedIds.slice(0, 300))
+            .eq("owner_id", me)
+            .eq("external_provider", "google")
+        : { data: [] as Row[] };
 
       const jobs: (() => Promise<void>)[] = [];
       for (const d of docs ?? []) {
@@ -1093,26 +1139,30 @@ export default async function applicationRoutes(app: FastifyInstance) {
           await request.db.from("supplement_docs").update({ text_synced_at: now }).eq("id", d.id);
         });
       }
-      for (const e of (essays ?? []).filter((x) => x.external_url && x.link_owner_id === me && !x.supplement_doc_id && !x.document_id).slice(0, 25)) {
-        const fileId = googleDocIdFromUrl(String(e.external_url));
-        if (!fileId) continue;
+      // A pasted Google Doc link, read only with the grant of whoever linked it (lib/essayText.ts, which a
+      // Narrative Coherence run uses too). A first read is stamped even when the Doc is empty, so the row
+      // stops reading as "not read yet".
+      for (const e of (essays ?? []).filter((x) => "fileId" in linkedGoogleDoc(x, me)).slice(0, 25)) {
         jobs.push(async () => {
-          const r = await exportDocTextResult(me, fileId, request.log).catch((err: unknown) => {
-            request.log.warn({ err: serializeErr(err) }, "linked essay doc export threw");
-            return { ok: false as const, reason: "failed" as const };
-          });
+          const r = await readLinkedEssay(request, e, { now });
           if (!r.ok) {
             if (r.reason === "not-picked") notPicked.push(String(e.id));
             else failed.push(String(e.id));
             return;
           }
-          const text = r.text;
-          if (text === (e.body ?? "")) return;
-          const { error } = await request.db
-            .from("essays")
-            .update({ body: text, text_status: "read", text_synced_at: now })
-            .eq("id", e.id);
-          if (!error) updated++;
+          if (r.row) updated++;
+        });
+      }
+
+      const docById = new Map((pickedDocs ?? []).map((d) => [String(d.id), d as Row]));
+      for (const e of (essays ?? []).filter((x) => docById.has(String(x.document_id))).slice(0, 25)) {
+        jobs.push(async () => {
+          const r = await readPickedEssay(request, e as Row, docById.get(String(e.document_id))!, { now });
+          if (!r.ok) {
+            if (r.reason !== "skip") failed.push(String(e.id));
+            return;
+          }
+          if (r.row) updated++;
         });
       }
 

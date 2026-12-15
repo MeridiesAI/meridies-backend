@@ -65,14 +65,36 @@ const TEXT_RULES: Rule[] = [
   { kind: "activity-list", label: "Position/Leadership", re: /\bposition\s*\/\s*leadership\b/i },
   { kind: "essay", label: "Personal Statement", re: /\bpersonal\s+statement\b/i },
   { kind: "essay", label: "Supplemental Essay", re: /\bsupplement(?:al)?\s+essay\b/i },
-  { kind: "essay", label: "Essay prompt", re: /^\s*(?:essay\s+)?prompt\s*[:\-]/im },
+  // Horizontal whitespace only (`[^\S\r\n\u2028\u2029]`): with `m`, a `\s*` after `^` ran on across every following
+  // blank line from every line start, quadratic in the text (0.7 s at GUESS_TEXT_LIMIT; bug sweep 2026-11-28, C4).
+  { kind: "essay", label: "Essay prompt", re: /^[^\S\r\n\u2028\u2029]*(?:essay[^\S\r\n\u2028\u2029]+)?prompt[^\S\r\n\u2028\u2029]*[:\-]/im },
   { kind: "essay", label: "Word count", re: /\bword\s+count\b/i },
 ];
 
-/** A resume's usual section headings, each on a line of its own. */
-const RESUME_HEADINGS =
-  /^\s*(?:education|(?:work|professional|relevant|research|volunteer|leadership)?\s*experience|skills(?:\s*(?:&|and)\s*interests)?|honors(?:\s*(?:&|and)\s*awards)?|awards|leadership|activities|interests|certifications|summary|objective)\s*:?\s*$/gim;
+/**
+ * A resume's usual section headings, each on a line of its own: tested against ONE trimmed line at a time
+ * (`resumeHeadings`), never the whole text. The old whole-text pattern (`/^\s*…\s*$/gim`) let its two `\s*` run across
+ * line breaks from every line start, so a 20 KB upload of blank lines took about an hour of the event loop and stalled
+ * the whole API (bug sweep 2026-11-28, C4). JavaScript's own line terminators are the split, so U+2028/U+2029 can't
+ * smuggle a long run back into one line.
+ */
+const RESUME_HEADING_LINE =
+  /^(?:education|(?:(?:work|professional|relevant|research|volunteer|leadership)\s*)?experience|skills(?:\s*(?:&|and)\s*interests)?|honors(?:\s*(?:&|and)\s*awards)?|awards|leadership|activities|interests|certifications|summary|objective)\s*:?$/i;
+/** No heading is longer than this, so a longer line is skipped without running the pattern. */
+const HEADING_LINE_MAX = 60;
+const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 const CONTACT = /[\w.+-]+@[\w-]+\.[\w.-]+|\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/;
+
+/** The distinct resume headings in the text, lowercased without a trailing colon. Linear in the text. */
+export function resumeHeadings(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of text.split(LINE_BREAK)) {
+    const line = raw.trim();
+    if (line.length === 0 || line.length > HEADING_LINE_MAX || !RESUME_HEADING_LINE.test(line)) continue;
+    out.add(line.toLowerCase().replace(/[:\s]+$/, ""));
+  }
+  return out;
+}
 
 /**
  * Signals from the text's shape, for files that never print their type. Three or more resume headings are a
@@ -81,7 +103,7 @@ const CONTACT = /[\w.+-]+@[\w-]+\.[\w.-]+|\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/;
  * when nothing was printed at all (`phrases`): a recommendation letter is first-person prose too.
  */
 function shapeMatches(text: string, phrases: number): { kind: GuessKind; label: string }[] {
-  const headings = new Set((text.match(RESUME_HEADINGS) ?? []).map((h) => h.trim().toLowerCase().replace(/[:\s]+$/, "")));
+  const headings = resumeHeadings(text);
   if (headings.size >= 3) {
     const out = [{ kind: "resume" as const, label: "resume sections" }];
     if (CONTACT.test(text.slice(0, 400))) out.push({ kind: "resume", label: "contact line" });

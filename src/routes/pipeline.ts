@@ -29,18 +29,11 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { crmError, fillTemplate, loadWorkspace, paragraphs, todayIn, type Workspace } from "../lib/crm.js";
 import { brandedEmail, brandedText, sendEmail, sendSms } from "../lib/email.js";
-import {
-  billToOf,
-  invoiceStatus,
-  readPractice,
-  renderInvoiceEmail,
-  type InvoiceDocument,
-  type InvoiceEmailAgreement,
-  type InvoiceStatus,
-  type PracticeIdentity,
-} from "../lib/invoiceDocument.js";
+import { invoiceStatus, readPractice, type PracticeIdentity } from "../lib/invoiceDocument.js";
+import { draftInvoice, draftStatus, invoiceEmail, type InvoiceDraft } from "../lib/invoiceSend.js";
 import {
   checkInvoiceAgreement,
+  type DraftSender,
   INVOICE_AGREEMENT_TEMPLATE,
   invoiceAgreementInput,
   issueInvoiceAgreement,
@@ -55,6 +48,7 @@ import { activeStudentMessage, isValidPhone, missingForActiveStudent } from "../
 import { createInvitation } from "../lib/invites.js";
 import { contactHasSignedAgreement, isSignedAgreementRestrict, SIGNED_AGREEMENT_CONTACT_MESSAGE } from "../lib/agreements.js";
 import { enforceQuota, limit } from "../lib/limits.js";
+import { readCardIssues, withCardIssues } from "../lib/cardIssues.js";
 import { deriveAccount, formatUsd, PAYMENT_METHODS, planInvoice, planLine, planPayment, totals, type AccountDTO } from "../lib/payments.js";
 import {
   CONTACT_EXTRA_COLUMNS,
@@ -69,6 +63,14 @@ import { serializeErr } from "../lib/requestLog.js";
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { invoiceOwed, payLinkBlock, stripeUnavailable } from "../lib/stripeConnect.js";
 import { mintPayLink, practiceAccount, stripeConfigured } from "../lib/stripePractice.js";
+import { buildExtras, composerUnavailable, practiceIdOf, readStyle, settingsError, sourceFromInvoiceRow, type InvoiceExtras } from "../lib/invoiceSettings.js";
+import { composerFields, composerProblem, hasComposerFields, toStoredLines } from "../lib/invoiceComposer.js";
+import { snapshotOf, styleFields } from "../lib/invoiceStyle.js";
+import { takesCardMethod } from "../lib/paymentMethods.js";
+import { textingAvailable, textingUnavailable } from "../lib/invoiceTexting.js";
+import { contractAttachment } from "../lib/invoiceAgreement.js";
+import { isResultsNotApplied as columnsMissing } from "../lib/resultsAvailability.js";
+import { templateToPackage, toTemplateDTO } from "../lib/packageTemplates.js";
 
 type Row = Record<string, unknown>;
 
@@ -422,28 +424,25 @@ async function loadAccount(request: FastifyRequest, contactId: string): Promise<
   if (payments.error) throw crmError(payments.error);
   if (refunds.error) throw crmError(refunds.error);
   if (!pkg.data) return null;
-  return deriveAccount(
+  const account = deriveAccount(
     pkg.data as Row,
     (invoices.data ?? []) as Row[],
     (payments.data ?? []) as Row[],
     todayIn(request.profile.timezone),
     (refunds.data ?? []) as Row[]
   );
+  return withCardIssues(account, await cardIssuesFor(request, [contactId]), (payments.data ?? []) as Row[]);
 }
 
-type InvoiceDraft = {
-  label: string;
-  /** The package it bills: the invoice's one line item. */
-  packageName: string;
-  issuedOn: string;
-  grossCents: number;
-  creditAppliedCents: number;
-  alreadyPaidCents: number;
-  amountDueCents: number;
-  dueOn: string;
-  /** Which payment of the package this is, in words. */
-  plan: string | null;
-};
+/** Failed card payments and disputes (lib/cardIssues.ts). Never fails the tracker: without them it reads as before. */
+async function cardIssuesFor(request: FastifyRequest, contactIds: string[]): Promise<Row[]> {
+  try {
+    return await readCardIssues(request.db, contactIds);
+  } catch (err) {
+    request.log.warn({ err: serializeErr(err) }, "pipeline: could not read card issues");
+    return [];
+  }
+}
 
 /** The invoice email, the same for the preview and the send. A pay link adds a "Pay by card" button. */
 /**
@@ -473,75 +472,15 @@ function practiceOf(request: FastifyRequest, contact: Row): Promise<PracticeIden
 }
 
 /**
- * The invoice email, the same for the preview and the send: the invoice
- * document (lib/invoiceDocument.ts) with every figure as the draft states it.
- * A pay link adds a "Pay by card" button. An agreement (lib/invoiceAgreement.ts) adds its block
- * above the invoice, a subject that says so, and `recordText` with its private link left out;
- * without one the email is exactly the invoice email.
+ * The signer of a drafted contract: the caller, with the practice name the acceptance emails use (the firm's name,
+ * else the sender's own). Read only when a draft is attached.
  */
-function invoiceEmail(
-  contact: Row,
-  draft: InvoiceDraft,
-  number: string | null,
-  senderName: string | null,
-  practice: PracticeIdentity,
-  status: InvoiceStatus,
-  payLink: string | null = null,
-  agreement: InvoiceEmailAgreement | null = null
-) {
-  const to = String(contact.parent_email || contact.student_email || "");
-  const toParent = Boolean(contact.parent_email);
-  const doc: InvoiceDocument = {
-    practice,
-    number,
-    issuedOn: draft.issuedOn,
-    dueOn: draft.dueOn,
-    billTo: billToOf(contact),
-    lines: [{ description: draft.packageName, detail: draft.label, amountCents: draft.grossCents }],
-    subtotalCents: draft.grossCents,
-    creditAppliedCents: draft.creditAppliedCents,
-    alreadyPaidCents: draft.alreadyPaidCents,
-    amountDueCents: draft.amountDueCents,
-    status,
-    payUrl: payLink,
-    plan: draft.plan,
-    footnote: toParent
-      ? guardianFootnote(senderName)
-      : senderName
-        ? `Sent by ${senderName} through Meridies.`
-        : "Sent through Meridies.",
-  };
-  const { html, text, recordText } = renderInvoiceEmail(doc, agreement);
-  const subject = `Invoice${number ? ` ${number}` : ""}: ${formatUsd(draft.amountDueCents)} due ${draft.dueOn}`;
-  return {
-    to,
-    recipientKind: contact.parent_email ? ("guardian" as const) : ("student" as const),
-    subject: agreement ? withAgreementSubject(subject) : subject,
-    html,
-    text,
-    ...(recordText !== undefined ? { recordText } : {}),
-  };
-}
-
-/** A new invoice's status: nothing left to ask is paid (as deriveAccount will read it), else due. */
-const draftStatus = (d: InvoiceDraft): InvoiceStatus => (d.amountDueCents <= 0 ? "paid" : "due");
-
-/** Plan an invoice for this account, or the 409 that says why it can't be sent. */
-function draftInvoice(account: AccountDTO, credits: boolean, b: { label: string; amountCents: number; dueOn: string }, issuedOn: string): InvoiceDraft {
-  // Without the migration no credit can be recorded against an invoice.
-  const plan = planInvoice(credits ? account : { ...account, creditCents: 0 }, b.amountCents);
-  if (!plan.ok) throw new HttpError(409, plan.reason, plan.code);
-  return {
-    label: b.label,
-    packageName: account.packageName,
-    issuedOn,
-    grossCents: plan.grossCents,
-    creditAppliedCents: plan.creditAppliedCents,
-    alreadyPaidCents: plan.alreadyPaidCents,
-    amountDueCents: plan.amountDueCents,
-    dueOn: b.dueOn,
-    plan: planLine(account, account.invoices.filter((i) => i.state !== "void").length + 1),
-  };
+async function draftSender(request: FastifyRequest, contact: Row, input: object | undefined): Promise<DraftSender | undefined> {
+  if (!input || !("draftId" in input)) return undefined;
+  const counselorName = request.profile.full_name ?? "";
+  const firmId = (contact.firm_id as string | null) ?? null;
+  const practiceName = (await readPractice(request.db, { firmId, counselorId: request.auth.userId }, counselorName || null)).name;
+  return { counselorId: request.auth.userId, counselorName, practiceName };
 }
 
 async function requireAccount(request: FastifyRequest, contactId: string): Promise<AccountDTO> {
@@ -571,6 +510,20 @@ async function payLinkIfCards(request: FastifyRequest, invoice: Row, owedCents: 
   }
 }
 
+/**
+ * The invoice's own page link when it has no card button (it names ways to pay that aren't card, or the practice
+ * doesn't take cards yet): a pay token the page opens with, view only. Never fails the caller: without the card
+ * migration (no tokens table) there is simply no link.
+ */
+async function viewLinkFor(request: FastifyRequest, invoice: Row): Promise<string | null> {
+  try {
+    return await mintPayLink(request.db, String(invoice.id), request.auth.userId);
+  } catch (err) {
+    request.log.warn({ err: serializeErr(err) }, "pipeline: could not make a view link");
+    return null;
+  }
+}
+
 /** Whether an invoice from this practice would carry a pay link (the Send preview's button). Mints nothing. */
 async function takesCards(request: FastifyRequest, practiceId: string): Promise<boolean> {
   try {
@@ -579,6 +532,38 @@ async function takesCards(request: FastifyRequest, practiceId: string): Promise<
   } catch {
     return false;
   }
+}
+
+/** Create or change a family's package (the PUT and the from-template copy share it). */
+async function savePackage(
+  request: FastifyRequest,
+  id: string,
+  b: { packageName: string; totalCents: number; installments: number; durationMonths?: number | null }
+): Promise<AccountDTO> {
+  await loadContactRow(request, id);
+
+  const existing = await request.db.from("pipeline_packages").select("contact_id").eq("contact_id", id).maybeSingle();
+  if (existing.error) throw crmError(existing.error);
+  const row = {
+    package_name: b.packageName,
+    total_cents: b.totalCents,
+    installments: b.installments,
+    ...(b.durationMonths !== undefined ? { duration_months: b.durationMonths } : {}),
+  };
+  const { error } = existing.data
+    ? await request.db.from("pipeline_packages").update(row).eq("contact_id", id)
+    : await request.db.from("pipeline_packages").insert({ ...row, contact_id: id, created_by: request.auth.userId });
+  if (error) {
+    if (error.code === "42501") throw forbidden("Only a firm admin or this family's owner can bill them");
+    // The package-length migration isn't applied: say so, the app resends without it.
+    if (error.code === "42703" && b.durationMonths !== undefined) {
+      throw new HttpError(503, "Package length isn't switched on yet", "package_duration_unavailable");
+    }
+    throw crmError(error);
+  }
+  const account = await loadAccount(request, id);
+  if (!account) throw forbidden("Only a firm admin or this family's owner can bill them");
+  return account;
 }
 
 export default async function pipelineRoutes(app: FastifyInstance) {
@@ -1156,8 +1141,14 @@ export default async function pipelineRoutes(app: FastifyInstance) {
     const inv = group((invoices.data ?? []) as Row[]);
     const pay = group((payments.data ?? []) as Row[]);
     const ref = group((refunds.data ?? []) as Row[]);
-    const accounts = ((pkgs.data ?? []) as Row[]).map((p) =>
-      deriveAccount(p, inv.get(String(p.contact_id)) ?? [], pay.get(String(p.contact_id)) ?? [], today, ref.get(String(p.contact_id)) ?? [])
+    const pkgRows = (pkgs.data ?? []) as Row[];
+    const issues = await cardIssuesFor(request, pkgRows.map((p) => String(p.contact_id)));
+    const accounts = pkgRows.map((p) =>
+      withCardIssues(
+        deriveAccount(p, inv.get(String(p.contact_id)) ?? [], pay.get(String(p.contact_id)) ?? [], today, ref.get(String(p.contact_id)) ?? []),
+        issues,
+        pay.get(String(p.contact_id)) ?? []
+      )
     );
     const billed = new Set(accounts.map((a) => a.contactId));
     const unbilled = ((contacts.data ?? []) as Row[])
@@ -1179,30 +1170,26 @@ export default async function pipelineRoutes(app: FastifyInstance) {
       })
       .strict()
       .parse(request.body);
-    await loadContactRow(request, id);
+    return savePackage(request, id, b);
+  });
 
-    const existing = await request.db.from("pipeline_packages").select("contact_id").eq("contact_id", id).maybeSingle();
-    if (existing.error) throw crmError(existing.error);
-    const row = {
-      package_name: b.packageName,
-      total_cents: b.totalCents,
-      installments: b.installments,
-      ...(b.durationMonths !== undefined ? { duration_months: b.durationMonths } : {}),
-    };
-    const { error } = existing.data
-      ? await request.db.from("pipeline_packages").update(row).eq("contact_id", id)
-      : await request.db.from("pipeline_packages").insert({ ...row, contact_id: id, created_by: request.auth.userId });
-    if (error) {
-      if (error.code === "42501") throw forbidden("Only a firm admin or this family's owner can bill them");
-      // The package-length migration isn't applied: say so, the app resends without it.
-      if (error.code === "42703" && b.durationMonths !== undefined) {
-        throw new HttpError(503, "Package length isn't switched on yet", "package_duration_unavailable");
-      }
-      throw crmError(error);
-    }
-    const account = await loadAccount(request, id);
-    if (!account) throw forbidden("Only a firm admin or this family's owner can bill them");
-    return account;
+  /**
+   * Set a family up from a package in the practice's library: the template is COPIED into the family's package
+   * (name, total, installments, length), which stays editable on its own. Answers the account and the payment
+   * plan the template describes (deposit first, then even installments), so the composer can prefill the first
+   * invoice. 404 for an archived or another practice's template.
+   */
+  app.post("/contacts/:id/package/from-template", { preHandler: write("pipeline:billing", 60) }, async (request) => {
+    const { id } = idParam.parse(request.params);
+    const b = z.object({ templateId: uuid }).strict().parse(request.body);
+    const contact = await loadContactRow(request, id);
+    const { data, error } = await request.db.from("pipeline_package_templates").select("*").eq("id", b.templateId).maybeSingle();
+    if (error) throw settingsError(error);
+    const row = data as Row | null;
+    if (!row || row.archived_at || String(row.practice_id) !== practiceIdOf(contact)) throw notFound("That package isn't in your library");
+    const t = toTemplateDTO(row);
+    const account = await savePackage(request, id, templateToPackage(t));
+    return { account, template: { id: t.id, name: t.name, depositCents: t.depositCents }, plan: t.plan };
   });
 
   const invoiceBody = z.object({
@@ -1210,6 +1197,39 @@ export default async function pipelineRoutes(app: FastifyInstance) {
     amountCents: z.number().int().min(1).max(100_000_000),
     dueOn: isoDate,
   });
+
+  /** The composer's optional fields (lib/invoiceComposer.ts): all absent on an old payload, which then means what it always did. */
+  const composerShape = { ...composerFields };
+  const styleOverrideInput = z.object(styleFields).partial().strict();
+  type ComposerBody = z.infer<z.ZodObject<typeof composerShape>> & { amountCents: number; send?: boolean };
+
+  /** Refuse the composer fields that can't be right (lines that don't add up, bad reminders, a text that isn't sent), before anything is written. */
+  function checkComposer(b: ComposerBody): void {
+    const problem = composerProblem(b);
+    if (problem) throw new HttpError(400, problem.message, problem.code);
+  }
+
+  /** The document extras for a preview or a send: null for a plain invoice, so its document is the original. */
+  async function composeExtras(request: FastifyRequest, contact: Row, b: Partial<ComposerBody>, styleOverride?: z.infer<typeof styleOverrideInput>): Promise<InvoiceExtras | null> {
+    const practiceId = practiceIdOf(contact);
+    return buildExtras(request.db, practiceId, {
+      acceptedKeys: b.methods ?? null,
+      styleOverride: styleOverride ? { ...(await readStyle(request.db, practiceId)), ...styleOverride } : null,
+      note: b.note ?? null,
+      passCardFee: b.passCardFee ?? null,
+      lines: b.lines ? toStoredLines(b.lines) : null,
+      to: b.to ?? null,
+      cc: b.cc ?? null,
+      force: hasComposerFields(b),
+    });
+  }
+
+  /** The text-message address on the card (parent first), or a 400 naming what to add. */
+  const phoneOf = (contact: Row): string => {
+    const phone = String(contact.parent_phone || contact.student_phone || "").trim();
+    if (!phone) throw new HttpError(400, "Add a phone number to the contact's card first", "contact_no_phone");
+    return phone;
+  };
 
   /**
    * What "Send to parent" would send, without sending it or numbering it: the
@@ -1221,17 +1241,23 @@ export default async function pipelineRoutes(app: FastifyInstance) {
     { preHandler: [...counselor, limit("pipeline:invoice-preview", 60, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
-      const b = invoiceBody.extend({ agreement: invoiceAgreementInput.optional() }).strict().parse(request.body);
+      const b = invoiceBody
+        .extend({ agreement: invoiceAgreementInput.optional(), style: styleOverrideInput.optional(), ...composerShape })
+        .strict()
+        .parse(request.body);
+      checkComposer(b);
       const contact = await loadContactRow(request, id);
       const account = await requireAccount(request, id);
       const today = todayIn(request.profile.timezone);
       if (b.dueOn < today) throw badRequest("The due date has already passed");
       const draft = draftInvoice(account, await paymentCreditsReady(request), b, today);
       // An agreement to go with it: checked and read, nothing saved and no link minted.
-      checkInvoiceAgreement(b.agreement, { to: String(contact.parent_email || contact.student_email || ""), send: true });
-      const agreement = b.agreement ? await resolveInvoiceAgreement(request.db, id, b.agreement) : null;
+      checkInvoiceAgreement(b.agreement, { to: b.to || String(contact.parent_email || contact.student_email || ""), send: true });
+      const agreement = b.agreement ? await resolveInvoiceAgreement(request.db, id, b.agreement, await draftSender(request, contact, b.agreement)) : null;
       const practiceId = String(contact.firm_id ?? contact.counselor_id);
-      const [practice, cards] = await Promise.all([practiceOf(request, contact), takesCards(request, practiceId)]);
+      const [practice, cards, extras] = await Promise.all([practiceOf(request, contact), takesCards(request, practiceId), composeExtras(request, contact, b, b.style)]);
+      // Card button: only when cards are accepted on this invoice (an invoice with no list takes them, as always).
+      const cardOk = takesCardMethod(b.methods ?? null);
       const mail = invoiceEmail(
         contact,
         draft,
@@ -1241,8 +1267,9 @@ export default async function pipelineRoutes(app: FastifyInstance) {
         draftStatus(draft),
         // With an agreement, a stand-in pay link so its block reads as the email will ("before you pay");
         // without one, the preview is what it always was.
-        agreement && cards && draft.amountDueCents > 0 ? "" : null,
-        agreement ? { title: agreement.title, url: null } : null
+        (agreement || extras) && cards && cardOk && draft.amountDueCents > 0 ? "" : null,
+        agreement ? { title: agreement.title, url: null } : null,
+        extras
       );
       return {
         to: mail.to || null,
@@ -1257,9 +1284,18 @@ export default async function pipelineRoutes(app: FastifyInstance) {
         issuedOn: today,
         packageName: draft.packageName,
         plan: draft.plan,
-        payByCard: cards && draft.amountDueCents > 0,
+        payByCard: cards && cardOk && draft.amountDueCents > 0,
         // Only when one was asked for (additive): what the agreement block will say.
         ...(agreement ? { agreement: { id: agreement.id, title: agreement.title } } : {}),
+        // The composer's live preview (additive): the email as HTML, the text message, and what shapes them.
+        html: mail.html,
+        sms: mail.sms,
+        cc: mail.cc,
+        style: extras?.style ?? null,
+        methods: extras?.methods ?? [],
+        lines: extras?.lines ?? [{ description: draft.packageName, detail: draft.label, amountCents: draft.grossCents }],
+        feeCents: mail.doc.feeCents ?? 0,
+        textAvailable: await textingAvailable(request.auth.userId),
       };
     }
   );
@@ -1275,19 +1311,29 @@ export default async function pipelineRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { id } = idParam.parse(request.params);
       const b = invoiceBody
-        .extend({ send: z.boolean().default(true), agreement: invoiceAgreementInput.optional() })
+        .extend({ send: z.boolean().default(true), agreement: invoiceAgreementInput.optional(), ...composerShape })
         .strict()
         .parse(request.body);
+      checkComposer(b);
       const contact = await loadContactRow(request, id);
       const account = await requireAccount(request, id);
       const today = todayIn(request.profile.timezone);
       if (b.dueOn < today) throw badRequest("The due date has already passed");
       const credits = await paymentCreditsReady(request);
       const draft = draftInvoice(account, credits, b, today);
-      const to = String(contact.parent_email || contact.student_email || "");
+      const text = b.channel === "text";
+      const to = b.to || String(contact.parent_email || contact.student_email || "");
       // An agreement to send with it is checked before the invoice is numbered, so a refusal leaves nothing behind.
       checkInvoiceAgreement(b.agreement, { to, send: b.send });
-      const resolved = b.agreement ? await resolveInvoiceAgreement(request.db, id, b.agreement) : null;
+      if (text) {
+        if (b.agreement) throw new HttpError(400, "An agreement goes with the invoice email, so it can't go in a text", "text_no_agreement");
+        phoneOf(contact);
+        if (b.send && !(await textingAvailable(request.auth.userId))) throw textingUnavailable();
+      }
+      const resolved = b.agreement ? await resolveInvoiceAgreement(request.db, id, b.agreement, await draftSender(request, contact, b.agreement)) : null;
+      const composer = hasComposerFields(b);
+      let extras = await composeExtras(request, contact, b);
+      const cardOk = takesCardMethod(b.methods ?? null);
 
       const { data, error } = await request.db
         .from("pipeline_invoices")
@@ -1299,29 +1345,51 @@ export default async function pipelineRoutes(app: FastifyInstance) {
           issued_on: today,
           due_on: b.dueOn,
           created_by: request.auth.userId,
+          // The composer's columns are named only when the composer was used, so an old payload is the insert it always was.
+          ...(composer && extras
+            ? {
+                line_items: b.lines ? toStoredLines(b.lines) : null,
+                accepted_methods: b.methods ?? null,
+                pass_card_fee: b.passCardFee === true,
+                note: b.note?.trim() || null,
+                cc: b.cc ?? null,
+                reminders: b.reminders ? [...new Set(b.reminders)].sort((x, y) => x - y) : null,
+                style_snapshot: snapshotOf(extras.style),
+              }
+            : {}),
         })
         .select("*")
         .single();
+      if (composer && columnsMissing(error)) throw composerUnavailable();
       if (isCreditGuard(error)) throw new HttpError(409, "The family's credit changed. Open the invoice again to see what's due.", "credit_changed");
       if (error) throw crmError(error);
       const invoice = data as Row;
 
       let emailSent = false;
-      let agreement: { id: string; title: string; url: string } | null = null;
+      let agreement: { id: string; title: string; url: string; contract?: Awaited<ReturnType<typeof issueInvoiceAgreement>>["contract"] } | null = null;
       if (b.agreement && resolved) {
         try {
-          agreement = await issueInvoiceAgreement(request.db, { contactId: id, counselorId: request.auth.userId, input: b.agreement, resolved });
+          agreement = await issueInvoiceAgreement(request.db, { contactId: id, counselorId: request.auth.userId, input: b.agreement, resolved, logger: request.log });
+          // Which agreement came with this invoice, so the pay page can offer it (a failure here costs only that link).
+          const linked = await request.db.from("pipeline_invoices").update({ agreement_id: agreement.id }).eq("id", String(invoice.id));
+          if (linked.error) request.log.warn({ code: linked.error.code }, "pipeline: could not link the agreement to the invoice");
         } catch (err) {
           // Rare (the agreement was read a moment ago): the invoice is on file, unsent. Say so.
           const e = err instanceof HttpError ? err : new HttpError(500, "Something went wrong");
+          // signature_changed says what to do itself: the new agreement is void, so the old "send it again" would be a dead end.
           throw new HttpError(
             e.statusCode,
-            `Invoice ${String(invoice.number)} was saved but not sent: ${e.message}. Send it again from the family's history.`,
+            `Invoice ${String(invoice.number)} was saved but not sent: ${e.message}${e.code === "signature_changed" ? "" : ". Send it again from the family's history."}`,
             e.code
           );
         }
       }
-      const payLink = b.send && to ? await payLinkIfCards(request, invoice, draft.amountDueCents) : null;
+      const wantsLink = b.send && (to || text);
+      const cardLink = wantsLink && cardOk ? await payLinkIfCards(request, invoice, draft.amountDueCents) : null;
+      // An invoice that names its ways to pay always gets its own page: the card link when there is one, else a view-only link.
+      const viewLink = wantsLink && (composer || text) && !cardLink ? await viewLinkFor(request, invoice) : null;
+      if (extras && viewLink) extras = { ...extras, viewUrl: viewLink };
+      const payLink = cardLink;
       const practice = await practiceOf(request, contact);
       const mail = invoiceEmail(
         contact,
@@ -1331,21 +1399,45 @@ export default async function pipelineRoutes(app: FastifyInstance) {
         practice,
         draftStatus(draft),
         payLink,
-        agreement ? { title: agreement.title, url: agreement.url } : null
+        agreement ? { title: agreement.title, url: agreement.url } : null,
+        extras,
+        viewLink
       );
-      if (b.send && to) {
+      let sentTo: string | null = null;
+      if (b.send && text) {
+        const phone = phoneOf(contact);
+        const sms = await sendSms({
+          to: phone,
+          body: mail.sms,
+          template: "pipeline-invoice-sms",
+          recipient_kind: contact.parent_phone ? "guardian" : "student",
+          counselorId: request.auth.userId,
+          logger: request.log,
+        });
+        emailSent = sms.status === "sent";
+        sentTo = phone;
+        await request.db
+          .from("pipeline_invoices")
+          .update({ sent_to: phone, sent_at: emailSent ? new Date().toISOString() : null, message_delivery_id: sms.deliveryId })
+          .eq("id", String(invoice.id));
+      } else if (b.send && to) {
+        const attachments = await contractAttachment(agreement?.contract);
         const sent = await sendEmail({
           ...(await senderFields(request, id, contact.parent_email ? "parent" : "student")),
           to,
+          ...(mail.cc.length ? { cc: mail.cc } : {}),
           subject: mail.subject,
           html: mail.html,
           text: mail.text,
           ...(mail.recordText !== undefined ? { recordText: mail.recordText } : {}),
+          // A contract's PDF (5 MB or less) goes along with the email; the link in it opens the file for the family.
+          ...(attachments ? { attachments } : {}),
           template: agreement ? INVOICE_AGREEMENT_TEMPLATE : "pipeline-invoice",
           recipient_kind: mail.recipientKind,
           logger: request.log,
         });
         emailSent = sent.sent;
+        sentTo = to;
         await request.db
           .from("pipeline_invoices")
           .update({
@@ -1359,7 +1451,7 @@ export default async function pipelineRoutes(app: FastifyInstance) {
       return reply.code(201).send({
         account: await requireAccount(request, id),
         invoiceNumber: String(invoice.number),
-        sentTo: b.send && to ? to : null,
+        sentTo: b.send ? sentTo : null,
         emailSent,
         ...(agreement ? { agreement: { id: agreement.id, title: agreement.title } } : {}),
       });
@@ -1459,10 +1551,17 @@ export default async function pipelineRoutes(app: FastifyInstance) {
             contactId,
             counselorId: request.auth.userId,
             input: b.agreement,
-            resolved: await resolveInvoiceAgreement(request.db, contactId, b.agreement),
+            resolved: await resolveInvoiceAgreement(request.db, contactId, b.agreement, await draftSender(request, contact, b.agreement)),
+            logger: request.log,
           })
         : null;
-      const payLink = await payLinkIfCards(request, invoice, owedCents);
+      // An invoice the composer made resends with the look, ways to pay, lines and note it went out with.
+      let extras = await buildExtras(request.db, practiceIdOf(contact), sourceFromInvoiceRow(invoice));
+      const payLink = takesCardMethod(extras?.acceptedKeys) ? await payLinkIfCards(request, invoice, owedCents) : null;
+      if (extras && !payLink) {
+        const view = await viewLinkFor(request, invoice);
+        if (view) extras = { ...extras, viewUrl: view };
+      }
       // Which payment of the package this invoice is: its place among the live invoices, oldest first.
       const live = account.invoices
         .filter((i) => i.state !== "void")
@@ -1487,11 +1586,13 @@ export default async function pipelineRoutes(app: FastifyInstance) {
         practice,
         invoiceStatus(dto.state),
         payLink,
-        agreement ? { title: agreement.title, url: agreement.url } : null
+        agreement ? { title: agreement.title, url: agreement.url } : null,
+        extras
       );
       const sent = await sendEmail({
         ...(await senderFields(request, String(contact.id), contact.parent_email ? "parent" : "student")),
         to,
+        ...(mail.cc.length ? { cc: mail.cc } : {}),
         subject: mail.subject,
         html: mail.html,
         text: mail.text,

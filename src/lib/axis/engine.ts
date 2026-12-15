@@ -21,7 +21,7 @@
  * The route then saves the answer, sends `done`, and runs the adjudicator
  * and the memory fold after the counselor can already type again.
  */
-import { earlierFilesMessage, fileBlocks, fileTokens, noFiles, withFiles, type FileBlocks } from "./attachments.js";
+import { EARLIER_FILE_MAX_CHARS, earlierFilesMessage, fileBlocks, fileTokens, noFiles, withFiles, type FileBlocks } from "./attachments.js";
 import { errInfo, flagsReady } from "./failsafe.js";
 import { quotedRuns, type QuoteRun } from "./quotes.js";
 import { freeBlocks } from "../context/freeText.js";
@@ -55,22 +55,23 @@ import {
   THINKING,
   type Effort,
 } from "./models.js";
-import { dampQuestions, nextState, scoreIntents, understand, type DialogueState, type Understanding } from "./nlu.js";
-import { gatherEvidence } from "./planner.js";
+import { asksForEssayText, dampQuestions, nextState, scoreIntents, understand, type DialogueState, type Understanding } from "./nlu.js";
+import { gatherEvidence, type StepTiming } from "./planner.js";
 import { getConnectors, getRetrieval, retrievalReady, type RetrievedChunk } from "./ports.js";
 import { AXIS_SYSTEM, effortFor, modeLine, PROFILES, type Mode } from "./profiles.js";
-import { renderFindings, runSpecialists, specialistTasks } from "./specialists.js";
+import { coveredParts, renderFindings, runSpecialists, specialistTasks } from "./specialists.js";
 import { isReadOnly, readsOutside, runTool, toolLabel, toolList, type ProposedAction, type ToolContext } from "./tools.js";
 import { markShort, newTurnBudget, recentActionsText, type OpContext, type OperationEvent } from "./ops/run.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { axisNow } from "./clock.js";
+import { counselorZone, dayIn, DEFAULT_ZONE, timeIn, validZone, weekdayIn } from "./tz.js";
 import { continueReply, draftBlock, LINES, missingOf, outcomeCodes, statusLines } from "./drafts/lines.js";
 import { anyOutside, closeIfDone, isOpen, patchHeader, saveDraft } from "./drafts/state.js";
 import { startDraftTurn } from "./drafts/turn.js";
 import { fileIfReady } from "./drafts/write.js";
 import { COLLEGE_ATTRIBUTES } from "./lexicon.js";
 import { PROFILES as CONTEXT_PROFILES, TRUSTED_SECTIONS } from "../context/profiles.js";
-import { tokens } from "./text.js";
+import { cutAt, tokens } from "./text.js";
 
 export type Emit = (event: string, data: unknown) => void;
 
@@ -121,20 +122,38 @@ type Free = { source: string; text: string }[];
 /** Passages from outside Meridies' own records: free text whatever their length. */
 const OUTSIDE_PASSAGES = new Set(["upload", "drive", "onedrive", "outlook", "gmail"]);
 
+/**
+ * "Today" as the cached context block says it: the counselor's date, weekday and timezone. The date only, never the
+ * time, so the 1-hour cache holds all day and turns over at the counselor's midnight, not UTC's (the time goes in the
+ * user turn: `nowLine`). A student whose own timezone is different is a fact about them, said beside it.
+ */
+export function todayLine(now: Date, zone: string, studentZone: string | null = null): string {
+  const line = `Today is ${dayIn(zone, now)} (${weekdayIn(zone, now)}) in the counselor's timezone, ${zone}.`;
+  const theirs = validZone(studentZone);
+  return theirs && theirs !== zone ? `${line} The student's timezone is ${theirs} (today is ${dayIn(theirs, now)} there).` : line;
+}
+
+/** The exact time, for the user turn (never cached). */
+export function nowLine(now: Date, zone: string): string {
+  return `(It is ${timeIn(zone, now)} on ${weekdayIn(zone, now)}, ${dayIn(zone, now)}, ${zone}.)`;
+}
+
 /** The cached system prompt: the stable rules (shared by every counselor), then today and this student or roster. */
 export function systemBlocks(
   record: string | null,
   roster: string | null,
   summary: string | null,
   now = new Date(),
-  signer: string | null = null
+  signer: string | null = null,
+  zone: string = DEFAULT_ZONE,
+  studentZone: string | null = null
 ): Anthropic.Beta.BetaTextBlockParam[] {
-  const today = now.toISOString().slice(0, 10);
+  const today = todayLine(now, zone, record ? studentZone : null);
   const body = record
-    ? `Today is ${today}.\n\n--- STUDENT ON FILE ---\n${record}\n--- END STUDENT ---`
+    ? `${today}\n\n--- STUDENT ON FILE ---\n${record}\n--- END STUDENT ---`
     : roster
-      ? `Today is ${today}. No student is selected; questions are about the roster.\n\n--- ROSTER, NEXT THREE WEEKS ---\n${wrapUntrusted("roster", roster)}\n--- END ROSTER ---`
-      : `Today is ${today}. No student is selected.`;
+      ? `${today} No student is selected; questions are about the roster.\n\n--- ROSTER, NEXT THREE WEEKS ---\n${wrapUntrusted("roster", roster)}\n--- END ROSTER ---`
+      : `${today} No student is selected.`;
   const context = signer ? `${body}\n\n${signer}` : body;
   const blocks: Anthropic.Beta.BetaTextBlockParam[] = [
     { type: "text", text: AXIS_SYSTEM, cache_control: { type: "ephemeral", ttl: "1h" } },
@@ -229,15 +248,19 @@ async function essayAdvice(
   studentId: string | null,
   question: string,
   record: string | null,
-  o: { signal: AbortSignal; hold?: Hold }
+  o: { signal: AbortSignal; hold?: Hold; asksForText: boolean }
 ): Promise<string> {
+  // Only a request to write or rewrite essay text opens with the refusal; an advice question gets advice (P2-2).
+  const ask = o.asksForText
+    ? "The counselor asked for essay writing. Open with one bullet saying you don't write essay text, then advise."
+    : "The counselor asked for advice about an essay. Answer with the advice directly; don't say that you don't write essay text.";
   const out = await structured({
     signal: o.signal,
     hold: o.hold,
     request,
     module: "essay-advice",
     studentId,
-    system: `${NO_PROSE_SYSTEM}\n\nThe counselor asked for essay writing. Open with one bullet saying you don't write essay text, then advise.\n\n${UNTRUSTED_DATA_RULE}`,
+    system: `${NO_PROSE_SYSTEM}\n\n${ask}\n\n${UNTRUSTED_DATA_RULE}`,
     prompt: `${record ? `Student on file:\n${record.slice(0, 30_000)}\n\n` : ""}Counselor's request:\n${wrapUntrusted("request", question)}`,
     schema: ESSAY_SCHEMA as unknown as Record<string, unknown>,
     parse: z.object({ bullets: z.array(z.string()) }),
@@ -247,7 +270,7 @@ async function essayAdvice(
   const bullets = enforceNoProse(out?.bullets ?? []).slice(0, 8);
   return bullets.length
     ? bullets.map((b) => `- ${b}`).join("\n")
-    : "- I don't write essay text. Tell me which part of the draft worries you and I'll point at what to change.";
+    : `- ${o.asksForText ? "I don't write essay text. " : ""}Tell me which part of the draft worries you and I'll point at what to change.`;
 }
 
 /** One AxIS turn. A reservation the route made that the turn never used is released at the end (the call stays counted). */
@@ -311,15 +334,22 @@ async function axisTurn(opts: {
   ]);
   const fileNames = [...files.earlierNames, ...files.names];
   const hasFiles = fileNames.length > 0;
-  // A PDF or an image can't be read back by the live grounding, so its figures aren't checked against it.
+  // Files are read once and stored as text (attachments.ts): an earlier PDF or image comes as that text, which
+  // live grounding and the after-answer check read like any other evidence. Only a PDF or image sent as a file
+  // this turn (the turn it arrives in, before it is read; or one whose reading failed) has no text to check
+  // against, so only then are its figures left unchecked.
   const opaqueFiles = files.opaque;
+  // What the after-answer check reads of the files: each at most what the model saw of an earlier file.
+  const fileMaterial = files.texts.map((t) => cutAt(t, EARLIER_FILE_MAX_CHARS));
   // What the counselor confirmed, dismissed or undid since the last answer. Best effort.
   const recentActions = recentActionsText(request, opts.conversationId).catch(() => "");
 
   // ---- 2. Understanding ----
   // AxIS's clock: the wall clock, or the evals' controllable one (lib/axis/clock.ts).
   const now = axisNow();
-  const u = understand(content, { chatStudentId: studentId, roster, colleges, state: history.state, now });
+  // The counselor's timezone (lib/axis/tz.ts): every date this turn computes is theirs.
+  const zone = counselorZone(request);
+  const u = understand(content, { chatStudentId: studentId, roster, colleges, state: history.state, now, zone });
   const chatStudent = studentId ? { id: studentId, name: roster.get(studentId)?.name ?? ctx.name ?? "" } : null;
   // A direct or essay answer runs no tools: whatever the last turn read stays in force, and an answer that
   // quotes text someone else wrote (below) taints the next turn the way reading it would have.
@@ -366,10 +396,12 @@ async function axisTurn(opts: {
         : draft.hadHeader && !draft.header
           ? "closed:saved"
           : ds.log;
-  /** One log line per turn: the category and path, the draft's state and outcome codes. Never text, values or names. */
+  // Each evidence-planner step's time (ms) and outcome, keyed by a fixed step name; set once the planner has run.
+  let plannerSteps: StepTiming[] = [];
+  /** One log line per turn: the category and path, the draft's state and outcome codes, planner step times. Never text, values or names. */
   const logTurn = (path: TurnResult["path"], calls: number, maxCalls: number, frame?: string) =>
     request.log.info(
-      { axis: { path, intent: u.intent, ...(frame ? { frame } : {}), draft: draftLog(), outcomes: outcomeCodes(draft), calls, maxCalls, conversationId: opts.conversationId, ms: Date.now() - startedAt } },
+      { axis: { path, intent: u.intent, ...(frame ? { frame } : {}), draft: draftLog(), outcomes: outcomeCodes(draft), calls, maxCalls, conversationId: opts.conversationId, ms: Date.now() - startedAt, ...(plannerSteps.length ? { planner: plannerSteps } : {}) } },
       "axis turn"
     );
   const ledger = new SourceLedger();
@@ -419,6 +451,8 @@ async function axisTurn(opts: {
           ...((flags ? direct.freeText : direct.outside) ? { ...state, outside: true } : state),
           // A direct answer that shows her short fields: the next turn's student-visible changes wait.
           ...(flags && direct.outside ? { short: true } : {}),
+          // A question back ("Which Alex: …?"): kept one turn, so the reply finishes the original lookup.
+          ...(direct.pending ? { pending: direct.pending } : {}),
         },
         true
       );
@@ -443,7 +477,7 @@ async function axisTurn(opts: {
     // Advice needs the whole record (an uploaded draft, the activity descriptions) and runs no tools to fetch what
     // a short-only record leaves out: under the rule it reads the full record and the turn is judged by it.
     const essayCtx = flags && !forChange && studentId ? await loadContext(request, studentId, false, false) : ctx;
-    const bullets = await essayAdvice(request, studentId, content, essayCtx.record, { signal, hold: opts.prepaid });
+    const bullets = await essayAdvice(request, studentId, content, essayCtx.record, { signal, hold: opts.prepaid, asksForText: asksForEssayText(u.text, u.norm) });
     emit("delta", { text: `${lead}${bullets}` });
     const fin = await finishDraft(
       {
@@ -454,7 +488,8 @@ async function axisTurn(opts: {
     );
     if (fin.tail) emit("delta", { text: `\n\n${fin.tail}` });
     const text = `${lead}${bullets}${fin.tail ? `\n\n${fin.tail}` : ""}`;
-    logTurn("essay", 0, 0);
+    // One structured call (essay-advice), whatever it returned.
+    logTurn("essay", 1, 1);
     return {
       // The bullets were written over the student's record (their essays, activities): saved to the
       // chat, they are outside content for the next turn.
@@ -480,20 +515,28 @@ async function axisTurn(opts: {
     request, u: planU, chatStudentId: studentId, roster, ledger, connected, retrievalReady: retrievalOn, speculative, signal, onStep: step,
     freeRule: flags,
   });
+  plannerSteps = evidence.timings;
   for (const s of evidence.sources) sources.add(s);
 
   // Everything the answer may rest on, indexed for live grounding: the record, the evidence, the
   // counselor's own words this turn and earlier (figures they supplied aren't the model's to defend).
+  // A figure in a sentence that names a school or a student is checked next to that name; a line that names
+  // nobody is about the chat's student, and figures the counselor typed always count.
   const index = new EvidenceIndex();
+  index.setNames(ctx.name, roster.names());
   index.add(ctx.record);
   index.add(ctx.roster);
   for (const r of evidence.raw) index.add(r);
-  index.add(content);
+  index.add(content, { counselor: true });
+  // Today's date and the time AxIS was told, so an answer that repeats them isn't flagged as unsupported. Like the
+  // counselor's words, it names no one, so it isn't the model's to defend whichever student a sentence is about.
+  index.add(`${todayLine(now, zone)} ${nowLine(now, zone)}`, { counselor: true });
   for (const t of files.texts) index.add(t);
-  for (const t of history.turns) if (t.role === "user" && typeof t.content === "string") index.add(t.content);
+  for (const t of history.turns) if (t.role === "user" && typeof t.content === "string") index.add(t.content, { counselor: true });
 
   const tools = toolList(connected, retrievalOn);
-  const system = systemBlocks(ctx.record, ctx.roster, history.summary, new Date(), signerLine(request.profile));
+  const studentZone = chatFacts ? ((await chatFacts)?.timezone ?? null) : null;
+  const system = systemBlocks(ctx.record, ctx.roster, history.summary, now, signerLine(request.profile), zone, studentZone);
   const base = requestBase(system, tools, effort);
   const api = opts.api ?? messagesApi();
   // Outside content the planner already put in front of the model counts too: changes then wait for a click.
@@ -505,8 +548,9 @@ async function axisTurn(opts: {
   const outside = flags
     ? hasFiles || outsidePassages || ctx.freeText || evidence.freeText
     : hasFiles || outsidePassages || ctx.outside || evidence.outside;
-  // The previous turn read free text, or an answer that quoted some is among the replayed messages.
-  const inherited = history.state?.outside === true || (flags && history.flagged);
+  // The previous turn read free text, an answer that quoted some is among the replayed messages, or the memory
+  // summary in the system prompt was folded from turns that read outside content (it may paraphrase it).
+  const inherited = history.state?.outside === true || (flags && history.flagged) || history.summaryOutside === true;
   // Everything free the turn could see, for the quote check after the answer.
   const seen: Free = [...ctx.free, ...evidence.freeBlocks, ...history.quoted, ...files.texts.map((text) => ({ source: "attachment", text }))];
   const toolCtx: ToolContext = {
@@ -539,9 +583,9 @@ async function axisTurn(opts: {
   const total: Usage = emptyUsage();
   const add = (x: Usage) => addUsage(total, x);
 
-  // Which kinds of passage the planner already found: a part they cover needs no specialist.
-  const kinds = new Set(ledger.all().map((p) => p.kind));
-  const covered = (i: string) => (i === "documents" ? kinds.has("upload") || kinds.has("drive") || kinds.has("onedrive") : i === "email" ? kinds.has("outlook") || kinds.has("gmail") : true);
+  // A part needs no specialist when the planner already found passages of its kind, or when its search
+  // tool isn't offered this turn (no RAG port, no connected mail account): see coveredParts.
+  const covered = coveredParts({ kinds: new Set(ledger.all().map((p) => p.kind)), retrievalReady: retrievalOn, mailConnected: connected.length > 0 });
   const tasks = drafting ? null : specialistTasks(u, covered);
   if (hasFiles) step(`Reading ${fileNames.length === 1 ? fileNames[0] : `${fileNames.length} attached files`}`);
   const run: Run = await openRun(request, "axis", studentId, {
@@ -580,6 +624,7 @@ async function axisTurn(opts: {
       evidence.skipped.length ? `Not gathered in time (use a tool if you need it): ${evidence.skipped.join("; ")}.` : "",
       featureOn("systemMessages") ? "" : `(${modeLine(turnMode)})`,
       drafting ? draftBlock(draft) : "",
+      nowLine(now, zone),
       content,
     ].filter(Boolean);
     // Earlier files' text: one message ahead of the history, the same every turn so the prompt cache keeps it.
@@ -656,7 +701,7 @@ async function axisTurn(opts: {
       path: tasks ? "specialists" : "agent", text, citations, trace, sources: [...sources].slice(0, 20), actions, understanding: u,
       state: fin.state,
       stateSaved: fin.involved, stateVersion: history.version,
-      verify: { wanted: turnProfile.verify && res.stop !== "refusal" && !opaqueFiles && !gate.blocked, checks, material: [ctx.record ?? "", ctx.roster ?? "", ...evidence.raw], ledger },
+      verify: { wanted: turnProfile.verify && res.stop !== "refusal" && !opaqueFiles && !gate.blocked, checks, material: [ctx.record ?? "", ctx.roster ?? "", ...evidence.raw, ...fileMaterial], ledger },
       runId: run.id,
       quotes,
       quotesChecked: flags,
@@ -674,6 +719,13 @@ async function axisTurn(opts: {
 export async function warmInputs(request: FastifyRequest, studentId: string | null) {
   // The record a question turn would send: short-only under the free-text rule, so the warm cache matches it.
   const flags = await flagsReady(request.db).catch(() => false);
-  const [ctx, connected] = await Promise.all([loadContext(request, studentId, false, flags), getConnectors().connected(request).catch(() => [])]);
-  return { system: systemBlocks(ctx.record, ctx.roster, null, new Date(), signerLine(request.profile)), tools: toolList(connected, retrievalReady()) };
+  const [ctx, connected, facts] = await Promise.all([
+    loadContext(request, studentId, false, flags),
+    getConnectors().connected(request).catch(() => []),
+    studentId ? studentFacts(request, studentId).catch(() => null) : Promise.resolve(null),
+  ]);
+  return {
+    system: systemBlocks(ctx.record, ctx.roster, null, axisNow(), signerLine(request.profile), counselorZone(request), facts?.timezone ?? null),
+    tools: toolList(connected, retrievalReady()),
+  };
 }

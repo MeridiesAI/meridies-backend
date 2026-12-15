@@ -11,8 +11,11 @@
 import { accessStatusOf, type AccessStatus } from "./access.js";
 import { storedValues, withCurrent } from "./handInValues.js";
 import { unsignedAvatarUrl } from "./studentAvatar.js";
+import type { FamilyVisibilityState } from "./familyVisibility.js";
+import type { RecipientType } from "./blasts.js";
 
-export type Role = "student" | "counselor";
+/** A parent account (20261123000002) reads only its Parent view: every route is closed to it unless it sets allowParent. */
+export type Role = "student" | "counselor" | "parent";
 
 export type Profile = {
   id: string;
@@ -219,6 +222,8 @@ export const toPolygonAxis = (r: Row) => ({
   maxScore: num(r.max_score) ?? 100,
   autoScore: num(r.auto_score) ?? null,
   manualScore: num(r.manual_score) ?? null,
+  // The AI estimate's number only: its reason is the counselor's, and this shape reaches students too.
+  aiScore: num(r.ai_score) ?? null,
   score: num(r.score) ?? 0,
   isManual: r.manual_score != null,
   note: str(r.note),
@@ -493,7 +498,7 @@ export const toBlast = (r: Row) => ({
   audienceValue: nstr(r.audience_value),
   audienceLabel: nstr(r.audience_label),
   // Absent until 20261030000001: a blast then is the students it reached, sent once.
-  recipientType: (r.recipient_type === "parents" ? "parents" : "students") as "students" | "parents",
+  recipientType: (r.recipient_type === "parents" || r.recipient_type === "both" ? r.recipient_type : "students") as RecipientType,
   // The classes the filters name ("2027"), so a queued seasonal blast can say who it is for.
   classYears: Array.isArray((r.filters as { classYears?: unknown } | null)?.classYears)
     ? ((r.filters as { classYears: unknown[] }).classYears.map((y) => String(y)))
@@ -750,6 +755,14 @@ export const toAlertPref = (r: Row) => ({
   updatedAt: nstr(r.updated_at),
 });
 
+/** What a student's parents receive (lib/familyVisibility.ts), as the app reads it. */
+export const toFamilyVisibility = (studentId: string, s: FamilyVisibilityState) => ({
+  studentId,
+  available: s.available,
+  categories: { ...s.visibility },
+  updatedAt: s.updatedAt,
+});
+
 export const toStudentStatus = (r: Row) => ({
   studentId: str(r.student_id),
   status: str(r.status) as "on-track" | "at-risk" | "ahead",
@@ -763,7 +776,7 @@ export const toMeeting = (r: Row) => ({
   studentId: str(r.student_id),
   counselorId: str(r.counselor_id),
   title: str(r.title),
-  mode: str(r.mode) as "google-meet" | "teams" | "in-person" | "phone",
+  mode: str(r.mode) as "google-meet" | "teams" | "zoom" | "in-person" | "phone",
   location: nstr(r.location),
   joinUrl: nstr(r.join_url),
   startsAt: nstr(r.starts_at),
@@ -773,12 +786,14 @@ export const toMeeting = (r: Row) => ({
   guardiansInvited: Boolean(r.guardians_invited),
   meetingNoteId: nstr(r.meeting_note_id),
   deadlineId: nstr(r.deadline_id),
-  /** Set when the API booked it on a connected Google / Outlook calendar. */
-  calendarProvider: nstr(r.calendar_provider) as "google" | "microsoft" | null,
+  /** Set when the API booked it on a connected Google / Outlook calendar, or created it as a Zoom meeting. */
+  calendarProvider: nstr(r.calendar_provider) as "google" | "microsoft" | "zoom" | null,
   /** Emailed calendar invites on (lib/meetingInvites.ts). False before 20261023090001. */
   sendInvites: r.send_invites === true,
   /** "Notes sent" mark (Time saved). Absent before 20261027000001, so the app hides the switch. */
   ...("notes_sent_at" in r ? { notesSentAt: nstr(r.notes_sent_at) } : {}),
+  /** The repeating series this meeting belongs to (null for a one-off). Absent before 20261129000003, so no key and no 42703. */
+  ...("series_id" in r ? { seriesId: nstr(r.series_id) } : {}),
   createdAt: nstr(r.created_at),
 });
 

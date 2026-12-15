@@ -29,9 +29,10 @@
 import { z } from "zod";
 import { BUILTIN_TYPES, isTimeZone } from "../../../calendarFeed.js";
 import { op, type OpGroup, type UndoStep } from "../types.js";
+import { DEFAULT_ZONE, daysFromToday } from "../../tz.js";
 import { asArray, asRecord, changeLines, dayLabel, defined, idOf, isoDateTime, listReply, plainText, qs, seg, str, untrusted, uuid } from "../util.js";
 
-type Get = { get<T>(url: string): Promise<T | null> };
+type Get = { get<T>(url: string): Promise<T | null>; zone?: string };
 type Row = Record<string, unknown>;
 
 // ---- shared ---------------------------------------------------------------------
@@ -104,7 +105,7 @@ const utcOrNull = (v: unknown): string | null => {
 
 // ---- meetings ---------------------------------------------------------------------
 
-const MODES = ["google-meet", "teams", "in-person", "phone"] as const;
+const MODES = ["google-meet", "teams", "zoom", "in-person", "phone"] as const;
 const STATUSES = ["scheduled", "held", "cancelled", "no-show"] as const;
 
 const meetingFields = {
@@ -261,8 +262,8 @@ export const meetings: OpGroup = {
       // Asks when it emails invites, writes to the connected calendar, or other students (other families) will see it.
       risk: (i) =>
         i.send_invites || i.create_conference || (i.attendee_ids ?? []).some((id) => id !== i.student_id) ? "confirm" : "auto",
-      title: "Book a meeting with a student (send_invites emails each invitee a calendar invite; create_conference adds a Meet/Teams event).",
-      doc: "{ student_id, title ≤300, starts_at ISO datetime with offset, ends_at?, mode?: google-meet|teams|in-person|phone, location?, join_url?, agenda? ≤4000, guardians_invited?, deadline_id?, attendee_ids? (other students) ≤30, create_conference?, send_invites? (both need ends_at) }",
+      title: "Book a meeting with a student (send_invites emails each invitee a calendar invite; create_conference adds a Meet/Teams/Zoom link).",
+      doc: "{ student_id, title ≤300, starts_at ISO datetime with offset, ends_at?, mode?: google-meet|teams|zoom|in-person|phone, location?, join_url?, agenda? ≤4000, guardians_invited?, deadline_id?, attendee_ids? (other students) ≤30, create_conference?, send_invites? (both need ends_at) }",
       input: z
         .object({
           student_id: uuid,
@@ -290,7 +291,7 @@ export const meetings: OpGroup = {
         const { title: _title, starts_at: _starts, student_id: _student, ...rest } = i;
         return meetingDetails(rest, h);
       },
-      warning: "Every student invited sees the meeting, its title and agenda on their calendar; with calendar invites on, each of them (and their parents, if invited) is emailed it; with a Meet or Teams link, the event also goes on your connected Google or Outlook calendar.",
+      warning: "Every student invited sees the meeting, its title and agenda on their calendar; with calendar invites on, each of them (and their parents, if invited) is emailed it; with a Meet or Teams link, the event also goes on your connected Google or Outlook calendar; with a Zoom link, a Zoom meeting is created on your connected Zoom account.",
       undo: (_i, body) => {
         const id = idOf(body);
         return id ? { op: "meetings.delete", input: { meeting_id: id } } : null;
@@ -329,7 +330,7 @@ export const meetings: OpGroup = {
         return `Update ${meetingLabel(m)}${who}`;
       },
       details: (i, h) => meetingDetails(i, h),
-      warning: "On a meeting booked on your Google or Outlook calendar, cancelling or changing the mode removes that event. Students added to the meeting see it, its title and agenda. Emailed invites go to every invitee.",
+      warning: "On a meeting booked on your Google or Outlook calendar (or as a Zoom meeting), cancelling or changing the mode removes that event. Students added to the meeting see it, its title and agenda. Emailed invites go to every invitee.",
       snapshot: (i, h) => findMeeting(h, i.meeting_id),
       undo: (i, _body, before) => {
         const b = asRecord(before) as Row & Meeting;
@@ -407,7 +408,9 @@ const BUILTIN_LABELS: Record<string, string> = {
   event: "Professional event",
 };
 
-const dayOffset = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+/** The date `days` from today in the counselor's timezone, and that zone, for a feed read. */
+const dayOffset = (h: Get, days: number) => daysFromToday(h.zone ?? DEFAULT_ZONE, days);
+const feedZone = (h: Get) => h.zone ?? DEFAULT_ZONE;
 
 type EventType = { id?: string; name?: string; description?: string | null; timeZone?: string; color?: string; sortOrder?: number };
 
@@ -444,7 +447,7 @@ async function findPracticeEvent(h: Get, id: string): Promise<PracticeEvent | nu
     [280, 679],
     [-520, -121],
   ] as const) {
-    const feed = await h.get<unknown>(`/calendar/feed${qs({ from: dayOffset(a), to: dayOffset(b), tz: "UTC" })}`);
+    const feed = await h.get<unknown>(`/calendar/feed${qs({ from: dayOffset(h, a), to: dayOffset(h, b), tz: feedZone(h) })}`);
     if (!feed) return null;
     const f = asRecord(feed);
     const hit = asArray(f.items).find((r) => r.kind === "milestone" && r.ref === id);
@@ -711,7 +714,7 @@ export const calendar: OpGroup = {
       request: (i) => ({ method: "PUT", url: "/calendar/assignments", body: { eventKind: i.event_kind, eventRef: i.event_ref, type: i.type } }),
       describe: async (i, h) => `Show ${await feedItemLabel(h, i.event_kind, i.event_ref)} as ${await typeLabel(h, i.type)}`,
       snapshot: async (i, h) => {
-        const feed = await h.get<unknown>(`/calendar/feed${qs({ from: dayOffset(0), to: dayOffset(0), tz: "UTC" })}`);
+        const feed = await h.get<unknown>(`/calendar/feed${qs({ from: dayOffset(h, 0), to: dayOffset(h, 0), tz: feedZone(h) })}`);
         if (!feed) return null;
         const hit = asArray(asRecord(feed).assignments).find((a) => a.eventKind === i.event_kind && a.eventRef === i.event_ref);
         return { type: hit ? str(hit.type) : i.event_kind };

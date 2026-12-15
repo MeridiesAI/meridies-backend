@@ -15,8 +15,10 @@
  *   POST /messages/:messageId/cancel   cancel a scheduled message
  *   POST /:id/file-as-report     file the draft as a family report to approve
  *   POST /internal/dispatch      CRON_SECRET: deliver scheduled messages that are due,
- *                                then the students' own due-tomorrow task reminders, then
- *                                draft (never send) the weekly family digests
+ *                                then the parent alerts the escalation sweep or quiet hours
+ *                                left for later (lib/parentAlertDispatch.ts), then the
+ *                                students' own due-tomorrow task reminders, then draft
+ *                                (never send) the weekly family digests
  *
  * Counselor-only throughout: the composer is the counselor's, and so is
  * everything it wrote. Family contacts are added and removed through the
@@ -36,7 +38,10 @@ import { MAX_TRANSLATED_SEGMENTS, smsOverLimit } from "../lib/smsSegments.js";
 import { translateFakeOn, translateMessage, TRANSLATE_BODY_MAX, TRANSLATE_SUBJECT_MAX } from "../lib/translate.js";
 import { toInviteDelivery, type InviteDelivery } from "../lib/inviteDelivery.js";
 import { plainName } from "../lib/context/identity.js";
+import { loadFamilyVisibility } from "../lib/familyVisibility.js";
+import { toFamilyVisibility } from "../lib/serialize.js";
 import { requireRole, resolveStudentId } from "../lib/guards.js";
+import { loadParentAccounts } from "../lib/parentInvites.js";
 import { replyAddressFor } from "../lib/replyRouting.js";
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { enforceQuota, limit } from "../lib/limits.js";
@@ -56,11 +61,12 @@ import {
   planSend,
   recordOutcome,
   recordReferralAsk,
-  requireCronSecret,
   resolveRecipients,
   suggestionsFor,
   type MessageRow,
 } from "../lib/studentMessages.js";
+import { dispatchParentAlerts } from "../lib/parentAlertDispatch.js";
+import { cronErrorHandler, cronGate } from "../lib/cronGuard.js";
 import { sendStudentReminders } from "../lib/studentReminders.js";
 import { runWeeklyDigest } from "../lib/weeklyDigest.js";
 import { serviceClient } from "../lib/supabase.js";
@@ -151,15 +157,24 @@ export default async function communicationRoutes(app: FastifyInstance) {
       const student = await resolveStudentId(request, id, "view");
       const db = request.db;
 
-      const [pref, family, contact, facts, settings, familyLanguage] = await Promise.all([
+      const [pref, family, contact, facts, settings, familyLanguage, visibility] = await Promise.all([
         loadComposerPref(db, student),
         loadFamily(db, student),
         loadStudentContact(db, student),
         loadComposerFacts(db, student),
         loadSettings(request, request.auth.userId, student),
         loadFamilyLanguage(db, student),
+        // A reminder only: the composer is written by hand and is not filtered, so an unreadable switch shows nothing
+        // rather than failing the composer. What is sent on its own reads it again and fails closed.
+        loadFamilyVisibility(db, student).catch(() => null),
       ]);
       if (!contact) throw notFound("That student isn't on your roster");
+      // Each parent's account state for the chip's Invite / Resend (20261123000002). Absent when it can't be read
+      // or the migration isn't in, which the app reads as "not switched on": no Invite at all.
+      const accounts = await loadParentAccounts(db, [student], request.log);
+      const familyOut = accounts
+        ? family.map((g) => ({ ...g, parentAccount: accounts.get(g.id) ?? { state: "none" as const, invitedAt: null, expiresAt: null, delivery: null } }))
+        : family;
       // Financial aid already knows what some families speak: offered, never copied silently.
       const languageSuggestion = familyLanguage === null ? await loadLanguageSuggestion(db, student) : null;
 
@@ -170,7 +185,7 @@ export default async function communicationRoutes(app: FastifyInstance) {
         languageSuggestion,
         translateAvailable: translateAvailable(),
         translatedSmsMaxSegments: MAX_TRANSLATED_SEGMENTS,
-        family,
+        family: familyOut,
         student: contact,
         counselor: { name: request.profile.full_name ?? null, email: request.profile.email ?? null },
         suggestions: {
@@ -180,6 +195,8 @@ export default async function communicationRoutes(app: FastifyInstance) {
         applicationsIn: facts.applicationsIn,
         quietHours: { now: quiet, resumesAt: quiet ? nextSendWindow(settings) : null },
         textLimit: TEXT_LIMIT,
+        // What the parents receive from Meridies on its own (null when it couldn't be read).
+        familyVisibility: visibility ? toFamilyVisibility(student, visibility) : null,
       };
     }
   );
@@ -711,7 +728,8 @@ export default async function communicationRoutes(app: FastifyInstance) {
   app.post(
     "/internal/dispatch",
     {
-      preHandler: [requireCronSecret],
+      preHandler: [cronGate],
+      errorHandler: cronErrorHandler,
       config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     },
     async (request, reply) => {
@@ -720,6 +738,13 @@ export default async function communicationRoutes(app: FastifyInstance) {
       try {
         const tally = await dispatchDueMessages(svc, request.log);
         await beat("message-dispatch", true, undefined, request.log);
+        // Parent alerts the escalation sweep or quiet hours left for later. Only
+        // ones written in the last 48 hours are sent; older ones are cancelled,
+        // never sent. Never fails the dispatch it follows.
+        const parentAlerts = await dispatchParentAlerts(svc, request.log).catch((err: unknown) => {
+          request.log.error({ err }, "parent alert dispatch failed");
+          return { ran: false, reason: "error" };
+        });
         // The students' own due-date reminders ride the same cron. Their
         // failure never fails the dispatch it follows.
         const reminders = await sendStudentReminders(svc, request.log).catch((err: unknown) => {
@@ -736,7 +761,7 @@ export default async function communicationRoutes(app: FastifyInstance) {
           request.log.error({ err }, "weekly digest failed");
           return { ran: false, reason: "error" };
         });
-        return { ran: true, ...tally, reminders, translations, weeklyDigest };
+        return { ran: true, ...tally, parentAlerts, reminders, translations, weeklyDigest };
       } catch (err) {
         await beat("message-dispatch", false, err instanceof Error ? err.message : "failed", request.log);
         throw err;

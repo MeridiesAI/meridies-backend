@@ -5,12 +5,14 @@ import { runAxisTurn, type Emit } from "../../src/lib/axis/engine.js";
 import { reserveTurn } from "../../src/lib/axis/llm.js";
 import { AXIS_MODEL, PER_MESSAGE_EFFORT_BETA, resetFeatures } from "../../src/lib/axis/models.js";
 import { fakeRequest, scriptedApi } from "./axis-fakes.js";
-import { resetFlagsReadyForTest } from "../../src/lib/axis/failsafe.js";
+import { DEFAULT_ZONE, daysFromToday } from "../../src/lib/axis/tz.js";
+import { resetFlagsReadyForTest, resetTaintReadyForTest } from "../../src/lib/axis/failsafe.js";
 import { foldTranscript } from "../../src/lib/axis/memory.js";
 import type { MessagesApi } from "../../src/lib/axis/loop.js";
 
 const ME = "counselor-1";
-const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+// Dates as AxIS reads them: the counselor's (the fake request has no timezone, so the default zone's).
+const day = (offset: number) => daysFromToday(DEFAULT_ZONE, offset);
 
 const TABLES = {
   profiles: [
@@ -62,6 +64,19 @@ test("who is behind: ranked in code, no model call", async () => {
   assert.deepEqual(events.find(([e]) => e === "route")?.[1], { intent: "roster", path: "direct", frame: "caseload-risk" });
 });
 
+test("why is anyone behind: reasons per student in code, not just the ranking (P2-4)", async () => {
+  for (const q of ["Why is anyone behind?", "why are my students falling behind"]) {
+    const { api, calls } = scriptedApi([{ text: "should not be called" }]);
+    const { res, text, events } = await turn(q, null, api);
+    assert.equal(res.path, "direct", q);
+    assert.equal(calls.length, 0);
+    assert.match(text(), /^Why each student needs attention/);
+    assert.match(text(), /\n- Sophia Martinez\n {2}- "Common App essay" is 4 days overdue/);
+    assert.doesNotMatch(text(), /^1\. /m, "not the numbered ranking");
+    assert.deepEqual(events.find(([e]) => e === "route")?.[1], { intent: "roster", path: "direct", frame: "caseload-risk" });
+  }
+});
+
 test("a named student's GPA in a roster chat: answered from the row, exactly", async () => {
   const { res, text } = await turn("What's Ethan's GPA?", null);
   assert.equal(res.path, "direct");
@@ -92,7 +107,7 @@ test("a judgement goes to Haiku 5.5 with evidence gathered first, and the reques
   const system = p.system as { text: string; cache_control?: { ttl?: string } }[];
   assert.equal(system[0]!.cache_control?.ttl, "1h");
   assert.equal(system[1]!.cache_control?.ttl, "1h");
-  assert.match(system[1]!.text, /^Today is \d{4}-\d{2}-\d{2}\./);
+  assert.match(system[1]!.text, /^Today is \d{4}-\d{2}-\d{2} \([A-Z][a-z]+day\) in the counselor's timezone, America\/New_York\./);
   assert.ok((p.tools ?? []).every((t) => "eager_input_streaming" in t && t.eager_input_streaming === true));
   const roles = p.messages.map((m) => m.role);
   assert.deepEqual(roles.slice(-3), ["system", "user", "system"], "effort before the question, mode after it");
@@ -121,9 +136,29 @@ test("essay writing is refused into bullets, never sent to the free-text path", 
   assert.match(text(), /^- I don't write essay text/);
 });
 
+test("an essay turn logs the one model call it makes (P2-1)", async () => {
+  const request = fakeRequest(TABLES, ME);
+  const lines: { axis?: { path: string; calls: number; maxCalls: number } }[] = [];
+  (request.log as unknown as { info: (o: unknown) => void }).info = (o) => lines.push(o as (typeof lines)[number]);
+  await runAxisTurn({ request, conversationId: "conv-1", studentId: "s1", content: "Write her Why Cornell essay", emit: collect().emit, signal: new AbortController().signal, api: scriptedApi([]).api });
+  const line = lines.find((l) => l.axis?.path === "essay");
+  assert.ok(line, "one axis turn line");
+  assert.equal(line!.axis!.calls, 1);
+  assert.equal(line!.axis!.maxCalls, 1);
+});
+
+test("an essay advice question gets straight advice, not the 'I don't write essay text' line (P2-2)", async () => {
+  const scripted = scriptedApi([{ text: "should not be called" }]);
+  const { res, text } = await turn("How can she improve her essay?", "s1", scripted.api);
+  assert.equal(res.path, "essay");
+  assert.doesNotMatch(text(), /I don't write essay text/);
+  assert.match(text(), /^- /);
+});
+
 test("a time the parser can't read keeps the question off the direct path", async () => {
-  const scripted = scriptedApi([{ text: "Two things are due before Thanksgiving." }]);
-  const { res } = await turn("anything due for her before thanksgiving", "s1", scripted.api);
+  // Thanksgiving is a fixed-rule date the parser reads now (lib/axis/dates.ts); the end of a semester is not.
+  const scripted = scriptedApi([{ text: "Two things are due before the semester ends." }]);
+  const { res } = await turn("anything due for her before the end of the semester", "s1", scripted.api);
   assert.equal(res.path, "agent");
   assert.equal(scripted.calls.length, 1);
 });
@@ -363,6 +398,43 @@ test("the turn after one that read outside content asks before changing anything
   await runAxisTurn({ request: withState, conversationId: "conv-1", studentId: "s1", content: "Add a to-do to call her family", emit: ev.emit, signal: new AbortController().signal, api });
   assert.deepEqual(injected.filter((c) => c.method !== "GET"), [], "inherited: waits for a click");
   assert.equal(recorded[0]!.status, "pending");
+});
+
+test("a memory summary folded from outside content makes changes wait for Confirm (P1-7)", async () => {
+  for (const tainted of [true, false]) {
+    resetFeatures();
+    resetTaintReadyForTest();
+    const { request, injected, recorded } = docsRig(`counselor-docs-sum-${tainted}`);
+    const db = request.db;
+    const conv = { id: "conv-1", summary: "- Talked through her transcript.", summary_through: "2026-01-01T00:00:00Z", state: null, summary_outside: tainted };
+    const withSummary = Object.assign(request, {
+      db: {
+        ...db,
+        from: (t: string) =>
+          t === "ai_conversations"
+            ? {
+                select: () => ({
+                  limit: async () => ({ data: [], error: null }),
+                  eq: () => ({ maybeSingle: async () => ({ data: conv, error: null }) }),
+                }),
+              }
+            : t === "ai_messages"
+              ? { ...db.from(t), select: (c: string) => (c === "read_outside" ? { limit: async () => ({ data: [], error: null }) } : db.from(t).select(c)) }
+              : db.from(t),
+      },
+    });
+    const { api } = addTodo("Call the Martinez family");
+    const ev = collect();
+    await runAxisTurn({ request: withSummary, conversationId: "conv-1", studentId: "s1", content: "Add a to-do to call her family", emit: ev.emit, signal: new AbortController().signal, api });
+    if (tainted) {
+      assert.deepEqual(injected.filter((c) => c.method !== "GET"), [], "a tainted summary: waits for a click");
+      assert.equal(recorded[0]!.status, "pending");
+      assert.equal((recorded[0]!.payload as { reason?: string }).reason, "outside-content");
+    } else {
+      assert.deepEqual(injected.filter((c) => c.method !== "GET").map((c) => c.url), ["/work-items"], "a clean summary: runs at once");
+    }
+  }
+  resetTaintReadyForTest();
 });
 
 // ---- Text a student wrote counts as outside content (security review) ------------------------
@@ -832,3 +904,18 @@ test("Elvin's test 1: the PDF's words reached the model in the turn that read it
     assert.ok(sent.includes("Her resume lists a robotics captaincy."), "turn 1's answer is replayed");
     assert.ok(!sent.includes("Wire the deposit refund"), "the file's words are not");
   }));
+
+test("the turn log line carries each planner step's time in ms", async () => {
+  const scripted = scriptedApi([{ text: "Cornell is a reach [S1]." }]);
+  const request = fakeRequest(TABLES, ME);
+  const lines: [unknown, string][] = [];
+  (request.log as unknown as { info: (o: unknown, m: string) => void }).info = (o, m) => lines.push([o, m]);
+  const ev = collect();
+  await runAxisTurn({ request, conversationId: "conv-1", studentId: "s1", content: "Is Cornell realistic for her?", emit: ev.emit, signal: new AbortController().signal, api: scripted.api });
+  const line = lines.find(([, m]) => m === "axis turn")?.[0] as { axis: { planner?: { step: string; ms: number; outcome: string }[] } } | undefined;
+  assert.ok(line, "one axis turn line");
+  const colleges = line.axis.planner?.find((s) => s.step === "colleges");
+  assert.ok(colleges, "the college lookup step is logged");
+  assert.equal(typeof colleges.ms, "number");
+  assert.equal(colleges.outcome, "ok");
+});

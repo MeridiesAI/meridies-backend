@@ -82,9 +82,9 @@ dialogue state saved · memory folded when the chat grows long
 - **Intent.** Nine intents: record, documents, email, roster, colleges, strategy, action, essay, chitchat. Each has weighted phrases; a message scores the sum of the weights that match. Structure adjusts the scores: a named school adds to colleges, a named student adds to record, and with no student in view a question about deadlines becomes a caseload question. Strategy wins a near tie with a lookup it would need anyway ("should she apply ED given her SAT?"). Confidence is the margin between the top two scores over the top score.
 - **Clauses.** A message is split at question marks, semicolons, line breaks and at "and", "also", "plus" or "then" when a new question follows, so "did her mom reply, and what's Cornell's ED deadline?" is two parts with their own intents.
 - **Students.** Matched against the counselor's roster: full name 1.0, first and last name 0.95, a unique first name 0.85, a unique last name 0.8, and a close spelling 0.7 (Jaro-Winkler at least 0.9 on a capitalized word of four or more letters, with a clear margin over the next name). A first name two students share is reported as ambiguous. Names that are everyday words (Will, May, Grace) count only when they read as names: capitalized, and not the first word of a sentence unless possessive.
-- **Schools.** The catalog is compiled once per process (kept six hours) into a token trie of official names, curated aliases, about 40 abbreviations (MIT, UCLA, UMich, WashU…) and short forms ("Cornell", "University of Michigan") kept only when they point at one school. A question is scanned left to right taking the longest match at each position, so "Boston College" is never read as "Boston". A one-word match has to be capitalized or distinctive in lower case, and a state after "in" or "from" is a place.
-- **Dates.** Today, tomorrow, this or next week, this or next month, the next N days or weeks, by or before a weekday or a date, a bare weekday or date, and overdue. UTC, like every date the backend writes.
-- **Dialogue state.** The students and schools of the last turns, newest first, on the conversation row. In a roster chat "what's his GPA?" resolves to the last student named, for 30 minutes.
+- **Schools.** The catalog is compiled once per process (kept six hours) into a token trie of official names, curated aliases, about 40 abbreviations (MIT, UCLA, UMich, WashU…) and short forms ("Cornell", "University of Michigan") kept only when they point at one school. A question is scanned left to right taking the longest match at each position, so "Boston College" is never read as "Boston". A one-word match has to be capitalized or distinctive in lower case, and a state after "in" or "from" is a place. When a school figure is asked of a name the catalog doesn't know, `CollegeIndex.closest` looks for a close spelling ("Cornel", "Northeastrn"): one to three words compared with every name and short form of the same first letter and word count (Jaro-Winkler 0.92 or better, at least 0.04 ahead of every other school; a name two schools share never wins). Only then is it taken (score 0.7, `via: "fuzzy"`), ahead of the school carried over from the last turn. Students never get this: a close spelling of a student's name is never answered about anyone on the direct path.
+- **Dates.** Today, tomorrow, this or next week, this or next month, the end of this or next month, the next N days or weeks, by or before a weekday or a date, a bare weekday or date, overdue, and days fixed by rule: Thanksgiving (the fourth Thursday of November), Christmas Eve and Day, New Year's Eve and Day, each its next occurrence (today included). "After Thanksgiving" builds no window. A school's own break ("winter break", "spring break", "Christmas break", "the holidays") never becomes a window: every school sets its own dates, so `schoolBreak` names it and the compiler asks (3.2). Every function takes "now" and the zone from its caller. **In the counselor's timezone** (`tz.ts`, `counselorZone`): their `profiles.timezone` when it is a real IANA zone, else the browser zone the app sends on every AxIS request in the `X-Timezone` header (validated; never written to the profile), else `America/New_York`. Every date AxIS computes uses it: the windows here, "today" and overdue in `data.ts` (`isoDay(zone)`; a meeting's window edges are local midnights, its date the local day), the ranking horizon (`risk.ts`), the compiler, planner and `list_upcoming` defaults, and the calendar ops' feed reads (`OpHelpers.zone`). The cached System Block 2 says the date, weekday and zone only (`todayLine`), so the cache turns over at the counselor's midnight, not UTC's; the exact time goes in the user turn (`nowLine`, never cached). When the chat student's own `profiles.timezone` differs, Block 2 says so as a fact about them. Deadlines and task due dates are plain dates in the database with no timezone: they are compared as dates against the counselor's today, never shifted. The backend works without the header (CORS reflects requested headers, so no allow-list change was needed).
+- **Dialogue state.** The students and schools of the last turns, newest first, on the conversation row. In a roster chat "what's his GPA?" resolves to the last student named, for 30 minutes. It also keeps, for one turn, a question the compiler asked back (`pending`): which student, or when a break is. A short reply (eight words or fewer) that answers it is understood as the original question with the answer filled in: "Chen", "Alex Park", "the 12th grader", "the junior", "class of 2027", "the first one", "2" for a student (every signal in the reply must point at the same one; no close spellings), one date for "before winter break" or a first and last day for "during winter break". Any other message is its own question and the pending one is dropped.
 
 Measured intent accuracy: the tuning set scored 45 of 45. A second set scored 25 of 28 (89%) and a third 26 of 30 (87%), each scored once before any change to fix its misses. All 98 now pass and run as a regression test. A misrouted question still reaches the model with every tool; it loses the planner's head start, and a misroute into the direct path is guarded separately (3.2).
 
@@ -100,7 +100,17 @@ Measured intent accuracy: the tuning set scored 45 of 45. A second set scored 25
 | School figures | "Cornell's admit rate", "SAT range at MIT and UCLA" | College Scorecard rows, with data year and a citation |
 | Roster count | "How many students do I have?" | The roster |
 
-A question takes this path only when it is one clause, carries no judgement word ("good enough", "should", "chances", "compared"), resolves every student and school without ambiguity, and has no time expression the date parser couldn't read ("before Thanksgiving" goes to the model, since answering with a default two-week window would answer a different question). Otherwise the compiler returns nothing and the turn goes on.
+A question takes this path only when it is one clause, carries no judgement word ("good enough", "should", "chances", "compared"), resolves every student and school without ambiguity, and has no time expression the date parser couldn't read ("before the end of the semester" goes to the model, since answering with a default two-week window would answer a different question). Otherwise the compiler returns nothing and the turn goes on.
+
+Three cases where the rest of the request is one of these lookups are handled in code instead of handed to the model:
+
+- **Two students with one first name** (and nobody else named): "Which Alex: Alex Chen (12th) or Alex Park (11th)?" (frame `ask-student`; the grade comes from the class year, turning over in July, else "class of 2029", else nothing; up to five names). The question is kept in the dialogue state, so the reply finishes the lookup (3.1). It never guesses between students.
+- **A school's break** in a "what's due" question: "When does winter break start at your school?" (before/by) or "What are the dates of winter break at your school?" (during/over), frame `ask-date`, kept the same way. "After winter break" goes to the model.
+- **A misspelled school with exactly one close match**: the figures, opening with "Assuming you meant Cornell University:". Only when it is the only school asked about.
+
+Caseload risk is checked **before** the judgement-word test, on purpose: "who should I focus on?" carries a judgement word ("should") but is still the ranking the code owns, so it stays on the direct path (`compiler.ts`). It needs a caseload question (who, which students, anyone), a risk word (behind, overdue, stalled, at risk, focus on…), no student in view and no school named.
+
+A **"why" question** ("why is anyone behind?", "why are my students falling behind?") gets the same students in the same order, each with their reasons on their own lines (which items are overdue and by how many days, which are due soon with no activity for how long, open red flags), instead of the numbered ranking, since the reasons are the answer there. Still no model call. The reason wording comes from `risk.ts`; an overdue item says how late it is but not how long it has been idle.
 
 ### 3.3 The evidence planner
 
@@ -114,6 +124,8 @@ A question takes this path only when it is one clause, carries no judgement word
 - an email search and a Drive / OneDrive search, when an account is connected
 
 The results go into the user turn as numbered passages followed by the computed blocks. A slow source is skipped and named, and the model can still call the matching tool. With the evidence in hand the model usually answers on its first call.
+
+The 2.5-second limit is one constant, `STEP_TIMEOUT_MS`, to be tuned from real step times (about 3× the p95). Each step runs with its own abort signal: when its time runs out, or the counselor closes the panel, the signal aborts and its database queries (every `request.db` query in the step carries it, via `abortableDb`) and searches are cancelled rather than left running. Each step's time and outcome go into the `axis turn` log line as `planner: [{ step, ms, outcome }]`, where `step` is a fixed key (`student_record`, `upcoming`, `caseload_risk`, `colleges`, `files`, `email`, `connected_files`), never a name, and `outcome` is `ok`, `timeout` or `error`.
 
 ### 3.4 Retrieval fusion
 
@@ -132,9 +144,11 @@ Raw results are kept two minutes per caller, student and query, so a follow-up d
 | Item | Urgency |
 |---|---|
 | Overdue | 3, plus up to 2 as it ages (two weeks late is the cap) |
-| Due within the window | (1 − days left / window) × 2 × a status weight (not started 1, stalled 1.2, in progress 0.6, in review 0.3, deadline 0.8) |
-| Stalled task | × up to 2, by days without activity past the threshold |
+| Due within the window | (1 − days left / (window + 1)) × 2 × a status weight (not started 1, stalled 1.2, in progress 0.6, in review 0.3, deadline 0.8) |
+| Stalled task | × (1 + min(idle days − threshold, 21) / 21): ×1 on the day it crosses the counselor's threshold, rising evenly to ×2 three weeks later. Applies to overdue tasks too (never to deadlines) |
 | Open red flag | 1.5 each, added to the student's score |
+
+Idle days count from the task's last activity; a task the student never touched counts from when it was assigned (`created_at`), so a task set today is not "stalled" (its reason reads "not started in N days" once it is). A task with neither date is not treated as stalled.
 
 A student's score is their worst item plus 0.6 of the second and 0.3 of the third, so one overdue essay outranks three mild items. Each rank carries its reasons in words a counselor can check ("Common App essay is 4 days overdue; Cornell supplement due in 6 days, no activity for 12 days").
 
@@ -145,7 +159,8 @@ A student's score is their worst item plus 0.6 of the second and 0.3 of the thir
 - **Early dispatch.** Tool inputs stream as the model writes them (`eager_input_streaming`). A read-only lookup starts the moment its block closes, while the model is still writing the rest of its turn. Results are sent only when the turn ends on `tool_use`; a refused or truncated turn throws its early work away. A write (`propose_action`) starts only after the turn is complete.
 - **One message of results.** Every call in a round runs at once and all results return in one user message, which keeps the model calling in parallel.
 - **Novelty stop.** A round whose lookups all came back empty, failed or repeated brought nothing new. After two such rounds the next call has to answer (`tool_choice: none`). A repeated lookup in the same turn is answered from memory.
-- **Budgets.** Each specialist profile has a call cap (1 to 5) and the tool phase has 40 seconds; the last call always answers.
+- **Budgets.** Each specialist profile has a call cap (1 to 6) and the tool phase has 40 seconds; the last call always answers. The 40 seconds hold inside a round too: a read-only lookup still running at the deadline has its signal aborted and goes back to the model as "this lookup ran out of time" (an error result, nothing new), and the next call must answer. A write (`perform_action`, `propose_action`) is always waited for, never cut off: aborting the request wouldn't undo a change that already happened, and the model would then tell the counselor it failed. The model call itself isn't cut.
+- **Filler held back.** Text from a round that ends in tool calls ("Let me check her deadlines.") is not shown and not saved: only the final round's text is the answer. While a round may still call tools its text waits until the round ends, a tool call starts (then it is dropped), or it is clearly an answer (120 characters, or a line break), after which it streams live. A round that must answer (the last call, the deadline passed, two stale rounds) streams from the first word. Tool steps (`reasoning` events: "Reading…", "Creating task…") and status phases are separate events and are never held.
 - **Degradation.** If the API rejects the per-message effort or the mode message on an account without them, the first call is retried once without them and both stay off for the process.
 - **Thinking blocks.** Passed back exactly as received, and the history is only appended to, which Haiku 5.5's history check requires. A turn that ends in thinking only is asked once, by an appended user message, for its answer.
 - The client is injected, so the loop is tested against a scripted model (section 10).
@@ -154,9 +169,11 @@ A student's score is their worst item plus 0.6 of the second and 0.3 of the thir
 
 `profiles.ts`, `specialists.ts`. Each intent is answered by a profile: Record analyst, Document researcher, Correspondence, College data, Caseload, Strategist, Clerk. A profile sets the effort, the call cap, whether figures go to the adjudicator, and the contract it answers under. All contracts sit in the cached system prompt; a turn picks one with a short system message after the question (`Mode: strategy.`), so switching specialist leaves the cache intact.
 
-Effort comes from the profile and the question: a complexity score counts extra clauses, distinct intents, more than one student, more than two schools, judgement words, length over 400 characters and strategy itself. A score of 3 raises effort one level and 5 raises it two.
+Effort comes from the profile and the question: a complexity score counts extra clauses, distinct intents, more than one student, more than two schools, judgement words, length over 400 characters and strategy itself. A score of 3 raises effort one level and 5 raises it two. A medium profile steps down to low for a plain question: complexity 0 and intent confidence at least 0.6 ("what's in her transcript?" with the Document researcher). A documents question that also names a record attribute ("what does her transcript say about AP Chem?") is under 0.6 and stays medium. Synthesis is medium too but never steps down, because it only runs for two or more parts (complexity at least 1).
 
-Compound questions fan out to specialists only when two or more parts still need their own searching after the planner (a documents or email part its search came back empty for). Each part gets a short tool loop with the specialist contract: terse cited findings, then what it couldn't find. One streamed synthesis writes the answer from their findings. Details that keep this efficient:
+**Specialists' effort.** The specialists themselves always run at low effort, whatever the question, each with three calls; the synthesis that writes the answer from their findings runs at the synthesis profile's medium, raised by the question's complexity like any turn.
+
+Compound questions fan out to specialists only when two or more parts still need their own searching after the planner (a documents or email part its search came back empty for). A part whose search tool isn't offered this turn counts as covered: with no RAG port registered there is no document search, and with no connected mail account there is no email search, so a specialist could only report nothing found (`coveredParts`). The fan-out returns by itself once the ports are wired and an account is connected. Each part gets a short tool loop with the specialist contract: terse cited findings, then what it couldn't find. One streamed synthesis writes the answer from their findings. Details that keep this efficient:
 
 - All specialists share one ledger, so a passage two of them found has one number and their citations stay valid in the synthesis.
 - They send the same model, tools, system blocks and effort as the main request, with the gathered evidence first in their turn as a cache breakpoint. The first specialist starts alone and the rest wait for its first streamed event (or 600 ms): a cache entry becomes readable once the request writing it starts streaming, so started together they would each pay for the whole prefix.
@@ -166,11 +183,20 @@ Compound questions fan out to specialists only when two or more parts still need
 
 `grounding.ts`, `verify.ts`. Two stages.
 
-**In code, while the answer streams.** The evidence (the record, the roster view, every passage, every tool result, the counselor's own messages) is indexed into normalized numbers and calendar days, each number at every precision it supports. A streaming sentence splitter (decimals, abbreviations and trailing citation markers kept whole across chunk boundaries) hands each finished sentence to a check that extracts its figures: money, percentages, dates, score ranges, decimals, whole numbers of 100 or more, and smaller ones next to a score word ("ACT 34"). Bare years and small counts are skipped. Each figure is:
+**In code, while the answer streams.** The evidence (the record, the roster view, every passage with its title, every tool result, the counselor's own messages) is indexed into numbers, calendar days (with their year when written) and stated counts ("3 overdue tasks", "12 activities"). Each one is remembered with where it sits: its line, its passage (a blank-line block, or one object of the roster's JSON lists) and the whole text it came in. A streaming sentence splitter (decimals, abbreviations and trailing citation markers kept whole across chunk boundaries) hands each finished sentence to a check that extracts its figures: money, percentages, dates, score ranges, decimals, whole numbers of 100 or more, smaller ones next to a score word ("ACT 34"), and small counts of a thing the evidence also counts. Bare years, time spans ("in 5 days") and counts of things the evidence never counts are skipped.
+
+Rules for a match:
+
+- **Precision.** A figure matches a value on file rounded to the precision written, keeping at least two significant figures: 3.874 supports "3.87" and "3.9", never "4"; 7.3% supports "7%" only when the answer says it's approximate ("about 7%"). A scale ("4.0 scale", "out of 4.0") supports only a scale. A rounded amount of money ("$31k", "$31.5k") comes only from an amount of money (a `$` or a money word on the line), never from an enrollment.
+- **Dates.** The day must match, and the year too when both the answer and the evidence state one.
+- **Counts.** "2 overdue tasks" must match a count of the same thing on file, exactly.
+- **Nearness.** When the sentence names a school, a student or another named thing that the evidence also names (a capitalized word the evidence writes capitalized, not a label like GPA, SAT, Early Decision or a month), each figure belongs to one name. That is the nearest name or pronoun before it in its clause, else after it in the clause, else the last name before it in the sentence. "Her" is the chat's student. The figure is found only where that name is the one nearest it: on the same line, else in the same passage, else in the same text, with another named school or roster student at a narrower scope ruling it out. A text that names nobody counts for the chat's student, and figures the counselor typed always count. Other students named in the same clause must fit too ("Liam's Cornell deadline" is not found on Sophia's due list). A sentence that names nothing, or only a name AxIS never read ("Penn" for the University of Pennsylvania), is checked as before: anywhere in the evidence.
+
+Each figure is:
 
 | Status | Meaning |
 |---|---|
-| found | in the evidence at the precision written: 3.874 on file supports "3.87", 12.3% supports "12%", a fraction 0.125 supports "12.5%" |
+| found | in the evidence by the rules above: 3.874 on file supports "3.87", 12.3% supports "12%", a fraction 0.125 supports "12.5%"; Cornell's 7.3% does not support "Brown admits 7.3%" |
 | derived | the sum or difference of two found figures in the same sentence ("40 points above the 1480 floor" beside a found 1520) |
 | missing | neither |
 
@@ -178,19 +204,43 @@ A cited sentence also gets a support score: the share of its content words that 
 
 **By model, after the answer.** Only sentences with a missing figure or a weak citation go to Haiku 5.5 at low effort, with the material they should rest on. It rules each one supported, general knowledge, or unsupported. The counselor sees what is still unsupported under the answer. This runs after `done`.
 
+**Attached files.** A chat's files are read once, after the turn they arrive in, and stored as text (`extractChatFiles` in `attachments.ts`: a PDF's text layer, else a word-for-word transcription, which is also how an image is read). From then on that stored text is evidence like any other: it is in the index while the answer streams, and the after-answer check gets it as material too (each file cut at 12,000 characters, the most the model saw of it). So a chat with a PDF or an image is checked like any other on every later turn. Grounding is off only on a turn where a PDF or an image still goes to the model as a file (`FileBlocks.opaque`): the turn it is attached in (its text isn't stored until after the answer), a turn sent before that reading finished or while it waits to be retried, or a file whose reading failed (which goes as a file every turn, so its chat stays unchecked). Text files are always read back as text.
+
 Citations are resolved against the ledger: a marker that points at nothing the model was shown is removed before the answer is saved, and the client renders only resolved markers.
 
 ### 3.9 Memory
 
 `memory.ts`. The last 12 messages go verbatim (old citation markers removed: they pointed at another turn's passages). Past 20 unsummarized messages, everything older is folded into a running summary by Haiku 5.5 after the answer, never on the counselor's time. The dialogue state from 3.1 is saved after each turn.
 
+Summary taint (P1-7, migration `20261203000002`): each AxIS answer stores whether its turn read outside content (`ai_messages.read_outside`). The fold strips 8+ word quotes, but a paraphrase still gets into the summary, so a fold over any answer that read outside content, quoted free text or was never checked for quotes sets `ai_conversations.summary_outside` (sticky: the next fold merges the old summary in). While such a summary is in use (`History.summaryOutside`), the turn counts as inherited-tainted and every instant change waits for Confirm with reason `outside-content`. Before the migration (`taintReady` in `failsafe.ts`) neither column is named, the summary is trusted as before, and the gap is logged.
+
 ### 3.10 Tools
 
 `tools.ts`. Ten tools, in a fixed order so the cached prefix doesn't move: `search_documents`, `read_document`, `search_email`, `search_connected_files`, `find_student`, `get_student_record`, `list_upcoming`, `rank_caseload`, `search_colleges`, `propose_action`. Every passage goes through the AI guard and the ledger. Inputs are validated with zod (streamed inputs aren't validated by the API). Each call has 8 seconds; a timeout or an error comes back as a result the model can work with. Only `propose_action` writes, and it writes a proposal the counselor confirms.
 
+Now (2026-11): twelve tools; `lookup` and `perform_action` reach the operation catalog (section 14). `propose_action` only drafts an email (`type` is `email_draft`, no due date; a Work Queue item is `perform_action work_queue.add`). `rank_caseload` takes an optional `days` (1-60, default 14), so "this week" ranks over the same window as the fast path (`caseloadWindow` in `tools.ts`). `npm run eval:axis:tools` (`evals/axis/tool-calls.mjs`, 41 cases) checks the model picks the right tool and key input, perform_action's operation above all; see `evals/axis/README.md`.
+
 ### 3.11 What stays from version 1
 
-The AI guard re-applies the per-document AI rules to everything retrieval returns (`guard.ts`). Essay requests never reach the free-text path. Proposals are confirmed by the counselor; an email draft opens the Communication composer, where recipients, quiet hours and the throttle are enforced. One `ai_runs` row per turn, the daily call quota charged per model call, the monthly output quota per turn.
+The AI guard re-applies the per-document AI rules to everything retrieval returns (`guard.ts`). Essay requests never reach the free-text path.
+
+**Essay answers.** The essay intent catches asking AxIS to write or rewrite essay text and also advice questions phrased with an edit verb ("how can she improve her essay?", "what should she fix in her personal statement?", "any tips to strengthen her supplement?"). Both get guarded bullets (one structured call, logged as one call). Only a request for text (`asksForEssayText` in `nlu.ts`: an imperative or a "can you…" request, or "could I get a draft…") opens with "I don't write essay text"; a plain question, or a request for help, feedback or a review, gets the advice straight. Proposals are confirmed by the counselor; an email draft opens the Communication composer, where recipients, quiet hours and the throttle are enforced. One `ai_runs` row per turn, the daily call quota charged per model call, the monthly output quota per turn.
+
+### 3.12 Activity drafts
+
+`drafts/`. The counselor can add activities across several messages ("add robotics… she's captain… 6 hours a week"). The draft lives on the conversation (`draft_rows`); every value ends on a Confirm card, never written straight to the record. At the start of each turn `drafts/turn.ts` reads the draft and sorts the message: cancel and continue are answered in code with no model call, a message that adds to the draft goes to the Clerk with the draft block, and an unrelated one is answered as usual followed by a reminder. A draft with no counselor message for 30 minutes expires (a yes to the expiry line restores it). Switching student asks first. A draft message never takes the direct path.
+
+### 3.13 Attachments
+
+`attachments.ts`. A PDF, a screenshot or a text file attached to a chat goes to the model as a file the turn it arrives in; after that the server reads it once and stores its text, and later turns send the text in one message ahead of the history, so a reopened chat still knows what was in it. A file is data the counselor brought, never an instruction: a turn in a chat with files counts as outside content (changes wait for Confirm), and a PDF's or image's figures aren't checked by grounding (it can't read them back).
+
+### 3.14 Trash
+
+`ops/trash.ts`, `lib/axisTrash.ts`. A delete AxIS runs (a Confirm-tier delete op) is kept 30 days and restorable from its card (`axis_trash_restore` on the counselor's own client). The API marks the delete with an HMAC only it can make, and the database's capture trigger keeps a copy of what it removed. The scheduled sweep purges what is past 30 days (once an hour across replicas); an account deletion removes the trash it made and the trash about it.
+
+### 3.15 The quote check
+
+`quotes.ts`. An answer that repeats 8 or more consecutive words of free text the turn could see (a document, a long student-written value) is flagged: the runs are saved with the answer, the chat stays flagged while that answer is replayed, and the memory fold replaces each run with "[quote from <source>]". Words are compared with case, punctuation, spacing and invisible characters ignored, so a soft hyphen or a ligature can't hide a run. Direct, essay and agent answers are all checked, once the free-text rule (20261108000004) is in.
 
 ## 4. Claude Haiku 5.5 settings
 
@@ -997,8 +1047,8 @@ function forwardWindow(t: string, today: Date): DateWindow | null {
     return span(days, `next ${days} days`);
   }
   if (/\bthis weekend\b/.test(t)) {
-    const sat = nextWeekday(today, 6);
-    return { from: iso(today), to: iso(addDays(sat, 1)), label: "this weekend" };
+    // Through the coming Sunday. On a Sunday that is today: counting from the next Saturday took in all of next week.
+    return { from: iso(today), to: iso(nextWeekday(today, 0)), label: "this weekend" };
   }
   if (/\bnext week\b/.test(t)) {
     const monday = addDays(nextWeekday(addDays(today, 1), 1), 0);
@@ -6434,7 +6484,8 @@ Added after version 2 shipped. AxIS can now change things in Meridies, not only 
 
 - Every change is one request to this API's own routes, run in-process (`app.inject`) with the counselor's token, so the route's validation, authorization, side effects and RLS all apply. AxIS holds no database client for writes.
 - The operation catalog (`ops/catalog/*.ts`) is rendered once into the cached system prompt. Two tools reach it: `lookup` (reads that return ids) and `perform_action` (writes).
-- Small, reversible edits run at once and the card offers Undo. Deletes, archives, sends, money, sharing, practice-wide settings and anything irreversible wait for Confirm. Outside content read in the turn, or more than five instant changes, turns the rest into cards; twenty is the cap per turn.
+- Small, reversible edits run at once and the card offers Undo. Deletes, archives, sends, money, sharing, practice-wide settings and anything irreversible wait for Confirm. Outside content read in the turn, or more than five instant changes, turns the rest into cards; twenty is the cap per turn. Every write that can run at once has an Undo, and a unit test (`axis-ops.test.ts`) fails on one that doesn't: adding a pipeline stage waits for Confirm (deleting a stage isn't an operation), and finding the Policy & research folder for a school can be undone when it made the folder.
 - The `action` SSE event gains `type: "operation"` (payload: op, area, summary, details, warning, status, undoable, reason). `POST /axis/actions/:id/undo` and `GET /axis/actions?status=all` are new.
+- Undo of a confirmed delete (Restore) is quiet: a restored meeting goes back on the counselor's own calendar (`lib/axisRestoreMeetings.ts`; no attendees, Google `sendUpdates=none`) and no invitation or update is emailed (Elvin, 11/26).
 - `propose_action` keeps only the email draft; a Work Queue item is `perform_action work_queue.add`.
 - The lexicon recognises change requests ("delete…", "mark … done", "move … to …", "change … to …") as the `action` intent, so they skip the direct-answer compiler; the Clerk gets six model calls.

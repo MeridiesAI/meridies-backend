@@ -6,6 +6,7 @@
 
 import { toCollegePhoto, type CollegePhotoRow } from "./collegePhotos.js";
 import { currentCycle } from "./supplementDocs.js";
+import { essayTextState } from "./essayText.js";
 
 type Row = Record<string, unknown>;
 
@@ -143,6 +144,25 @@ export function toRecommendation(r: Row, photos: Map<string, CollegePhotoRow> = 
 
 // ---- Essays ------------------------------------------------------------------
 
+/**
+ * A school on the list as the Essays section heads it (GET /application/essays `colleges`): its name and mark,
+ * and for the deadline beside it the round it is applied in, that round's date (`deadline`, the board's "Due")
+ * and where the application stands, so the app can leave a submitted one out of "Next deadline". Never the
+ * counselor's own date, fit or notes.
+ */
+export function toEssayCollege(r: Row) {
+  return {
+    id: str(r.id),
+    collegeId: nstr(r.college_id),
+    name: str(r.name),
+    initials: str(r.initials) || initialsOf(str(r.name)),
+    color: str(r.brand_color) || "#176b45",
+    round: nstr(r.round),
+    deadline: nstr(r.deadline),
+    status: str(r.status) || "not-started",
+  };
+}
+
 export const ESSAY_SELECT =
   "*, document:documents(id, filename, mime_type, source, external_provider, external_web_url, available_to_llm, ai_access, ferpa_waived, parse_status, bucket, storage_path), supplement_doc:supplement_docs(id, web_url, admission_cycle)";
 
@@ -198,7 +218,9 @@ export function toEssayDoc(r: Row) {
     linkIsMine: false,
     fileKind: fileKindOf(doc, url),
     textStatus,
-    readable: textStatus !== "unreadable",
+    // No count to show: a file Meridies can't read, or a linked Doc whose text hasn't been read in yet (its
+    // word_count is 0 until then, which isn't its length). The app shows "—" for both.
+    readable: textStatus !== "unreadable" && essayTextState(r) !== "pending",
     availableToLlm: doc ? doc.available_to_llm !== false : true,
     /** An upload's Storage object, for a signed preview link (null for suite files). */
     file: doc && !url && doc.storage_path ? { bucket: str(doc.bucket) || "student-documents", path: str(doc.storage_path) } : null,

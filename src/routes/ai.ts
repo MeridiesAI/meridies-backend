@@ -20,11 +20,13 @@ import {
 } from "../lib/anthropic.js";
 import { buildStudentContext } from "../lib/context/index.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
-import { badRequest, fromPostgrest, notFound } from "../lib/errors.js";
+import { badRequest, fromPostgrest, notFound, unavailable } from "../lib/errors.js";
 import { requireRole, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
+import { cleanEstimate, EXTRA_NODE_KEYS, POLYGON_ESTIMATE_SYSTEM, polygonEstimatePrompt, polygonEstimateSchema } from "../lib/polygonEstimate.js";
 import { essayShaped } from "../lib/proseGuard.js";
 import { toEssayReview } from "../lib/serialize.js";
+import { loadPolygon } from "../lib/studentPage.js";
 
 const BASE_SYSTEM = [
   "You support independent college counselors at Meridies.",
@@ -96,6 +98,67 @@ export default async function aiRoutes(app: FastifyInstance) {
         .eq("id", studentId);
 
       return { ...result, contextUsed };
+    }
+  );
+
+  // ---- Estimate with AI: the stat polygon ----------------------------------
+
+  /**
+   * A 0-100 read of each visible polygon axis from the student's record, with the reason, stored beside the
+   * formula's score (`ai_score`). A counselor's typed score still wins; clearing it falls back to this, then the
+   * formula. `auto_score` is untouched, so the counselor's polygon read never overwrites an estimate.
+   */
+  app.post(
+    "/polygon-estimate",
+    { preHandler: [app.authenticate, requireRole("counselor"), aiLimit("polygon-estimate")] },
+    async (request) => {
+      const { studentId } = studentBody.parse(request.body);
+      await resolveStudentId(request, studentId, "edit");
+      const { axes, hidden } = await loadPolygon(request.db, studentId, { persist: true });
+      if (axes.length === 0) throw badRequest("This student's polygon has no axes to estimate");
+      // The six detail nodes are axes too (20261126000001), hidden until shown, and are scored either way.
+      const detail = hidden.filter((a) => (EXTRA_NODE_KEYS as string[]).includes(a.key));
+
+      const ctx = await buildStudentContext(request, studentId, "student-ai");
+      const contextUsed = { used: ctx.used, omitted: ctx.omitted };
+      const { axes: estimates } = await runStructured({
+        request,
+        module: "polygon-estimate",
+        studentId,
+        model: DEEP_MODEL,
+        system: `${BASE_SYSTEM}\n\n${POLYGON_ESTIMATE_SYSTEM}\n\n${UNTRUSTED_DATA_RULE}`,
+        contextUsage: contextUsed,
+        prompt: polygonEstimatePrompt([...axes, ...detail], ctx.text),
+        toolName: "polygon_estimate",
+        maxTokens: 3500,
+        schema: polygonEstimateSchema([...axes, ...detail].map((a) => a.key)),
+        validate: (value) => ({ axes: cleanEstimate(value, [...axes, ...detail]) }),
+      });
+
+      const byKey = new Map([...axes, ...detail].map((a) => [a.key, a.id]));
+      const scoredAt = new Date().toISOString();
+      const results = await Promise.all(
+        estimates.map((e) =>
+          request.db
+            .from("student_polygon_axes")
+            .update({ ai_score: e.score, ai_rationale: e.rationale, ai_scored_at: scoredAt })
+            .eq("id", byKey.get(e.key) as string)
+            .eq("student_id", studentId)
+        )
+      );
+      for (const r of results) {
+        // 42703 / PGRST204: the columns aren't there yet (20261125000002 not applied).
+        if (r.error?.code === "42703" || r.error?.code === "PGRST204") {
+          throw unavailable("Estimate with AI isn't switched on yet.");
+        }
+        if (r.error) throw fromPostgrest(r.error);
+      }
+
+      return {
+        estimated: estimates.filter((e) => e.score !== null).length,
+        notEnoughData: estimates.filter((e) => e.score === null).map((e) => e.key),
+        contextUsed,
+      };
     }
   );
 
@@ -287,7 +350,9 @@ export default async function aiRoutes(app: FastifyInstance) {
 
   app.post(
     "/essay-advice",
-    { preHandler: [app.authenticate, aiLimit("essay-advice")] },
+    // Counselor-only (sweep 2026-11-28, X2/A9): the advice is written for the counselor, no student screen calls it,
+    // and it sat in no gated module set, so any student (even with no counselor) could spend AI on it.
+    { preHandler: [app.authenticate, requireRole("counselor"), aiLimit("essay-advice")] },
     async (request) => {
       const b = z
         .object({
@@ -566,9 +631,14 @@ export default async function aiRoutes(app: FastifyInstance) {
         module: "concierge",
         studentId: b.studentId,
         model: DEEP_MODEL,
+        // High: at low and medium Sonnet 5.5 sometimes skipped thinking and wrote one program, or wrote its doubts into
+        // the names ("Girls/Boys inclusive: ..."). At high, six or seven real programs in about 40 s, as Sonnet 4.5 took.
+        effort: "high",
         system: [
           BASE_SYSTEM,
           "Recommend real, named programs the student can actually sign up for.",
+          // Without a number Sonnet 5.5 read the honesty line below as "list two to four" (Sonnet 4.5 listed ten).
+          "Aim for six to eight. Established national programs and competitions, and online ones, count toward that.",
           "Work from their STATED interests. Do not collapse them into one academic theme.",
           "Every recommendation needs: what it is, why it fits THIS student, eligibility, rough timing, and where to apply.",
           "If you are not confident a program currently exists and is open, leave it out. A short honest list beats a long invented one.",

@@ -18,21 +18,25 @@
  *     "$API_URL/internal/ingest/college-photos"
  * and (not created yet; OFF unless ACCOUNT_PURGE_ENABLED=true) daily, closed accounts past their grace period:
  *     "$API_URL/internal/account-closures/purge"
+ * and every 10-15 minutes, the scheduled invoices that are due (lib/invoiceDispatch.ts), and hourly, invoice reminders:
+ *     "$API_URL/internal/invoice-drafts/dispatch"
+ *     "$API_URL/internal/invoice-reminders/dispatch"
  * and, per college, cited catalog proposals from the school's own pages (body {"collegeId"} or {"unitid"}):
  *     "$API_URL/internal/catalog/propose"
  */
 
 import { dispatchPush } from "../lib/push.js";
-import { createHash, timingSafeEqual } from "node:crypto";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { env } from "../env.js";
 import { budgetMode, spendToday } from "../lib/aiBudget.js";
-import { badRequest, notFound, unauthorized, unavailable } from "../lib/errors.js";
+import { badRequest, notFound, unavailable } from "../lib/errors.js";
+import { cronErrorHandler, cronGate, requireCronSecret } from "../lib/cronGuard.js";
 import { runCatalogProposal } from "../lib/catalogProposalsRun.js";
 import { beat, summarizeHeartbeats, type HeartbeatRow } from "../lib/heartbeat.js";
 import { dispatchDueBlasts } from "../lib/blasts.js";
 import { purgeFlag, runClosurePurge } from "../lib/accountClosure.js";
 import { dispatchDueSequences } from "../lib/pipelineSequences.js";
+import { dispatchDueInvoiceDrafts, dispatchInvoiceReminders } from "../lib/invoiceDispatch.js";
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { recoverExtractions } from "../lib/documentExtraction.js";
 import { runImportSweep } from "../lib/imports/jobs.js";
@@ -44,25 +48,7 @@ import { runScheduledSweep } from "../lib/sweepSchedule.js";
 import { runMonthlyJob } from "../lib/kpi/monthly.js";
 import { z } from "zod";
 
-/**
- * Hash both sides first so the comparison is fixed-length: timingSafeEqual
- * throws on a length mismatch, and branching on length would leak it.
- */
-function secretMatches(presented: string, expected: string): boolean {
-  const a = createHash("sha256").update(presented).digest();
-  const b = createHash("sha256").update(expected).digest();
-  return timingSafeEqual(a, b);
-}
-
-export async function requireCronSecret(request: FastifyRequest): Promise<void> {
-  const expected = env.CRON_SECRET;
-  if (!expected) throw unavailable("Scheduled jobs are not configured");
-
-  const header = request.headers.authorization ?? "";
-  const [scheme, value] = header.split(" ");
-  const presented = scheme?.toLowerCase() === "bearer" ? (value ?? "").trim() : "";
-  if (!presented || !secretMatches(presented, expected)) throw unauthorized();
-}
+export { requireCronSecret };
 
 export default async function internalRoutes(app: FastifyInstance) {
   /**
@@ -71,7 +57,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/push-dispatch",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const svc = serviceClient();
       if (!svc) return reply.code(503).send({ ran: false, reason: "Push needs the service role key" });
@@ -97,7 +83,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/pipeline-sequences/dispatch",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const svc = serviceClient();
       if (!svc) return reply.code(503).send({ ran: false, reason: "Sequences need the service role key" });
@@ -117,13 +103,58 @@ export default async function internalRoutes(app: FastifyInstance) {
   );
 
   /**
+   * Every 10-15 minutes: send the scheduled invoices that are due as real invoices (lib/invoiceDispatch.ts). Each
+   * draft is claimed before anything happens, its counselor must still be approved and able to bill the family,
+   * and the amounts are planned again, so overlapping runs and stale drafts can't double-bill. A yearly draft
+   * writes next year's. `ran: false` until migration 20261124000004 is applied.
+   */
+  app.post(
+    "/invoice-drafts/dispatch",
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const svc = serviceClient();
+      if (!svc) return reply.code(503).send({ ran: false, reason: "Scheduled invoices need the service role key" });
+      try {
+        const tally = await dispatchDueInvoiceDrafts(svc, request.log);
+        if (tally.ran) await beat("invoice-drafts", true, undefined, request.log);
+        return tally.ran ? tally : { ...tally, reason: "Apply 20261124000004_invoice_composer_invoices.sql" };
+      } catch (err) {
+        await beat("invoice-drafts", false, err instanceof Error ? err.message : "failed", request.log);
+        throw err;
+      }
+    }
+  );
+
+  /**
+   * Hourly: send the reminders an invoice asked for (days before / after its due date, 9:00 in the counselor's time
+   * zone) while it is still owed. Each reminder is claimed in the database first (`claim_invoice_reminder`), so
+   * overlapping runs send it once; one that missed its day by more than a day and a half is dropped, not sent late.
+   */
+  app.post(
+    "/invoice-reminders/dispatch",
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const svc = serviceClient();
+      if (!svc) return reply.code(503).send({ ran: false, reason: "Invoice reminders need the service role key" });
+      try {
+        const tally = await dispatchInvoiceReminders(svc, request.log);
+        if (tally.ran) await beat("invoice-reminders", true, undefined, request.log);
+        return tally.ran ? tally : { ...tally, reason: "Apply 20261124000004_invoice_composer_invoices.sql" };
+      } catch (err) {
+        await beat("invoice-reminders", false, err instanceof Error ? err.message : "failed", request.log);
+        throw err;
+      }
+    }
+  );
+
+  /**
    * Every 10-15 minutes: send the scheduled email blasts that are due
    * (lib/blasts.ts). Each blast is claimed before it is sent, so overlapping
    * runs cannot send one twice; a yearly blast moves itself a year on.
    */
   app.post(
     "/blasts/dispatch",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const svc = serviceClient();
       if (!svc) return reply.code(503).send({ ran: false, reason: "Scheduled blasts need the service role key" });
@@ -145,7 +176,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/account-closures/purge",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (request, reply) => {
       if (!purgeFlag(env.ACCOUNT_PURGE_ENABLED)) return { ran: false, reason: "purge_disabled" };
       const svc = serviceClient();
@@ -162,7 +193,7 @@ export default async function internalRoutes(app: FastifyInstance) {
   );
 
   /** Re-queue confirmed documents whose extraction was asked for and never finished; expire leases (also runs on boot and every minute). */
-  app.post("/documents/extraction-recover", { preHandler: [requireCronSecret] }, async (request, reply) => {
+  app.post("/documents/extraction-recover", { preHandler: [cronGate], errorHandler: cronErrorHandler }, async (request, reply) => {
     const queued = await recoverExtractions(request.log);
     return reply.code(202).send({ queued });
   });
@@ -170,7 +201,7 @@ export default async function internalRoutes(app: FastifyInstance) {
   app.post(
     "/accountability/sweep",
     {
-      preHandler: [requireCronSecret],
+      preHandler: [cronGate], errorHandler: cronErrorHandler,
       // A cron fires a few times an hour; anything faster is a guessing attempt.
       config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
     },
@@ -199,7 +230,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/ingest/scorecard",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const r = await startScorecardIngest(request.log, "cron");
       if (!r.started) {
@@ -223,7 +254,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/ingest/college-photos",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const r = await startCollegePhotoIngest(request.log, "cron");
       if (!r.started) {
@@ -247,7 +278,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/catalog/propose",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
     async (request) => {
       const b = z
         .object({ collegeId: z.string().uuid().optional(), unitid: z.number().int().positive().optional(), dryRun: z.boolean().optional() })
@@ -274,7 +305,7 @@ export default async function internalRoutes(app: FastifyInstance) {
   /** Weekly: flag library links that stopped answering. 202; recorded in ingest_runs. */
   app.post(
     "/resources/link-check",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const r = await startLinkCheck(request.log, "cron");
       if (!r.started) {
@@ -292,7 +323,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/events/discover",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 4, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const r = await startEventsDiscovery(request.log, "cron");
       if (!r.started) {
@@ -316,7 +347,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/imports/sweep",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const r = await runImportSweep(request.log);
       if (!r.ran) {
@@ -347,7 +378,7 @@ export default async function internalRoutes(app: FastifyInstance) {
    */
   app.post(
     "/kpi/monthly",
-    { preHandler: [requireCronSecret], config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const q = z
         .object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(), purgeOnly: z.enum(["1", "true"]).optional() })

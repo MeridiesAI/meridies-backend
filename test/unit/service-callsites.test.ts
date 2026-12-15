@@ -8,6 +8,21 @@ import { fileURLToPath } from "node:url";
 // one means deciding whether it acts for a counselor outside their own request
 // and, if so, checking approval when it runs (src/lib/access.ts). Then add it here.
 const REVIEWED = [
+  // lib/invoiceDispatch.ts: the scheduled-invoice and reminder crons act for the counselor who composed the draft,
+  // outside any request: they run only for a counselor still approved (approvedCounselorIds, fail closed) who can
+  // still bill that family (userCanBill, the service-role form of private.crm_can_bill), and plan every amount again.
+  // lib/invoiceTexting.ts: reads only whether the CALLER (a counselor in their own request, or the dispatcher's
+  // approved counselor) has an active texting number; nothing is returned but a boolean.
+  // routes/contracts.ts: inside an approved counselor's own request, after loadWorkspace shows them admin of the
+  // practice and their RLS client read the rows: the service role only signs an upload URL for an object the API
+  // named in the practice's own folder, reads that one object back to check it, removes it when it isn't a real
+  // PDF/DOCX, and signs a 60-second view link for a contract their RLS client just returned.
+  // lib/invoiceAgreement.ts: the contract's PDF is read from the private bucket for the email attachment, after the
+  // caller's own RLS client returned the contract row (or the dispatcher's checks passed).
+  // lib/parentNotice.ts: inside a student's own POST/PATCH /me/guardians; the service role reads their counselor's
+  // name and email (for the notice and its Reply-To), records the delivery, and mints the parent link for the
+  // student's own id (studentId = request.auth.userId; see lib/parentInvites.ts). No counselor acts, so no approval check.
+  "lib/parentNotice.ts",
   // lib/profileUpdateDocument.ts: inside a student's own request; the service role only reads their counselor's
   // practice switch (documentReadingAllowed) to decide whether AI may read the file. The file itself is read on
   // the student's own client.
@@ -37,6 +52,15 @@ const REVIEWED = [
   // lib/studentListFit.ts, which sets ONE column, `fit`, on the rows that request just inserted (keyed on the row,
   // the student and added_by = the student). The tag is computed from the student's own numbers; nothing in the
   // request chooses it (the body is strict). The database refuses a student-set fit, which is why the server writes it.
+  // lib/listLearning.ts: list-builder learning (20261119000001), inside the caller's own request after its route
+  // authorized them (resolveStudentId, or the row their own RLS client just wrote or deleted). The service role only
+  // reads the student's counselor's firm and its exclude_from_learning flag, reads that student's own impression rows,
+  // and inserts rows of ids and labels into the two logging tables, which no client can read or write. It acts for
+  // no counselor outside their request, returns nothing to the client, and writes nothing a user can see.
+  // lib/listMatchLoad.ts: list matching (LIST_MATCH_ENABLED, 20261124000006), inside the caller's own POST
+  // /colleges/list-builder after resolveStudentId authorized them. The service role only reads and upserts that one
+  // student's student_interest_embeddings row (a hash and a vector of the paragraph built from what the caller's own
+  // RLS client read), a table no client can read or write. Nothing from it reaches the client but the ranking.
   // lib/imports/files.ts, mapping.ts, stage.ts: the import worker inside an approved counselor's own
   // request (authenticate + requireRole ran), p_actor = that counselor; every function re-checks
   // private.can_manage_import (which asks the approval gate). lib/imports/retention.ts: the sweep acts
@@ -76,6 +100,13 @@ const REVIEWED = [
   // that practice's practice_stripe_accounts row, which clients have no write grant on. routes/pay.ts: public,
   // the hashed pay token decides; reads only that invoice, its family's billing rows and the practice's Stripe
   // account, asks approvedCounselorIds for the contact's counselor before opening a Checkout, writes nothing.
+  // routes/collegeAccessibility.ts: inside an approved Consultant's own request (authenticate + requireRole), it
+  // writes one shared catalog row, a college's accessibility record read from that college's own public pages
+  // (never a student's data); the approval gate on the request is what lets them run it, and the model call is
+  // their own (runStructured: their AI switch and quota).
+  // routes/resume.ts: inside the caller's own request, after resolveStudentId proved they may view or edit that
+  // student; reads one thing, the full name of whoever last saved that student's resume (the student or their
+  // Consultant, who already know each other), and writes nothing.
   // routes/stripeWebhook.ts: acts for no counselor; Stripe's signature decides, and it writes only a card
   // payment against the invoice named in a session taken on that invoice's own practice account, refunded
   // amounts on such payments, the matching practice_stripe_accounts flags, and stripe_webhook_events.
@@ -93,10 +124,31 @@ const REVIEWED = [
   // never replacing what a school has. Queued from GET /colleges/media inside a signed-in request, bounded by a
   // small in-process queue and a week between tries per school.
   "lib/collegeMediaLookup.ts",
+  // lib/dbProbe.ts: /health's HEAD probe of the public catalog (colleges), moved here to share with the cron gate.
+  // No rows are read and nothing about any account is returned.
+  "lib/dbProbe.ts",
   // lib/studentToCounselor.ts: inside a student's own request (authenticate + requireRole("student")): reads the
   // address of the caller's own counselor (profiles.counselor_id from the row authenticate loaded, never a request
   // value) after asking isCounselorApproved, and writes or reads only inbound_messages rows keyed by the caller's id.
   "lib/studentToCounselor.ts",
+  // lib/parentInvites.ts (parent accounts, 20261123000002): mintParentInvite, inside the caller's own request (the
+  // counselor's POST /parent-invites, or a student adding their own parent), always for request.auth.userId:
+  // parent_invite_create_as (service role only, 20261204000001) re-checks that actor's relationship to the guardian
+  // row, and the token it records leaves the server only in the parent's email (bug sweep 2026-11-28, A3). Then
+  // redeemParentInvite, from the public POST
+  // /parent-invites/accept. It acts for no counselor. It creates an auth user for exactly the address the
+  // database's parent_invite_preview returned for that token's hash (the token only reached that inbox), then calls
+  // parent_invite_redeem (EXECUTE to service_role only), which re-checks everything in one transaction; on any
+  // refusal it deletes that just-made user. No client id reaches the service role. And claimParentInvite (POST
+  // /parent-invites/claim, Google on the parent path, inside the caller's own request): reads only the caller's own
+  // auth user (the JWT's id), redeems for that same id (the function re-checks a matching, verified, role-less
+  // account), and deletes the caller's own account only when the path itself just made it (isFreshAccount).
+  "lib/parentInvites.ts",
+  // lib/parentToCounselor.ts: inside a parent account's own request (authenticate + requireRole("parent"),
+  // allowParent). The counselor is the one parent_children returned on the caller's own client (the live guardian
+  // link), asked isCounselorApproved before reading their address; it writes or reads only inbound_messages rows
+  // whose provider_message_id carries the caller's own id.
+  "lib/parentToCounselor.ts",
   // lib/axisTrash.ts: acts for no counselor. The hourly purge (from the scheduled sweep) deletes trash rows past
   // 30 days; account deletion (DELETE /account, the caller's own id) deletes the trash it made and about it. Both
   // remove only the student-documents objects the database hands back as needed by nothing.
@@ -120,11 +172,19 @@ const REVIEWED = [
   // one that wasn't a JPEG, and the student's own abandoned avatar-*.jpg uploads. profiles.avatar_url is written on
   // the caller's own client. The signed read URLs come from lib/studentAvatar.ts's signAvatarUrls.
   "routes/studentAvatar.ts",
+  // routes/counselorAvatar.ts: a counselor's own profile picture, inside their own approved request (requireRole
+  // ran). The service role mints the signed upload URL, reads back and removes objects only inside the caller's
+  // own folder of the avatar bucket; the write itself runs on the caller's own client.
+  "routes/counselorAvatar.ts",
   // routes/students.ts: GET /students, GET/PATCH /students/:id hand the service client to signAvatarUrls
   // (lib/studentAvatar.ts) to sign read URLs for the photos of exactly the rows the caller's own RLS query returned;
   // a stored reference is honoured only inside the row's own student folder. Nothing is written. routes/auth.ts
   // (listed below) does the same for the caller's own row in GET and PATCH /auth/me.
   "routes/students.ts",
+  // routes/outcomes.ts: GET /alumni, GET/PATCH /alumni/:id hand the service client to signAvatarUrls (alumAvatars) to
+  // sign read URLs for the photos of exactly the alumni rows the caller's own RLS query returned, as routes/students.ts
+  // does for the roster. Nothing is written.
+  "routes/outcomes.ts",
   // lib/driveExport.ts: only the DRIVE_EXPORT_FAKE test double (refused at boot outside development/test) reads the
   // caller's own integration_tokens row (scopes and account email, keyed on the caller's id from the approved
   // counselor's request, never decrypted) to stand in for Google. The real client goes through lib/oauth.ts.
@@ -140,11 +200,37 @@ const REVIEWED = [
   // service_role only), which re-checks the token, its expiry and the agreement's status under a row lock. The
   // counselor routes run on the caller's own client.
   "routes/agreements.ts",
+  // routes/contractHub.ts: clients write nothing to the Contract Hub tables (20261130000001), so the counselor routes
+  // write with the service role, each only after the caller's own RLS read returned the envelope (ownEnvelope), and only
+  // to that envelope and the PDF in the caller's own folder of the private contract-hub bucket. The public /sign/:token
+  // routes (nobody signed in): the hashed token decides, they read only the envelope it names, refuse when its counselor
+  // isn't approved (isCounselorApproved), and write only through contract_hub_sign / contract_hub_decline (EXECUTE to
+  // service_role only), which re-check the envelope's and signer's status under a row lock.
+  "routes/contractHub.ts",
+  // routes/forums.ts: clients write nothing to forum_posts (20261201000001), so a student's own create, edit, delete and
+  // report are service-role writes, each after the route's own check: the caller's own counselor is approved
+  // (isCounselorApproved, fail closed) for create and edit, the post is the caller's own on their RLS client (edit,
+  // delete; the write is keyed on id and student_id = the caller), or their RLS client sees it and canReport passes
+  // (report; the write is conditional on status approved). A counselor's review (POST /forums/:id/review) writes only
+  // after their own RLS client returned the post, which it does only for the author's assigned approved counselor
+  // (private.forum_is_assigned_counselor, never a collaborator), keyed on id and the updated_at they were shown. A
+  // report reads the author's profiles.counselor_id with the service role for the notice. No counselor acts outside
+  // their own request.
+  "routes/forums.ts",
+  // lib/forumNotice.ts: inside a student's own create, edit or report: tells only the post author's own counselor
+  // (profiles.counselor_id: the author's loaded row, or the author's profile for a report, never a request value) after
+  // asking isCounselorApproved; writes one notification (no post text), rate limited per author or per post.
+  "lib/forumNotice.ts",
   // lib/catalogProposalsRun.ts: the catalog proposer acts for no counselor (POST /internal/catalog/propose behind
   // CRON_SECRET, or the local-only script). It reads one school's public catalog row, its curated policies and
   // supplements, and inserts only PENDING catalog_change_proposals rows (proposed_by null), which clients can't
   // write; nothing curated changes until a catalog editor approves through review_catalog_proposal.
   "lib/catalogProposalsRun.ts",
+  // lib/ingest/collegeFeaturesRun.ts: the college features ingest (npm run ingest:features) acts for no counselor.
+  // It reads which colleges students list (ids only, lib/rosterColleges.ts), public catalog rows and the colleges'
+  // public pages, and writes only catalog tables no client can write (college_core_features, college_opportunities,
+  // college_source_pages) plus its ai_runs summary row. Nothing about a student or counselor is written.
+  "lib/ingest/collegeFeaturesRun.ts",
   // routes/calendarIcal.ts: the subscribed calendar feed. GET /calendar/ical/:token.ics is public: the hashed token
   // decides, and lib/calendarIcal.ts (handed the client) asks approvedCounselorIds for the token's counselor before
   // building anything, then names that counselor's own caseload (fullCaseloadStudentIds) in every student-spanning
@@ -172,13 +258,22 @@ const REVIEWED = [
   // booking_settings, active booking_meeting_types, scheduled meetings' start and end, and which calendar providers
   // they connected (integration_tokens.provider only). Only free slot times are returned. Writes nothing.
   "lib/booking.ts",
+  // routes/publicBooking.ts: public, the slug decides. resolvePublicLink reads the one booking_settings row whose
+  // public_slug it is and asks isCounselorApproved (fail closed), booking on and the link on before anything else;
+  // every later read and write is keyed by that counselor (their types, meetings' and public bookings' times,
+  // calendar providers, name, firm and logo) or by the public_bookings row this request just reserved. It writes
+  // that row (book_public_slot, service role only), the counselor's notification, and the pipeline card through
+  // public_booking_to_pipeline. routes/booking.ts: inside an approved counselor's own request (authenticate +
+  // requireRole), writes only public_slug on the caller's own settings row (a column clients can't write).
+  "routes/publicBooking.ts",
+  "routes/booking.ts",
   "lib/accountability.ts", "lib/aiBudget.ts", "lib/anthropic.ts", "lib/axis/attachments.ts", "lib/axis/drafts/state.ts", "lib/axis/llm.ts", "lib/caseloadTransfer.ts", "lib/documentClaim.ts", "lib/documentExtraction.ts", "lib/email.ts", "lib/eventsDiscovery.ts", "lib/heartbeat.ts", "lib/highSchoolProfile.ts", "lib/profileUpdateDocument.ts", "lib/imports/jobs.ts",
   "lib/imports/files.ts", "lib/imports/heldAddresses.ts", "lib/imports/invitations.ts", "lib/imports/mapping.ts", "lib/imports/retention.ts", "lib/imports/stage.ts",
-  "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",
+  "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/listLearning.ts", "lib/listMatchLoad.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",
   "lib/replyRouting.ts", "lib/research/accept.ts", "lib/research/run.ts", "lib/submissionReview.ts", "lib/supabase.ts",
   "lib/sweepSchedule.ts", "routes/accessReview.ts", "routes/account.ts", "routes/auth.ts",
   "routes/collegeIntel.ts", "routes/collegesV10.ts", "routes/communication.ts", "routes/events.ts", "routes/health.ts", "routes/integrations.ts",
-  "routes/internal.ts", "routes/kpi.ts", "routes/messaging.ts", "routes/kpiUnsubscribe.ts", "routes/pay.ts", "routes/pipelineStripe.ts", "routes/preferences.ts", "routes/pipelineUnsubscribe.ts", "routes/stripeWebhook.ts", "routes/webhooks.ts",
+  "routes/internal.ts", "lib/invoiceTexting.ts", "lib/invoiceAgreement.ts", "routes/contracts.ts", "routes/kpi.ts", "routes/messaging.ts", "routes/kpiUnsubscribe.ts", "routes/pay.ts", "routes/resume.ts", "routes/familyConsent.ts", "routes/platformTerms.ts", "routes/collegeAccessibility.ts", "routes/pipelineStripe.ts", "routes/preferences.ts", "routes/pipelineUnsubscribe.ts", "routes/stripeWebhook.ts", "routes/webhooks.ts",
 ];
 
 function tsFiles(dir: string): string[] {

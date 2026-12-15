@@ -8,7 +8,9 @@
  */
 
 import { z } from "zod";
+import { meetsLearningSupport, type SupportLevel } from "./collegeAccessibility.js";
 import { consideration, testPolicyFrom } from "./ingest/ipeds.js";
+import { finalizeMatch, rankWithinBands, type MatchInput, type MatchScore } from "./listMatch.js";
 import { RACE_KEYS, type RaceKey } from "./ingest/scorecard.js";
 import {
   carnegieBasicLabel,
@@ -103,39 +105,7 @@ export function escapeIlike(q: string): string {
 
 // ---- Research filing ----------------------------------------------------------
 
-function hostWords(website: string | null): string | null {
-  if (!website) return null;
-  const host = website.replace(/^https?:\/\/(www\.)?/i, "").split("/")[0];
-  return host ? host.toLowerCase().replace(/\./g, " ") : null;
-}
-
-/**
- * The school a resource is about, read off its address or file name: a name
- * or alias in the text, or the school's own domain. Null when nothing matches
- * (the caller files it under "General").
- */
-export function schoolIn(
-  text: string,
-  colleges: { id: string; name: string; aka: string[]; website: string | null }[]
-): { id: string; name: string } | null {
-  const t = ` ${text.toLowerCase().replace(/[-_./]+/g, " ")} `;
-  // Longest names first, so "University of Pennsylvania" wins over "Penn".
-  const sorted = [...colleges].sort((a, b) => b.name.length - a.name.length);
-  for (const c of sorted) {
-    if ([c.name, ...c.aka].some((n) => n.length >= 3 && t.includes(` ${n.toLowerCase()} `))) {
-      return { id: c.id, name: c.name };
-    }
-  }
-  for (const c of sorted) {
-    const host = hostWords(c.website);
-    if (host && t.includes(` ${host} `)) return { id: c.id, name: c.name };
-    // A subdomain of the school's own site ("admissions.cornell.edu").
-    if (host && t.includes(` ${host}`) && host.split(" ").length >= 2) {
-      return { id: c.id, name: c.name };
-    }
-  }
-  return null;
-}
+// The matcher itself (address, admissions domains, page title) is lib/collegeMatch.ts.
 
 // ---- Decision rounds -----------------------------------------------------------
 
@@ -261,6 +231,8 @@ export type ListCriteria = {
   origin: { lat: number; lng: number; label: string } | null;
   aid: (typeof AID_OPTIONS)[number];
   diversity: (typeof DIVERSITY_OPTIONS)[number];
+  /** Accessibility & Support: enhanced (enhanced or comprehensive) or comprehensive. Absent or "any" leaves it out. */
+  learningSupport?: "any" | "enhanced" | "comprehensive";
 };
 
 export type ListSchool = {
@@ -286,6 +258,8 @@ export type ListSchool = {
   largestGroupPct: number | null;
   fields: string[];
   regularDeadline: string | null;
+  /** The school's support level, merged with the practice's own edit; filled in by the route for the learning-support filter. */
+  supportLevel?: SupportLevel | null;
 };
 
 type Field =
@@ -331,10 +305,10 @@ const DIVERSE_MAX = 45;
 export const AID_FLOOR: Record<string, number> = { Lenient: 5, Limited: 8 };
 
 export type Constraint =
-  | "Diversity" | "Financial aid" | "Location type" | "School size" | "Test optional" | "Majors";
+  | "Diversity" | "Financial aid" | "Location type" | "School size" | "Test optional" | "Learning support" | "Majors";
 
 /** Loosened in this order when nothing matches: preferences first, the major last. */
-const RELAX_ORDER: Constraint[] = ["Diversity", "Financial aid", "Location type", "School size", "Test optional", "Majors"];
+const RELAX_ORDER: Constraint[] = ["Diversity", "Financial aid", "Location type", "School size", "Test optional", "Learning support", "Majors"];
 
 function tests(c: ListCriteria): Record<Constraint, { on: boolean; test: (s: ListSchool) => boolean }> {
   const fields = c.majors.map(fieldFor).filter((f): f is Field => f !== null);
@@ -342,6 +316,11 @@ function tests(c: ListCriteria): Record<Constraint, { on: boolean; test: (s: Lis
     Majors: { on: fields.length > 0, test: (s) => fields.some((f) => s.fields.includes(f)) },
     "School size": { on: c.sizes.length > 0, test: (s) => c.sizes.includes(sizeLabel(s.undergrads) ?? "") },
     "Location type": { on: c.settings.length > 0, test: (s) => s.setting !== null && c.settings.includes(s.setting) },
+    // A school with no record never matches enhanced or comprehensive.
+    "Learning support": {
+      on: c.learningSupport === "enhanced" || c.learningSupport === "comprehensive",
+      test: (s) => meetsLearningSupport(s.supportLevel, c.learningSupport),
+    },
     "Test optional": {
       on: c.testOptional === "Yes",
       test: (s) => s.testPolicy === "optional" || s.testPolicy === "blind",
@@ -378,12 +357,26 @@ export function fitFor(s: ListSchool, odds: number | null): Fit {
   return "likely";
 }
 
-export type ListPick = { school: ListSchool; miles: number | null; odds: number | null; fit: Fit };
+export type ListPick = {
+  school: ListSchool;
+  miles: number | null;
+  odds: number | null;
+  fit: Fit;
+  /** List-match scores (lib/listMatch.ts), only when buildList was given match data (LIST_MATCH_ENABLED). */
+  match?: MatchScore;
+};
 
+/**
+ * The list for one student. Odds decide each school's band; by default a band is in odds order. Given `match`
+ * (list-match data per college id, LIST_MATCH_ENABLED), each pick carries its scores (the opportunity score rescaled
+ * across this list's schools) and each band is ordered by match score, schools without one after the rest in odds
+ * order. No school is dropped or moved to another band for its score.
+ */
 export function buildList(
   student: StudentNumbers,
   schools: ListSchool[],
-  c: ListCriteria
+  c: ListCriteria,
+  match?: ReadonlyMap<string, MatchInput>
 ): { picks: ListPick[]; relaxed: Constraint[] } {
   const withScores = c.testOptional !== "Yes";
   const near = schools
@@ -403,10 +396,44 @@ export function buildList(
         return { school, miles, odds, fit: fitFor(school, odds) };
       });
       picks.sort((a, b) => (b.odds ?? -1) - (a.odds ?? -1) || (a.school.admit ?? 100) - (b.school.admit ?? 100));
-      return { picks, relaxed };
+      if (!match) return { picks, relaxed };
+      const scores = finalizeMatch(match, picks.map((p) => p.school.collegeId));
+      const scored: ListPick[] = picks.map((p) => ({ ...p, match: scores.get(p.school.collegeId) }));
+      return { picks: rankWithinBands(scored, (p) => p.match?.matchScore ?? null), relaxed };
     }
     relaxed.push(active[0]);
   }
+}
+
+/**
+ * One school in a POST /colleges/list-builder answer. The match fields are there only when list matching ran
+ * (LIST_MATCH_ENABLED), so with the flag off the answer is exactly what it always was.
+ */
+export function listPickDto(p: ListPick) {
+  return {
+    collegeId: p.school.collegeId,
+    slug: p.school.slug,
+    name: p.school.name,
+    initials: p.school.initials,
+    brandColor: p.school.brandColor,
+    city: p.school.city,
+    state: p.school.state,
+    website: p.school.website,
+    miles: p.miles,
+    size: sizeLabel(p.school.undergrads),
+    setting: p.school.setting,
+    testPolicy: p.school.testPolicy,
+    regularDeadline: p.school.regularDeadline,
+    fit: p.fit,
+    ...(p.match
+      ? {
+          matchScore: p.match.matchScore,
+          coreScore: p.match.coreScore,
+          opportunityScore: p.match.opportunityScore,
+          topOpportunities: p.match.topOpportunities.map((o) => ({ name: o.name, category: o.category, quote: o.quote, sourceUrl: o.sourceUrl })),
+        }
+      : {}),
+  };
 }
 
 export const toListSchool = (college: Row, list: Row, needRating: number | null): ListSchool => {
