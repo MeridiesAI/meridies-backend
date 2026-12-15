@@ -3002,7 +3002,8 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
     "unpriced" when the prices can't be read). An estimate from the budget's price table, not the invoice.
 - **Crawling** (`siteCrawl.ts`; every fetch is `lib/links.ts`). robots.txt per host (RFC 9309): the group naming
   `Meridies-LinkReader`/`meridies`, else `*`; longest rule wins, Allow on a tie, `*` and `$` matched with `indexOf`
-  (no backtracking). Missing (404/410) allows all; refused, 5xx or unreachable allows nothing and the college reads
+  (no backtracking). Missing (404/410, or any other 4xx but 401/403/429: Amherst answers 405) allows all; refused (401/403/429), 5xx or
+  unreachable allows nothing and the college reads
   `blocked`. Crawl-delay is honoured up to 60 s (`MAX_CRAWL_DELAY_SECONDS`; more on the home host: `blocked`; more on
   another host: that host's pages are skipped as `crawl-delay`). It was 30 s, which skipped every research page on
   Drupal hosts shipping "Crawl-delay: 60" (Duke's trinity.duke.edu and undergraduateresearch.duke.edu: 3 of 10 saved
@@ -4113,7 +4114,9 @@ the figures above it.
 `lib/links.ts` is the only place this API makes an HTTP request to an address a
 user chose, which makes it the only place that can be turned into server-side
 request forgery. It validates scheme, port and credentials, resolves the host and
-rejects the private/loopback/link-local/carrier-NAT ranges (and an IPv4
+rejects the private/loopback/link-local/carrier-NAT ranges, 192.0.0.0/24 and the
+three TEST-NETs (only those: the rest of 192.0.0.0/16 is public, and WordPress VIP's
+192.0.64.0/18 serves www.harvard.edu) (and an IPv4
 address carried inside IPv6: mapped, NAT64, 6to4), follows redirects
 **manually** so every hop is re-validated, and caps time, bytes and content type.
 Each hop resolves DNS once and the socket connects only to those checked
