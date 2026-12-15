@@ -458,10 +458,12 @@ Two things the database enforces that the API must not be trusted to:
   are counselor-written and student-readable; a status override ("at risk") is a
   private professional assessment and is counselor-only in both directions, the
   same reasoning that keeps `parent_alerts` away from the student they concern.
-- **`polygon_axis_history` is append-only and trigger-written.** Select and
-  insert policies only, filled by `private.polygon_axes_record_history()` on the
+- **`polygon_axis_history` is append-only and trigger-written.** Clients hold
+  SELECT only (no insert policy or write grant since `20261216000006`, bug sweep
+  D5: a counselor could POST a backdated row attributed to anyone); it is filled
+  only by `private.polygon_axes_record_history()` (SECURITY DEFINER) on the
   axes themselves, so no route can forget to record a change and no counselor
-  can tidy the past. The demo models growth backwards from today's scores;
+  can tidy or invent the past. Test: `test/integration/polygon-history-guard.test.mjs`. The demo models growth backwards from today's scores;
   `lib/polygonHistory.ts` deliberately does not — a student with two weeks of
   history gets two weeks of chart.
 - **Class rank returns null rather than a guess.** Roughly one high school in
