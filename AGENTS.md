@@ -1911,9 +1911,20 @@ the database (`20261010*`):
   student card (`confirmed_at` null -> set) releases them, only while the joined account is still on their roster, and
   the accept triggers then file exactly as they would have at accept. No client writes the column (no grant; the
   trigger overwrites it on every write). `GET /invites/building` adds `stagedHeld` (false without the column,
-  `heldInvitationIds`) and counts a held invitation's staged files in `documentCount`. Not done: the app doesn't show
-  `stagedHeld` yet, and `GET /invites/:id/documents` still answers 409 once accepted, so a held file is counted, not
-  listed. Tests: `test/unit/invitation-staged-hold.test.ts`, `test/integration/invitation-staged-hold.test.mjs`.
+  `heldInvitationIds`) and counts a held invitation's staged files in `documentCount`. Tests:
+  `test/unit/invitation-staged-hold.test.ts`, `test/integration/invitation-staged-hold.test.mjs`.
+  **The counselor is told** (`20261217000002`, after `20261216000007`; `lib/stagedHoldNotice.ts`): when
+  `staged_held_at` turns from null to set, the trigger `invitation_staged_hold_notify` writes ONE bell notification to
+  the invitation's counselor while approved (kind `invite`, urgency `high`, href the New student card; covers a direct
+  `rpc/accept_invitation` too): "Someone other than <invited> joined with your invitation", who joined (their sign-in
+  email and name, one line, 80 characters), what is on hold, "Confirm only if it is your student", and the held files'
+  names in `action_items` (5). POST /invites/accept then emails the same words once (`emailStagedHold`, template
+  `staged-hold-counselor`, reads only the invitation the caller just accepted; never throws). A matching-email accept
+  never holds, so never notifies; a push carries only the generic invite line. `GET /invites/building` adds
+  `joinedEmail` (the joined account's sign-in email) and `heldFiles` (names only, up to 50) while held, else null / [].
+  `GET /invites/:id/documents` lists a held invitation's files for its counselor. No notification preference applies
+  (none covers invitations; the intake Submit notice has none either). Deploy order: either; not in `REQUIRED_SCHEMA`.
+  Tests: `test/unit/staged-hold-notice.test.ts`, `test/integration/invitation-staged-hold-notice.test.mjs`.
 - **Setup steps clear themselves** (`lib/studentSetup.ts`). For a confirmed
   student, `GET /work-items?includeDerived=true` adds `origin: "setup"` rows
   (GPA & scores, strength profile, recommend colleges, activities, guardian,
