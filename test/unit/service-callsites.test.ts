@@ -16,7 +16,8 @@ const REVIEWED = [
   // routes/contracts.ts: inside an approved counselor's own request, after loadWorkspace shows them admin of the
   // practice and their RLS client read the rows: the service role only signs an upload URL for an object the API
   // named in the practice's own folder, reads that one object back to check it, removes it when it isn't a real
-  // PDF/DOCX, and signs a 60-second view link for a contract their RLS client just returned.
+  // PDF/DOCX, inserts the contract_files row with the size, type and SHA-256 it computed from those bytes (clients have
+  // no INSERT, 20261216000012), and signs a 60-second view link for a contract their RLS client just returned.
   // lib/invoiceAgreement.ts: the contract's PDF is read from the private bucket for the email attachment, after the
   // caller's own RLS client returned the contract row (or the dispatcher's checks passed).
   // lib/parentNotice.ts: inside a student's own POST/PATCH /me/guardians; the service role reads their counselor's
