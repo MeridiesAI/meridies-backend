@@ -11,6 +11,7 @@ import {
   firstSentences,
   formatReport,
   groundExtraction,
+  joinedQuote,
   lowYieldReason,
   MISSES_TO_DEACTIVATE,
   nameIsCampusLife,
@@ -1563,3 +1564,59 @@ function emptyRunReport() {
     stoppedBy: null,
   };
 }
+
+// ---- Leftovers from the 12/15 re-run: stitched quotes, hyphenated abbreviations ---------------------------------
+
+const BC_ABROAD =
+  "By the Numbers\n190+\nprograms, on six continents and for all majors\nAY 2025-26\n50%\nof BC undergraduates go abroad\nAY 2025-26\n" +
+  "Will I fit in?\nWe strongly believe that education abroad should not be reserved for a select few.\n" +
+  "Semester and Year Programs\nWith over 200 program options, study abroad is an integrated component of the BC experience. " +
+  "Students fulfill academic requirements and earn credit toward graduation.";
+
+test("a quote stitched from pieces of one page is kept as those pieces, in the page's words", () => {
+  const stitched = "50% of BC undergraduates go abroad. AY 2025-26. With over 200 program options, study abroad is an integrated component of the BC experience.";
+  assert.equal(
+    joinedQuote(stitched, BC_ABROAD),
+    "50% of BC undergraduates go abroad … With over 200 program options, study abroad is an integrated component of the BC experience."
+  );
+  // Ellipses split too, and a near-verbatim piece comes back as the page has it.
+  assert.equal(
+    joinedQuote("50% of BC undergraduates go abroad ... With over 200 program choices, study abroad is an integrated component of the BC experience", BC_ABROAD),
+    "50% of BC undergraduates go abroad … With over 200 program options, study abroad is an integrated component of the BC experience"
+  );
+  // One made-up piece rejects the whole quote; one piece alone is nearQuote's job, not this one's.
+  assert.equal(joinedQuote("50% of BC undergraduates go abroad. Every student gets a free laptop and a car.", BC_ABROAD), null);
+  // A short piece must be on the page too, though it isn't kept.
+  assert.equal(joinedQuote("50% of BC undergraduates go abroad. AY 2031-32. With over 200 program options, study abroad is integrated.", BC_ABROAD), null);
+  assert.equal(joinedQuote("With over 200 program options, study abroad is an integrated component.", BC_ABROAD), null);
+
+  // Through grounding: BC's study_abroad feature survives with the page's words; a made-up piece still drops it.
+  const URL_ = "https://www.bc.edu/semester-abroad";
+  const pages = shownPages([{ url: URL_, text: BC_ABROAD }]);
+  const g = groundExtraction(
+    { core_features: [{ key: "study_abroad", value: 0.9, quote: stitched, source_url: URL_ }], opportunities: [] },
+    pages
+  );
+  assert.equal(g.features.length, 1);
+  assert.match(g.features[0]!.quote, /^50% of BC undergraduates go abroad … With over 200/);
+  assert.equal(g.quotesRepaired, 1);
+  const bad = groundExtraction(
+    { core_features: [{ key: "study_abroad", value: 0.9, quote: "50% of BC undergraduates go abroad. Every student studies abroad twice for free.", source_url: URL_ }], opportunities: [] },
+    pages
+  );
+  assert.equal(bad.features.length, 0);
+  assert.equal(bad.dropped.noQuote, 1);
+});
+
+test("a hyphenated abbreviation splits, and Duke's TRI-PATH is on its page", () => {
+  assert.deepEqual(splitAbbreviation("TRInity PATHways to Research Program (TRI-PATH)"), { full: "TRInity PATHways to Research Program", abbr: "TRI-PATH" });
+  assert.deepEqual(splitAbbreviation("T-SUMR: Trinity Summer Undergraduate Mentored Research"), { full: "Trinity Summer Undergraduate Mentored Research", abbr: "T-SUMR" });
+  // A hyphen at either end isn't an abbreviation, and a hyphenated ordinary word still isn't one.
+  assert.equal(splitAbbreviation("Pre-Law Society"), null);
+  assert.equal(splitAbbreviation("Global Semester (-AB)"), null);
+  const hay = (t: string) => shownPages([{ url: RESEARCH, text: t }])[0]!.text.toLowerCase();
+  const duke = "TRInity PATHways to Research Program: TRI-PATH Program\nThe Trinity College of Arts & Sciences Undergraduate Research Support Office will offer this program.";
+  assert.ok(nameIsOnPage("TRInity PATHways to Research Program (TRI-PATH)", hay(duke)));
+  // "TRI" alone, as a word inside "TRI-PATH", is not the abbreviation "TRI-PAT".
+  assert.ok(!nameIsOnPage("TRInity PATHways to Research Program (TRI-PAT)", hay(duke)));
+});

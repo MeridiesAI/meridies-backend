@@ -3034,13 +3034,18 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   `pagesReattached`, BC's Undergraduate Research Fellowship), a quote that isn't
   on THAT page (`quoteIsOn` from `lib/collegeSiteInfo.ts`: 12+ characters after folding case, quotes, dashes and
   spaces; a near-verbatim one, 6-60 words with 90% of them in order in one passage of at most 3 more words, is
-  replaced by **the page's own words** for that passage, `nearQuote`, counted as `quotesRepaired`, and every check
+  replaced by **the page's own words** for that passage, `nearQuote`, counted as `quotesRepaired`; a quote stitched
+  from pieces of the page, split at sentence ends and ellipses, is kept as its pieces in the page's words joined by
+  " … " when every piece is on the page, `joinedQuote` (BC's "50% of BC undergraduates go abroad. AY 2025-26. With
+  over 200 program options..." joins a number tile to a sentence far below it; a piece under six words must be on
+  the page verbatim and is left out; one piece that isn't on the page rejects the quote); every check
   after it reads the page's words), a quote that is only a heading (`quoteIsHeading`, `headingOnly`: under three words, or up to eight
   capitalised words with no figure, like CMU's study_abroad 0.5 on "Study Abroad"), a feature quote without that
   feature's topic words (`quoteIsOnTopic`, `offTopic`: a double-major sentence isn't about required courses; both
   checked before duplicates, so an on-topic second answer for a key still counts), an opportunity name not on its
   page (`nameIsOnPage`, `nameNotOnPage`; a name written with its abbreviation, "Summer Undergraduate Research
-  Apprenticeship (SURA)", "SURA: ...", "SURA (...)" or "... - SURA" (`splitAbbreviation`), is on the page when its full
+  Apprenticeship (SURA)", "SURA: ...", "SURA (...)" or "... - SURA" (`splitAbbreviation`; a hyphen inside the abbreviation is allowed,
+  Duke's "TRI-PATH"), is on the page when its full
   form is and the abbreviation, a whole word, sits within 60 characters of it, in either order or format: CMU's page
   says "SURA: Summer Undergraduate Research Apprenticeship -"), an opportunity that isn't for undergraduates (`notUndergraduate`: the model's required `audience` other than
   `undergraduates`, or a name that says so for certain, `nameIsNotUndergraduate`: graduate and professional schools
