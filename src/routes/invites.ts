@@ -42,6 +42,7 @@ import { assertPathClaimable, removeDeletedDocumentObject } from "../lib/documen
 import { DOCUMENTS_BUCKET, isActiveContentFile, isSafeStoragePath } from "../lib/storagePath.js";
 import { enforceQuota, limit } from "../lib/limits.js";
 import { anonClient } from "../lib/supabase.js";
+import { emailStagedHold, heldStagingByInvitation } from "../lib/stagedHoldNotice.js";
 import { toInvitation, toMeridiesUser } from "../lib/serialize.js";
 import { hasAnthropic } from "../env.js";
 import { runStructured } from "../lib/anthropic.js";
@@ -394,6 +395,12 @@ export default async function inviteRoutes(app: FastifyInstance) {
         request,
         rows.filter((r) => r.status === "pending" || held.has(String(r.id))).map((r) => String(r.id))
       );
+      const heldStaging = await heldStagingByInvitation(
+        request,
+        rows
+          .filter((r) => held.has(String(r.id)))
+          .map((r) => ({ id: String(r.id), acceptedBy: r.accepted_by ? String(r.accepted_by) : null }))
+      );
 
       return rows.map((r) => {
         const detail = toInvitationDetail(r);
@@ -412,6 +419,10 @@ export default async function inviteRoutes(app: FastifyInstance) {
           // Someone other than the invited address's own account joined, so the staged files and details were not
           // filed (20261216000007). Confirming the student files them; until then they stay with the invitation.
           stagedHeld: held.has(detail.id),
+          // While held: the joined account's sign-in email (to set beside the invited `email`) and the held files'
+          // names, so the counselor can decide before Confirm (20261217000002). Null / [] otherwise.
+          joinedEmail: heldStaging.get(detail.id)?.joinedEmail ?? null,
+          heldFiles: heldStaging.get(detail.id)?.heldFiles ?? [],
           // What the counselor has filled in for them so far. Absent (not 0) while the column is missing:
           // the app reads its presence as "this API takes draft details".
           ...(infoCounts ? { infoCount: infoCounts.get(detail.id) ?? 0 } : {}),
@@ -951,6 +962,10 @@ export default async function inviteRoutes(app: FastifyInstance) {
           .maybeSingle();
         counselorName = data?.full_name ?? null;
       }
+
+      // Someone other than the invited address joined and the staged files and details were held: the database has
+      // already written the counselor's bell notice; email them too (once, never throws, nothing comes back here).
+      await emailStagedHold(request);
 
       return toMeridiesUser(profile as never, { counselorName });
     }

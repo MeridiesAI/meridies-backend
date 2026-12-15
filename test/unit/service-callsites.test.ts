@@ -273,6 +273,11 @@ const REVIEWED = [
   // requireRole), writes only public_slug on the caller's own settings row (a column clients can't write).
   "routes/publicBooking.ts",
   "routes/booking.ts",
+  // lib/stagedHoldNotice.ts: emailStagedHold runs inside the joining student's own POST /invites/accept. It reads only
+  // the invitation whose accepted_by is request.auth.userId (held in the last 5 minutes, unconfirmed), asks
+  // isCounselorApproved for that invitation's counselor (fail closed), reads that invitation's staged file names, the
+  // counselor's email and the caller's own auth user, and sends one email to that counselor. Writes nothing else.
+  "lib/stagedHoldNotice.ts",
   "lib/accountability.ts", "lib/aiBudget.ts", "lib/anthropic.ts", "lib/axis/attachments.ts", "lib/axis/drafts/state.ts", "lib/axis/llm.ts", "lib/caseloadTransfer.ts", "lib/documentClaim.ts", "lib/documentExtraction.ts", "lib/email.ts", "lib/eventsDiscovery.ts", "lib/heartbeat.ts", "lib/highSchoolProfile.ts", "lib/profileUpdateDocument.ts", "lib/imports/jobs.ts",
   "lib/imports/files.ts", "lib/imports/heldAddresses.ts", "lib/imports/invitations.ts", "lib/imports/mapping.ts", "lib/imports/retention.ts", "lib/imports/stage.ts",
   "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/listLearning.ts", "lib/listMatchLoad.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",
