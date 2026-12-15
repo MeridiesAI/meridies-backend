@@ -1875,6 +1875,19 @@ the database (`20261010*`):
   migration first is the recommended order, either order is safe; not in `REQUIRED_SCHEMA`, and without the file the routes answer 503, `infoCount` is absent and
   nothing else about invitations changes (the carry issues its select, which fails with 42703 before the migration, and then returns quietly). Tests:
   `test/unit/invitation-info.test.ts`, `test/integration/invitation-info.test.mjs`.
+- **Staged files and details go only to the invited address's own account** (bug sweep 2026-11-28, A2;
+  `20261216000007`, must apply after `20261216000004`). The invitation link stays a bearer link: any unconnected student
+  holding it joins. But when the accepting account's confirmed sign-in email (`auth.users.email` with
+  `email_confirmed_at`, case and spaces ignored: the `/me/invitations` rule) isn't the invited address and something is
+  staged (an `invitation_documents` row or a non-empty `info`), `private.invitations_hold_staged` (BEFORE INSERT OR
+  UPDATE on `invitations`) sets `invitations.staged_held_at`, and both accept triggers file nothing: the files stay in
+  `invitation_documents`, the details in `info`, neither readable by the student. The counselor's Confirm on the New
+  student card (`confirmed_at` null -> set) releases them, only while the joined account is still on their roster, and
+  the accept triggers then file exactly as they would have at accept. No client writes the column (no grant; the
+  trigger overwrites it on every write). `GET /invites/building` adds `stagedHeld` (false without the column,
+  `heldInvitationIds`) and counts a held invitation's staged files in `documentCount`. Not done: the app doesn't show
+  `stagedHeld` yet, and `GET /invites/:id/documents` still answers 409 once accepted, so a held file is counted, not
+  listed. Tests: `test/unit/invitation-staged-hold.test.ts`, `test/integration/invitation-staged-hold.test.mjs`.
 - **Setup steps clear themselves** (`lib/studentSetup.ts`). For a confirmed
   student, `GET /work-items?includeDerived=true` adds `origin: "setup"` rows
   (GPA & scores, strength profile, recommend colleges, activities, guardian,
