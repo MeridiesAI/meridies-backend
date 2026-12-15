@@ -1832,7 +1832,15 @@ the database (`20261010*`):
   (SECURITY DEFINER, after update on `invitations`, the pipeline-contact trigger's pattern) calls
   `ensure_student_folder`, files each staged row as a `documents` row in it (owner and uploader the counselor, `source
   'upload'`; financial, IEP/504 and counselor-only kinds are kept out of AI and not queued for extraction, the rest are
-  queued), and deletes the staged rows; the object never moves. **A resend or a second send** revokes the pending
+  queued), and deletes the staged rows; the object never moves. **The path is checked in the database too**
+  (`20261216000004`, bug sweep 2026-11-28, C1): the trigger inserts as its owner, so `documents_guard_storage_path`
+  never sees these rows, and a counselor could stage another user's row-less file through PostgREST and own it once
+  a throwaway student accepted. `private.invitation_documents_guard_path` holds a client INSERT to the API's rules
+  (`<auth.uid()>/<invitation_id>/<one segment>`, `document_storage_path_ok`, no SVG/HTML, not
+  `document_path_taken_by_other`) and refuses a client UPDATE of the bucket, path, filename, type or counselor (moving
+  `invitation_id` stays allowed); the accept trigger files only `<counselor id>/<one of their invitations>/<file>`
+  paths with no object of anyone else's there (`private.invitation_documents_path_fileable`), and drops the rest
+  unfiled; the migration deleted existing staged rows that fail that rule. **A resend or a second send** revokes the pending
   invitation and inserts a new one, and `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`) only
   from the Resend's own invitation (`POST /invites/:id/resend` passes `resendOf`) or from a replaced invitation whose
   name and the new one's are both non-blank and equal under `sameStudentName` (`stagedDocumentSources`, the rule the
@@ -1846,7 +1854,7 @@ the database (`20261010*`):
   `documentCount` reads 0. **Not done:** staged files of a revoked or dismissed invitation stay in Storage (a sibling's
   case above leaves them there too, and a later invite or Resend replaces only a still-pending invitation, so it never
   brings them back); nothing creates essay or activity rows from them. Tests: `test/unit/invitation-documents.test.ts`,
-  `test/integration/invitation-documents.test.mjs`.
+  `test/integration/invitation-documents.test.mjs`, `test/integration/invitation-documents-path-guard.test.mjs`.
 - **A counselor can fill in a student's info before the student joins** (`20261127000001`; `lib/invitationInfo.ts`,
   `routes/invites.ts`). `invitations.info` (jsonb, `{}` by default, a check keeps it an object with `pg_column_size(info) <= 40000`) holds
   what the info card would, keyed by `infoPatchSchema`'s camelCase keys minus `gradYear` (that is `invitations.grad_year`)
