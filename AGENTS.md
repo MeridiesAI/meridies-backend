@@ -35,7 +35,7 @@ src/
 ├── lib/
 │   ├── supabase.ts        # userClient (RLS applies) / serviceClient (bypasses)
 │   ├── access.ts          # counselor approval: the one definition (request gate + jobs)
-│   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261205000002)
+│   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261215000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
 │   ├── guards.ts          # requireRole, assertCanView/EditStudent, resolveStudentId
 │   ├── collection.ts      # generates the student-scoped CRUD routes
@@ -432,7 +432,7 @@ Two things the database enforces that the API must not be trusted to:
   drop the token (`lib/requestLog.ts`).
 
 - **Two-step login is enforced in the API and the database** (bug sweep 2026-11-28, P1; `lib/mfaGate.ts`,
-  `20261205000002`). A password or Google sign-in is an `aal1` token; once a user has a VERIFIED factor, only an
+  `20261215000002`). A password or Google sign-in is an `aal1` token; once a user has a VERIFIED factor, only an
   `aal2` token (the 6-digit code checked) opens anything. The API answers 401 `mfa_required` in `authenticate`,
   before the profile read (the app sends that to `/login/two-step`). The database has the same rule,
   `private.mfa_satisfied(viewer)`, in two places: `private.account_open` (so every table's and `storage.objects`'
@@ -441,7 +441,7 @@ Two things the database enforces that the API must not be trusted to:
   `mfa_required` (SQLSTATE PT401) before any table or function runs, because SECURITY DEFINER functions skip table
   policies. It lives in its own schema because anon must be able to run it and has no USAGE on `private`. Anon, the
   service role, users without a verified factor and aal2 tokens are unaffected. **A migration that sets another
-  `pgrst.db_pre_request` must call `request_guard.check()` from it**; `20261205000002` refuses to overwrite one it
+  `pgrst.db_pre_request` must call `request_guard.check()` from it**; `20261215000002` refuses to overwrite one it
   didn't set. Tests: `test/unit/mfa-gate.test.ts`, `test/integration/mfa-required.test.mjs`.
 
 ### Three rules the schema encodes, and why they are not the obvious shape
@@ -2930,14 +2930,14 @@ there).
   documented shapes (see its README), and the cron route is only tested for
   401 and 409.
 
-### College features ingest (`20261124000007`, `20261215000001`; `lib/ingest/collegeFeatures.ts`, `siteCrawl.ts`, `pageDiscovery.ts`, `collegeFeaturesRun.ts`)
+### College features ingest (`20261124000007`, `20261215000002`; `lib/ingest/collegeFeatures.ts`, `siteCrawl.ts`, `pageDiscovery.ts`, `collegeFeaturesRun.ts`)
 
 Reads colleges' own websites once and fills `college_core_features` and `college_opportunities`. A script, not a
 route or a cron: `npm run ingest:features -- --limit 20` (the most-listed colleges across every roster,
 `topRosterColleges` in `lib/rosterColleges.ts`) or `-- --college <id,...>`; `--dry-run` crawls and extracts and writes
 nothing to the catalog; `--force` re-reads pages whose text hasn't changed; `--concurrency N` (default 3, at most 8);
 `--rediscover` researches every college's pages again; `--no-research` makes no research call. Needs the service role
-key, `ANTHROPIC_API_KEY`, and `20261119000001`, `20261124000007` and `20261215000001` (it refuses to start without
+key, `ANTHROPIC_API_KEY`, and `20261119000001`, `20261124000007` and `20261215000002` (it refuses to start without
 them, naming all three). A real run holds the `college-features` job lease (6 hours), so two can't overlap.
 
 - **Which pages: research once, then the saved list** (`pageDiscovery.ts`, `college_page_discovery`).
@@ -3045,7 +3045,7 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   over runs, skipping, dry run, stopping, robots,
   sitemaps, picking, main text, the throttle and the crawl on a fake site, seeds, near-verbatim quotes, category
   labels and outside awards), `test/unit/page-discovery.test.ts` (when research runs, what is kept, saving, stale
-  pages, failures and the budget stop). `20261215000001` (`college_page_discovery`, service role only, RLS and the
+  pages, failures and the budget stop). `20261215000002` (`college_page_discovery`, service role only, RLS and the
   approval gate) is either deploy order too: the previous build never touches it.
 
 ### Catalog data: yearly refresh

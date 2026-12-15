@@ -2,7 +2,7 @@
 // account has a verified factor that token opens nothing:
 //   - the API answers 401 mfa_required (the app sends the person to the code page);
 //   - PostgREST answers 401 mfa_required to every request, tables and SECURITY DEFINER functions alike
-//     (20261205000002's pre-request check, request_guard.check);
+//     (20261215000002's pre-request check, request_guard.check);
 //   - Storage shows none of their files (private.account_open in storage.objects' approval_gate);
 //   - RLS alone (no PostgREST) refuses it too: private.account_open is false for that token, true for aal2.
 // Users without a factor, an unverified (half-enrolled) factor, anon and the service role are unaffected. Real API,

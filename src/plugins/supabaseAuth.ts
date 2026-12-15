@@ -137,7 +137,7 @@ export default fp(async (app) => {
     if (!isRead(request.method)) profiles.evict(userId);
 
     // Two-step login (bug sweep 2026-11-28, P1): a password-only (aal1) token of a user with a verified factor opens
-    // nothing. Asked BEFORE the profile read: the database refuses that token too (20261205000002's pre-request
+    // nothing. Asked BEFORE the profile read: the database refuses that token too (20261215000002's pre-request
     // check), and a refused profile read would otherwise read as "session expired" instead of "enter your code".
     let verdict;
     try {
