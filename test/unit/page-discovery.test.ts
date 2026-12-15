@@ -120,7 +120,7 @@ test("a first run researches, saves what it kept and crawls those pages first", 
   assert.equal(calls.research, 1);
   assert.deepEqual(calls.saved, [["https://www.example.edu/honors", "https://www.example.edu/research"]]);
   assert.deepEqual(calls.seeds, [["https://www.example.edu/honors", "https://www.example.edu/research"]]);
-  assert.deepEqual(r.research, { ran: true, found: 2, seeds: 2, seedsRead: 2, seedsMissing: 0, note: null });
+  assert.deepEqual(r.research, { ran: true, found: 2, seeds: 2, seedsRead: 2, seedsMissing: 0, seedsSkipped: {}, usage: null, note: null });
 });
 
 test("a saved discovery is used without a research call; a dry run researches but saves nothing", async () => {

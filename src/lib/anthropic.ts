@@ -770,6 +770,18 @@ export type ResearchResult = {
   seenUrls: string[];
   /** The same pages with the title the search result or fetch gave them (null when none). Absent from older callers. */
   seenPages?: { url: string; title: string | null }[];
+  /** What the call spent, summed over its turns (absent from older callers and test doubles). */
+  usage?: ResearchSpend;
+};
+
+/** A research call's spend: tokens and server tool requests, summed over every turn. */
+export type ResearchSpend = {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  webSearches: number;
+  webFetches: number;
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -945,6 +957,7 @@ async function research(opts: ResearchOptions, actor: ResearchActor, log: Resear
   try {
     let inputTokens = 0;
     let outputTokens = 0;
+    const spent: ResearchSpend = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: 0, webFetches: 0 };
     let response: Anthropic.Beta.BetaMessage | null = null;
     const queries = new Set<string>();
     const seenUrls = new Set<string>();
@@ -989,6 +1002,12 @@ async function research(opts: ResearchOptions, actor: ResearchActor, log: Resear
       }
       inputTokens += response.usage.input_tokens;
       outputTokens += response.usage.output_tokens;
+      spent.inputTokens += response.usage.input_tokens;
+      spent.outputTokens += response.usage.output_tokens;
+      spent.cacheReadTokens += response.usage.cache_read_input_tokens ?? 0;
+      spent.cacheWriteTokens += response.usage.cache_creation_input_tokens ?? 0;
+      spent.webSearches += response.usage.server_tool_use?.web_search_requests ?? 0;
+      spent.webFetches += response.usage.server_tool_use?.web_fetch_requests ?? 0;
       const activity = extractResearchActivity(response.content);
       for (const q of activity.queries) queries.add(q);
       for (const u of activity.seenUrls) seenUrls.add(u);
@@ -1000,7 +1019,7 @@ async function research(opts: ResearchOptions, actor: ResearchActor, log: Resear
 
     if (response.stop_reason === "refusal") {
       await finish("blocked", { input_tokens: inputTokens, output_tokens: outputTokens, error: "refusal" });
-      return { parts: [], sources: [], runId, refused: true, queries: [...queries], seenUrls: [...seenUrls], seenPages: [...seenPages].map(([url, title]) => ({ url, title })) };
+      return { parts: [], sources: [], runId, refused: true, queries: [...queries], seenUrls: [...seenUrls], seenPages: [...seenPages].map(([url, title]) => ({ url, title })), usage: spent };
     }
 
     const parts: ResearchPart[] = [];
@@ -1030,6 +1049,7 @@ async function research(opts: ResearchOptions, actor: ResearchActor, log: Resear
       queries: [...queries],
       seenUrls: [...seenUrls],
       seenPages: [...seenPages].map(([url, title]) => ({ url, title })),
+      usage: spent,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown error";

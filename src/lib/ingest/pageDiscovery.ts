@@ -159,6 +159,7 @@ export async function crawlWithDiscovery(
     report = { ran: true, found: 0, seeds: 0, seedsRead: 0, seedsMissing: 0, note: null };
     try {
       const result = await deps.research(college, domain);
+      report.usage = result.usage ? { model: deps.model, ...result.usage } : null;
       if (result.refused) {
         report.note = "research refused";
       } else {
@@ -184,6 +185,8 @@ export async function crawlWithDiscovery(
     seeds: used?.seeds ?? 0,
     seedsRead: used?.seedsRead ?? 0,
     seedsMissing: used?.seedsMissing ?? 0,
+    seedsSkipped: used?.seedsSkipped ?? {},
+    usage: report?.usage ?? null,
     note: report?.note ?? null,
   };
   if (!merged.ran && seedsWentStale(merged.seeds, merged.seedsMissing)) {

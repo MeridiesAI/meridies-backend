@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { HttpError } from "../../src/lib/errors.js";
 import {
+  addCosts,
   buildExtractionRequest,
   embeddingHash,
   EXTRACTION_SCHEMA,
@@ -12,18 +13,25 @@ import {
   groundExtraction,
   lowYieldReason,
   MISSES_TO_DEACTIVATE,
+  nameIsCampusLife,
   nameIsCategoryLabel,
   nameIsExternalAward,
   nameIsNotUndergraduate,
+  nameIsOnPage,
+  nameVerdict,
+  pageSetOf,
   nearQuote,
   opportunityKey,
   planFeatures,
   planOpportunities,
   processCollege,
   quoteIsHeading,
+  quoteIsOnlyName,
   quoteNamesOpportunity,
   runCollegeFeatures,
   shownPages,
+  splitAbbreviation,
+  storedVerdicts,
   toBatchRequest,
   type CollegeWrite,
   type ExistingOpportunity,
@@ -39,6 +47,7 @@ import {
   contentHash,
   crawlCollege,
   HostThrottle,
+  MAX_CRAWL_DELAY_SECONDS,
   parseRobots,
   parseSitemap,
   pickChildSitemaps,
@@ -102,6 +111,7 @@ test("grounding keeps what the pages quote and drops made-up quotes, unknown key
     offTopic: 1, // a second small_classes, quoting the senior thesis: nothing about class size
     categoryLabel: 0,
     externalAward: 0,
+    campusLife: 0,
     invalid: 1, // residential 1.4
     duplicate: 1, // "the honors college" again
   });
@@ -423,13 +433,31 @@ test("a quote must be on the page it cites, not just somewhere in the run", () =
   assert.equal(g.dropped.noQuote, 2);
 });
 
-test("a page the run didn't read can't be cited, and a malformed answer is an empty one", () => {
+test("a page the run didn't read can't be cited, unless exactly one read page holds the quote; a malformed answer is an empty one", () => {
   const pages = shownPages(threePages());
+  const elsewhere = "https://www.example.edu/elsewhere";
+  // The quote is on one page read this run: the item moves there.
+  const moved = groundExtraction(
+    { core_features: [{ key: "small_classes", value: 0.7, quote: "small seminars of no more than 15 students", source_url: elsewhere }] },
+    pages
+  );
+  assert.equal(moved.dropped.unknownPage, 0);
+  assert.equal(moved.pagesReattached, 1);
+  assert.equal(moved.features[0]!.sourceUrl, HONORS);
+  // On no page read: dropped.
   const g = groundExtraction(
-    { core_features: [{ key: "small_classes", value: 0.7, quote: "small seminars of no more than 15 students", source_url: "https://www.example.edu/elsewhere" }] },
+    { core_features: [{ key: "small_classes", value: 0.7, quote: "classes are capped at twelve students each term", source_url: elsewhere }] },
     pages
   );
   assert.equal(g.dropped.unknownPage, 1);
+  assert.equal(g.pagesReattached, 0);
+  // On two pages read: no way to tell which, dropped.
+  const twice = shownPages([
+    { url: HONORS, text: "Every seminar has no more than 15 students in it." },
+    { url: RESEARCH, text: "Every seminar has no more than 15 students in it." },
+  ]);
+  const t = groundExtraction({ core_features: [{ key: "small_classes", value: 0.7, quote: "Every seminar has no more than 15 students", source_url: elsewhere }] }, twice);
+  assert.equal(t.dropped.unknownPage, 1);
   for (const bad of [null, "text", 42, [], { core_features: "x", opportunities: {} }]) {
     const e = groundExtraction(bad, pages);
     assert.equal(e.features.length + e.opportunities.length, 0);
@@ -580,8 +608,8 @@ test("upsert diff: new, seen (by normalized name), missed once, missed twice, an
   assert.deepEqual(plan.inserts.map((o) => o.name), ["Peer Mentors"]);
   assert.deepEqual(plan.seen.map((s) => [s.id, s.reembed]), [["a", true]]); // the name's text changed, so a new vector
   assert.deepEqual(plan.missed, [
-    { id: "b", missedRuns: 1, deactivate: false },
-    { id: "c", missedRuns: MISSES_TO_DEACTIVATE, deactivate: true },
+    { id: "b", missedRuns: 1, deactivate: false, why: "read" },
+    { id: "c", missedRuns: MISSES_TO_DEACTIVATE, deactivate: true, why: "read" },
   ]);
   // d: its page wasn't read this run. e: already inactive and not found. Neither moves.
 });
@@ -603,8 +631,8 @@ test("a stored row the run judged not for undergraduates is switched off at once
   // d is also found for undergraduates this run (under another page's wording): seen wins.
   const plan = planOpportunities(existing, [opp("Lawrence Hall of Science")], keys(), ["BC Law", "the global faculty seminar", "Lawrence Hall of Science"]);
   assert.deepEqual(plan.missed, [
-    { id: "a", missedRuns: MISSES_TO_DEACTIVATE, deactivate: true },
-    { id: "b", missedRuns: MISSES_TO_DEACTIVATE, deactivate: true },
+    { id: "a", missedRuns: MISSES_TO_DEACTIVATE, deactivate: true, why: "verdict" },
+    { id: "b", missedRuns: MISSES_TO_DEACTIVATE, deactivate: true, why: "verdict" },
   ]);
   assert.deepEqual(plan.seen.map((s) => s.id), ["d"]);
   // c: neither found nor judged, and its page wasn't read: untouched.
@@ -1210,7 +1238,7 @@ test("seed pages are read first, through robots.txt and the domain guard; gone o
   });
   assert.equal(r.pages[0]!.url, SURF, "a seed is read before the topic picks");
   assert.ok(r.pages.some((p) => p.url === HONORS), "the topic picks still fill the rest");
-  assert.deepEqual(r.research, { ran: false, found: 0, seeds: 3, seedsRead: 1, seedsMissing: 1, note: null });
+  assert.deepEqual(r.research, { ran: false, found: 0, seeds: 3, seedsRead: 1, seedsMissing: 1, seedsSkipped: { "not-found": 1, robots: 1 }, note: null });
   assert.ok(!site.requests.some((q) => q.url.includes("evil") || q.url.endsWith(".pdf") || q.url.includes("/private/")));
 });
 
@@ -1332,3 +1360,206 @@ test("a budget refusal from the page research stops the run, like the extraction
   assert.match(run.stoppedBy ?? "", /Monthly AI usage/);
   assert.deepEqual(run.colleges.map((c) => c.status), ["stopped", "stopped"]);
 });
+
+
+// ---- Features cleanup (12/15): stale rows, abbreviations, wrong page ids, more drop rules, cost ------------------
+
+test("a name with its abbreviation splits into the full form and the abbreviation, in any of the four formats", () => {
+  const full = "Summer Undergraduate Research Apprenticeship";
+  for (const n of [`${full} (SURA)`, `SURA (${full})`, `SURA: ${full}`, `SURA - ${full}`, `${full} – SURA`]) {
+    assert.deepEqual(splitAbbreviation(n), { full, abbr: "SURA" }, n);
+  }
+  // Not an abbreviation: a lowercase word, one capital, or a one-word full form.
+  assert.equal(splitAbbreviation("Honors College (Boston)"), null);
+  assert.equal(splitAbbreviation("Global Semester (Spring)"), null);
+  assert.equal(splitAbbreviation("SURF (Fellowship)"), null);
+  assert.equal(splitAbbreviation("Honors College"), null);
+});
+
+test("nameNotOnPage: a name with its abbreviation is on the page when both are, near each other, in either order", () => {
+  const hay = (t: string) => shownPages([{ url: RESEARCH, text: t }])[0]!.text.toLowerCase();
+  const page = "SURA: Summer Undergraduate Research Apprenticeship - a paid summer of research with a faculty mentor.";
+  assert.ok(nameIsOnPage("Summer Undergraduate Research Apprenticeship (SURA)", hay(page)));
+  assert.ok(nameIsOnPage("SURA (Summer Undergraduate Research Apprenticeship)", hay(page)));
+  assert.ok(nameIsOnPage("Summer Undergraduate Research Fellowship (SURF)", hay("The Summer Undergraduate Research Fellowship (SURF) pays...")));
+  // The abbreviation must be a whole word, and near the full form.
+  assert.ok(!nameIsOnPage("Summer Undergraduate Research Apprenticeship (SURA)", hay("SURAJ wrote about the Summer Undergraduate Research Apprenticeship.")));
+  const far = `SURA is a word. ${"Lorem ipsum dolor sit amet. ".repeat(5)}The Summer Undergraduate Research Apprenticeship pays.`;
+  assert.ok(!nameIsOnPage("Summer Undergraduate Research Apprenticeship (SURA)", hay(far)));
+  // The full form alone isn't the name with its abbreviation; nor is the abbreviation alone.
+  assert.ok(!nameIsOnPage("Summer Undergraduate Research Apprenticeship (SURA)", hay("The Summer Undergraduate Research Apprenticeship pays.")));
+  assert.ok(!nameIsOnPage("Summer Undergraduate Research Apprenticeship (SURA)", hay("SURA pays students.")));
+
+  // Through grounding: CMU's SURA is kept, cited to its page.
+  const g = groundExtraction(
+    {
+      core_features: [],
+      opportunities: [
+        {
+          name: "Summer Undergraduate Research Apprenticeship (SURA)",
+          category: "research",
+          audience: "undergraduates",
+          description: "A paid summer of research with a faculty mentor.",
+          quote: "SURA: Summer Undergraduate Research Apprenticeship - a paid summer of research with a faculty mentor.",
+          source_url: RESEARCH,
+        },
+      ],
+    },
+    shownPages([{ url: RESEARCH, text: page }])
+  );
+  assert.equal(g.dropped.nameNotOnPage, 0);
+  assert.deepEqual(g.opportunities.map((o) => o.name), ["Summer Undergraduate Research Apprenticeship (SURA)"]);
+});
+
+test("a quote that is only the abbreviation and full form is still only the name", () => {
+  const name = "Summer Undergraduate Research Apprenticeship (SURA)";
+  assert.ok(quoteIsOnlyName("SURA: Summer Undergraduate Research Apprenticeship", name));
+  assert.ok(quoteIsOnlyName("Summer Undergraduate Research Apprenticeship (SURA)", name));
+  assert.ok(!quoteIsOnlyName("SURA: Summer Undergraduate Research Apprenticeship - a paid summer of research", name));
+});
+
+test("campus life isn't an opportunity: living-learning communities, housing, orientation, new-student centers", () => {
+  for (const n of ["Living Learning Communities", "Living-Learning Community", "Tatkon Center for New Students", "New Student Orientation", "Residence Halls", "Office of Residential Life"]) {
+    assert.ok(nameIsCampusLife(n), n);
+    assert.equal(nameVerdict(n), "campusLife", n);
+  }
+  for (const n of ["Research Living Learning Community", "Honors Residential College", "Learning Communities", "First-Year Seminars", "Center for Undergraduate Research", "Orientation Leader Internship"]) {
+    assert.ok(!nameIsCampusLife(n), n);
+  }
+  const g = groundExtraction(
+    {
+      core_features: [],
+      opportunities: [
+        { name: "Tatkon Center for New Students", category: "community", audience: "undergraduates", description: "Helps first-years settle in.", quote: "The Tatkon Center for New Students helps every first-year student settle in.", source_url: HONORS },
+      ],
+    },
+    shownPages([{ url: HONORS, text: "The Tatkon Center for New Students helps every first-year student settle in." }])
+  );
+  assert.equal(g.dropped.campusLife, 1);
+  assert.deepEqual(g.notForUndergraduates, ["Tatkon Center for New Students"], "a stored row of that name goes off too");
+  assert.match(EXTRACTION_SYSTEM, /living-learning communities/);
+});
+
+test("an outside organization's fellowship is an outside award (Mizna)", () => {
+  assert.ok(nameIsExternalAward("Mizna Fellowship"));
+  assert.equal(nameVerdict("Mizna Fellowship"), "externalAward");
+  assert.match(EXTRACTION_SYSTEM, /run by an outside organization/);
+  // Vague names are not dropped by a rule (flagged in the PR instead).
+  assert.equal(nameVerdict("Summer Fellowships"), null);
+});
+
+test("stored rows from before a rule are switched off on the next run, by name alone", () => {
+  const existing = [
+    row("a", "Institutes, Initiatives and Centers", { source_url: "https://www.cmu.edu/research/centers" }),
+    row("b", "James Madison Fellowships", { source_url: "https://www.example.edu/fellowships" }),
+    row("c", "Living Learning Communities"),
+    row("d", "Honors College"),
+    row("e", "Mizna Fellowship", { active: false }),
+  ];
+  const verdicts = storedVerdicts(existing);
+  assert.deepEqual(verdicts, ["Institutes, Initiatives and Centers", "James Madison Fellowships", "Living Learning Communities"]);
+  // No page read: the verdicts alone switch them off.
+  const plan = planOpportunities(existing, [], keys(), verdicts);
+  assert.deepEqual(plan.missed.map((m) => [m.id, m.deactivate, m.why]), [["a", true, "verdict"], ["b", true, "verdict"], ["c", true, "verdict"]]);
+});
+
+test("a row whose page left the college's page set counts as missed; one on an unread page in the set doesn't", () => {
+  const OLD = "https://www.example.edu/old-research-page";
+  const existing = [row("a", "Old Program", { source_url: OLD }), row("b", "Global Semester", { source_url: ABROAD }), row("c", "Research Scholars", { source_url: OLD, missed_runs: 1 })];
+  const set = new Set([...keys(HONORS, RESEARCH, ABROAD)]);
+  const plan = planOpportunities(existing, [], keys(RESEARCH), [], set);
+  assert.deepEqual(plan.missed, [
+    { id: "a", missedRuns: 1, deactivate: false, why: "gone" },
+    { id: "c", missedRuns: MISSES_TO_DEACTIVATE, deactivate: true, why: "gone" },
+  ]);
+  // Without a page set (a thin crawl), nothing ages out for being gone.
+  assert.equal(planOpportunities(existing, [], keys(RESEARCH), [], null).missed.length, 0);
+});
+
+test("the page set is the pages read plus every saved research page; a thin crawl gives none", () => {
+  const five = [HONORS, RESEARCH, ABROAD, "https://www.example.edu/a", "https://www.example.edu/b"].map((u) => crawled(u, "<main><p>x</p></main>"));
+  const set = pageSetOf({ pages: five, seedUrls: ["https://research.example.edu/surf"] })!;
+  assert.ok(set.has("research.example.edu/surf"));
+  assert.ok(set.has("example.edu/study-abroad"));
+  assert.equal(pageSetOf({ pages: five.slice(0, 4), seedUrls: [] }), null);
+});
+
+test("an unchanged college still cleans up: name verdicts and gone pages, with no model call", async () => {
+  const mem = memoryStore();
+  const pages = threePages().concat(["https://www.example.edu/a", "https://www.example.edu/b"].map((u) => crawled(u, `<main><p>${"Words about this page. ".repeat(20)}</p></main>`)));
+  const { d, requests } = deps(mem.store, () => crawlOf(pages), []);
+  // Everything is already hashed: no page changed.
+  for (const p of pages) mem.pages.set(p.url, p.hash);
+  mem.opps.push(
+    { ...row("1", "Institutes, Initiatives and Centers", { source_url: RESEARCH }), category: "research", description: null, embedding: null, last_seen_at: "" },
+    { ...row("2", "Old Program", { source_url: "https://www.example.edu/gone" }), category: "research", description: null, embedding: null, last_seen_at: "" },
+    { ...row("3", "Honors College", { source_url: HONORS }), category: "academic_program", description: null, embedding: null, last_seen_at: "" }
+  );
+  const r = await processCollege({ id: "c1", name: "Example University", website: "https://www.example.edu" }, d, {});
+  assert.equal(r.status, "unchanged", r.note ?? "");
+  assert.equal(r.switchedOffByName, 1);
+  assert.equal(r.pageGone, 1);
+  assert.deepEqual(mem.opps.map((o) => [o.id, o.active, o.missed_runs]), [["1", false, MISSES_TO_DEACTIVATE], ["2", true, 1], ["3", true, 0]]);
+  assert.equal(requests.length, 0, "no model call");
+  // A second unchanged run takes the gone row out.
+  await processCollege({ id: "c1", name: "Example University", website: "https://www.example.edu" }, d, {});
+  assert.deepEqual(mem.opps.map((o) => [o.id, o.active]), [["1", false], ["2", false], ["3", true]]);
+  // A dry run writes nothing.
+  const dry = memoryStore();
+  for (const p of pages) dry.pages.set(p.url, p.hash);
+  dry.opps.push({ ...row("1", "Institutes, Initiatives and Centers"), category: "research", description: null, embedding: null, last_seen_at: "" });
+  const dr = await processCollege({ id: "c1", name: "Example University", website: "https://www.example.edu" }, deps(dry.store, () => crawlOf(pages), []).d, { dryRun: true });
+  assert.equal(dr.switchedOffByName, 1);
+  assert.equal(dry.opps[0]!.active, true);
+  assert.deepEqual(dry.writes, []);
+});
+
+test("a host asking for up to 60 s between requests is read; its seeds' skips are counted by reason", async () => {
+  assert.equal(MAX_CRAWL_DELAY_SECONDS, 60);
+  const sixty = await crawlCollege("https://www.example.edu", fakeSite({ robots: () => "User-agent: *\nCrawl-delay: 60\n" }).deps, { maxPages: 2 });
+  assert.equal(sixty.stop, null);
+  assert.equal(sixty.pages.length, 2);
+});
+
+test("research cost: usage is priced per college and in the run summary", () => {
+  const base = { ...emptyRunReport(), model: "claude-haiku-4-5" };
+  const c = {
+    ...base.colleges[0]!,
+    inputTokens: 10_000,
+    outputTokens: 2_000,
+    research: { ran: true, found: 10, seeds: 10, seedsRead: 9, seedsMissing: 0, note: null, usage: { model: "claude-sonnet-5-5", inputTokens: 100_000, outputTokens: 5_000, cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: 4, webFetches: 2 } },
+  };
+  const report = { ...base, colleges: [c], totals: { ...base.totals, researchCalls: 1, researchInputTokens: 100_000, researchOutputTokens: 5_000, webSearches: 4, webFetches: 2 } };
+  const priced = addCosts(report, (model, u) => (model === "claude-sonnet-5-5" ? u.input * 3e-6 + u.output * 15e-6 + (u.webSearches ?? 0) * 0.01 : u.input * 1e-6 + u.output * 5e-6));
+  assert.equal(priced.colleges[0]!.researchUsd, 0.415);
+  assert.equal(priced.colleges[0]!.extractionUsd, 0.02);
+  assert.equal(priced.totals.researchUsd, 0.415);
+  const text = formatReport(priced);
+  assert.match(text, /Research cost: 1 calls, 100,000 in \/ 5,000 out tokens, 4 web searches, 2 fetches, about \$0\.415/);
+  // Unpriced (no price row): says so rather than inventing one.
+  assert.match(formatReport(addCosts(report, () => null)), /about unpriced/);
+});
+
+function emptyRunReport() {
+  return {
+    startedAt: "2026-12-15T00:00:00Z",
+    finishedAt: "2026-12-15T00:01:00Z",
+    dryRun: false,
+    force: false,
+    model: "claude-haiku-4-5",
+    colleges: [
+      {
+        collegeId: "c1", name: "Duke University", status: "extracted" as const, pagesFetched: 10, pagesRead: 10, textChars: 50_000, featuresFound: 3, featuresCleared: 0,
+        opportunitiesFound: 8, inserted: 1, seen: 7, missed: 0, deactivated: 0, embedded: 1, dropped: null, quotesRepaired: 0, pagesReattached: 0, switchedOffByName: 0,
+        pageGone: 0, samples: [], research: null, inputTokens: 0, outputTokens: 0, researchUsd: null, extractionUsd: null, lowYield: null, note: null,
+      },
+    ],
+    totals: {
+      colleges: 1, extracted: 1, unchanged: 0, failed: 0, pagesFetched: 10, pagesRead: 10, textChars: 50_000, featuresFound: 3, featuresCleared: 0, opportunitiesFound: 8,
+      inserted: 1, deactivated: 0, inputTokens: 0, outputTokens: 0, researchCalls: 0, researchInputTokens: 0, researchOutputTokens: 0, webSearches: 0, webFetches: 0,
+      researchUsd: null, extractionUsd: null,
+    },
+    lowYield: [],
+    stoppedBy: null,
+  };
+}
