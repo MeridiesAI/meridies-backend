@@ -25,8 +25,13 @@
 --      the counselor. Rows that fail (only ever written around the API, e.g. before this file) are dropped from the
 --      staging table without being filed. The second segment may be any of the counselor's invitations, not only the
 --      accepted one, because a resend moves rows to the new invitation without moving the object.
+--   3. Staged rows already in the table that fail the accept trigger's rule are deleted (rows only; no Storage object
+--      is touched). The API never wrote such a row, so this removes only rows written around it, which could otherwise
+--      still be filed later or steer DELETE /invites/:id/documents/:docId's service-role object removal onto another
+--      user's file.
 --
 -- Redefines: private.invitation_documents_on_accepted() (body otherwise as 20261124000008). Adds:
+-- private.invitation_documents_path_fileable(uuid, text, text) (the accept rule, used by the trigger and the cleanup),
 -- private.invitation_documents_guard_path() and trigger invitation_documents_guard_path on
 -- public.invitation_documents. No new table, no policy change.
 --
@@ -91,6 +96,37 @@ create trigger invitation_documents_guard_path
   for each row execute function private.invitation_documents_guard_path();
 
 -- ---------------------------------------------------------------------------
+-- The accept rule: `<counselor id>/<one of their invitations>/<one segment>`, a path the app writes, and no object of
+-- anyone else's at that name.
+-- ---------------------------------------------------------------------------
+
+create or replace function private.invitation_documents_path_fileable(p_counselor uuid, p_bucket text, p_path text)
+returns boolean
+language sql
+stable
+security definer
+set search_path to 'pg_catalog', 'pg_temp'
+as $$
+  select p_bucket = 'student-documents'
+     and private.document_storage_path_ok(p_path)
+     and cardinality(string_to_array(p_path, '/')) = 3
+     and split_part(p_path, '/', 1) = p_counselor::text
+     and exists (
+       select 1 from public.invitations i
+        where i.id::text = split_part(p_path, '/', 2)
+          and i.counselor_id = p_counselor
+     )
+     and not exists (
+       select 1 from storage.objects o
+        where o.bucket_id = 'student-documents'
+          and o.name = p_path
+          and o.owner_id is distinct from p_counselor::text
+     );
+$$;
+
+revoke all on function private.invitation_documents_path_fileable(uuid, text, text) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
 -- Accepting the invitation files only staged rows whose path is the counselor's own staging path.
 -- ---------------------------------------------------------------------------
 
@@ -122,21 +158,7 @@ begin
            case when d.kind not in ('financial', 'iep-504', 'counselor-only') then now() end
       from public.invitation_documents d
      where d.invitation_id = new.id
-       and d.bucket = 'student-documents'
-       and private.document_storage_path_ok(d.storage_path)
-       and cardinality(string_to_array(d.storage_path, '/')) = 3
-       and split_part(d.storage_path, '/', 1) = d.counselor_id::text
-       and exists (
-         select 1 from public.invitations i
-          where i.id::text = split_part(d.storage_path, '/', 2)
-            and i.counselor_id = d.counselor_id
-       )
-       and not exists (
-         select 1 from storage.objects o
-          where o.bucket_id = 'student-documents'
-            and o.name = d.storage_path
-            and o.owner_id is distinct from d.counselor_id::text
-       )
+       and private.invitation_documents_path_fileable(d.counselor_id, d.bucket, d.storage_path)
     on conflict (bucket, storage_path) do nothing;
 
     delete from public.invitation_documents where invitation_id = new.id;
@@ -151,3 +173,7 @@ drop trigger if exists invitation_documents_on_accepted on public.invitations;
 create trigger invitation_documents_on_accepted
   after update on public.invitations
   for each row execute function private.invitation_documents_on_accepted();
+
+-- Rows written around the API before this file (see 3. above). Rows only; Storage is not touched.
+delete from public.invitation_documents d
+ where not private.invitation_documents_path_fileable(d.counselor_id, d.bucket, d.storage_path);
