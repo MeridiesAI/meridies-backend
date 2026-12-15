@@ -34,6 +34,8 @@ test("each file reserves at least once per model call it makes", () => {
 
 test("research with no actor spends the events-discovery system budget", () => {
   assert.deepEqual(researchSubject(null), { system: "events-discovery" });
+  // The college features job names its own budget (lib/ingest/pageDiscovery.ts); a signed-in caller ignores it.
+  assert.deepEqual(researchSubject(null, "college-features"), { system: "college-features" });
 });
 
 test("research for a signed-in caller spends their budget at their role's daily limits (sweep 2026-11-28, X2)", () => {

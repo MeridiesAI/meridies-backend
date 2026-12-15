@@ -21,7 +21,7 @@ import { env, hasAnthropic } from "../env.js";
 import { createKeyCheck, withDeadline, type KeyCheckLog, type KeyStatus } from "./anthropicKeyCheck.js";
 import type { ContextUsage } from "./context/types.js";
 import { HttpError, unavailable } from "./errors.js";
-import { estimatePromptTokens, reserve, settle, usageAfterError, usageOf, userSubject, type BudgetSubject } from "./aiBudget.js";
+import { estimatePromptTokens, reserve, settle, usageAfterError, usageOf, userSubject, type BudgetSubject, type SystemSubject } from "./aiBudget.js";
 import type { CallUsage } from "./aiPricing.js";
 import { assertAiAllowed } from "./practiceSettings.js";
 import { serviceClient } from "./supabase.js";
@@ -853,6 +853,8 @@ type ResearchOptions = {
   maxSearches?: number;
   /** Defaults to RESEARCH_MODEL. Events discovery runs on Sonnet (DISCOVERY_MODEL in lib/eventsDiscovery.ts). */
   model?: string;
+  /** A system job's budget (runSystemResearch only; ignored with a signed-in caller). Defaults to events-discovery. */
+  budget?: SystemSubject;
 };
 
 type ResearchLog = { warn(o: unknown, m?: string): void; error(o: unknown, m?: string): void };
@@ -865,8 +867,8 @@ type ResearchActor = { id: string; role: string | null | undefined } | null;
  * 2026-11-28, X2: a student's school-profile lookup was charged at the counselor's), or the events-discovery system
  * budget for a job.
  */
-export function researchSubject(actor: ResearchActor): BudgetSubject {
-  return actor ? userSubject(actor.id, actor.role) : { system: "events-discovery" };
+export function researchSubject(actor: ResearchActor, budget: SystemSubject = "events-discovery"): BudgetSubject {
+  return actor ? userSubject(actor.id, actor.role) : { system: budget };
 }
 
 /**
@@ -885,7 +887,7 @@ export async function runWebResearch(opts: ResearchOptions & { request: FastifyR
 
 /**
  * Cited research a scheduled job runs, with nobody signed in: the ai_runs row
- * has no actor, and it spends the events-discovery system budget (lib/aiBudget.ts).
+ * has no actor, and it spends a system budget (lib/aiBudget.ts): `budget`, else events-discovery.
  * The caller must pass only public facts, never a student's.
  */
 export async function runSystemResearch(opts: ResearchOptions, log: ResearchLog): Promise<ResearchResult> {
@@ -948,7 +950,7 @@ async function research(opts: ResearchOptions, actor: ResearchActor, log: Resear
     const seenUrls = new Set<string>();
     const seenPages = new Map<string, string | null>();
     // Server tools can pause a long turn; resume it a few times at most. Each API call reserves on its own.
-    const subject = researchSubject(actor);
+    const subject = researchSubject(actor, actor ? undefined : opts.budget);
     const model = opts.model ?? RESEARCH_MODEL;
     for (let turn = 0; turn < 4; turn++) {
       const hold = await reserve(
