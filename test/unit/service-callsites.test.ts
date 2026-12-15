@@ -221,6 +221,11 @@ const REVIEWED = [
   // (profiles.counselor_id: the author's loaded row, or the author's profile for a report, never a request value) after
   // asking isCounselorApproved; writes one notification (no post text), rate limited per author or per post.
   "lib/forumNotice.ts",
+  // routes/profileUpdates.ts: inside a student's own POST /profile-updates/chat (requireRole("student")); the service
+  // role writes only AxIS's reply line (role 'axis', which clients may not insert, sweep R2-1 / 20261216000009) to a
+  // thread the caller's own RLS client just read or created (threadFor: id and student_id = the caller), with
+  // student_id = request.auth.userId. No counselor acts, so no approval check.
+  "routes/profileUpdates.ts",
   // lib/catalogProposalsRun.ts: the catalog proposer acts for no counselor (POST /internal/catalog/propose behind
   // CRON_SECRET, or the local-only script). It reads one school's public catalog row, its curated policies and
   // supplements, and inserts only PENDING catalog_change_proposals rows (proposed_by null), which clients can't

@@ -23,6 +23,7 @@ import { FAST_MODEL, runStructured } from "../lib/anthropic.js";
 import { badRequest, fromPostgrest, notFound, unavailable } from "../lib/errors.js";
 import { assertCanViewStudent, requireRole } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
+import { serviceClient } from "../lib/supabase.js";
 import { proposalsFromDocument } from "../lib/profileUpdateDocument.js";
 import {
   currentGrade,
@@ -119,7 +120,13 @@ async function addMessage(
   role: "student" | "axis",
   content: string
 ): Promise<Message> {
-  const { data, error } = await request.db
+  // A student may only write their own lines (the insert policy refuses
+  // role 'axis' for clients, sweep R2-1), so AxIS's reply goes in with the
+  // service role. threadId is always the caller's own thread here: threadFor
+  // read or created it through the caller's RLS-bound client.
+  const db = role === "axis" ? serviceClient() : request.db;
+  if (!db) throw unavailable("Profile Update isn't available right now.");
+  const { data, error } = await db
     .from("profile_update_messages")
     .insert({ thread_id: threadId, student_id: request.auth.userId, role, content: content.slice(0, 1000) })
     .select("id, role, content, created_at")
@@ -158,6 +165,9 @@ export default async function profileUpdateRoutes(app: FastifyInstance) {
       // Refuse before anything is stored, so an unconfigured server doesn't
       // leave a student message with no answer behind it.
       if (!hasAnthropic) throw unavailable("AI features aren't configured yet. Set ANTHROPIC_API_KEY.");
+      // AxIS's reply is written with the service role (addMessage), so refuse
+      // here too rather than store the student's line with no answer.
+      if (!serviceClient()) throw unavailable("Profile Update isn't available right now.");
 
       const studentId = request.auth.userId;
       const thread = await threadFor(request, b.threadId);
