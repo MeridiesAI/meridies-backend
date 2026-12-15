@@ -2930,15 +2930,35 @@ there).
   documented shapes (see its README), and the cron route is only tested for
   401 and 409.
 
-### College features ingest (`20261124000007`; `lib/ingest/collegeFeatures.ts`, `siteCrawl.ts`, `collegeFeaturesRun.ts`)
+### College features ingest (`20261124000007`, `20261215000001`; `lib/ingest/collegeFeatures.ts`, `siteCrawl.ts`, `pageDiscovery.ts`, `collegeFeaturesRun.ts`)
 
 Reads colleges' own websites once and fills `college_core_features` and `college_opportunities`. A script, not a
 route or a cron: `npm run ingest:features -- --limit 20` (the most-listed colleges across every roster,
 `topRosterColleges` in `lib/rosterColleges.ts`) or `-- --college <id,...>`; `--dry-run` crawls and extracts and writes
-nothing to the catalog; `--force` re-reads pages whose text hasn't changed; `--concurrency N` (default 3, at most 8).
-Needs the service role key, `ANTHROPIC_API_KEY`, and `20261119000001` + `20261124000007` (it refuses to start
-without them, naming both). A real run holds the `college-features` job lease (6 hours), so two can't overlap.
+nothing to the catalog; `--force` re-reads pages whose text hasn't changed; `--concurrency N` (default 3, at most 8);
+`--rediscover` researches every college's pages again; `--no-research` makes no research call. Needs the service role
+key, `ANTHROPIC_API_KEY`, and `20261119000001`, `20261124000007` and `20261215000001` (it refuses to start without
+them, naming all three). A real run holds the `college-features` job lease (6 hours), so two can't overlap.
 
+- **Which pages: research once, then the saved list** (`pageDiscovery.ts`, `college_page_discovery`).
+  - **Research runs only when needed** (`needsDiscovery`): a college with no row, a row over 365 days old, or
+    `stale_at` set. The call is `runSystemResearch` on `DISCOVERY_MODEL` (Sonnet 5.5): web search and fetch on the
+    college's own domain only, at most 5 searches, charged to the **college-features** system budget (the new
+    `budget` option). It returns page addresses only.
+  - **What is kept** (`keepDiscovered`): at most 12 pages, each on the domain, seen in that run (a search result or a
+    fetch, compared without fragment, scheme or trailing slash), a page rather than a file or the home page
+    (`seedPageOk`), and the first of its page.
+  - **What is saved.** The kept pages, even none, so a college research can't help isn't asked again for a year. A
+    dry run researches but saves nothing.
+  - **Reading them.** The crawler reads the saved pages first (`crawlCollege`'s `seeds`), through the same robots.txt
+    rules, domain guard and throttle; sitemap and home-page picks fill the rest of the 10.
+  - **Gone pages.** When half or more of the saved pages (two at least) come back 404/410, `stale_at` is set, so the
+    next run researches again. Pages research found in the same run never set it.
+  - **Failures.** A failed research call is the college's note, and the crawl uses whatever is saved. A budget
+    refusal (429, `ai_budget_unavailable`) stops the run.
+  - **Not affected.** Hash skipping is unchanged: a saved page whose text hasn't changed costs no model call.
+  - **Cost.** One Sonnet research call per college, once (about 4 API calls of the budget at most); not yet measured
+    on production.
 - **Crawling** (`siteCrawl.ts`; every fetch is `lib/links.ts`). robots.txt per host (RFC 9309): the group naming
   `Meridies-LinkReader`/`meridies`, else `*`; longest rule wins, Allow on a tie, `*` and `$` matched with `indexOf`
   (no backtracking). Missing (404/410) allows all; refused, 5xx or unreachable allows nothing and the college reads
@@ -2964,10 +2984,12 @@ without them, naming both). A real run holds the `college-features` job lease (6
   2026-10-21 refuses `temperature` on every model) or to a Claude 4.7+ / Haiku 5.5 model. `runStructured` /
   `runSystemStructured` send `temperature` only when a caller sets it and only on the forced-tool path
   (`structuredRequest`: a thinking model such as Sonnet 5.5 refuses it, so it never gets one); this job is the only caller.
-- **Grounding** (dropped and counted, never repaired): a feature key not in `CORE_FEATURES`, a category not in
+- **Grounding** (dropped and counted; up to two samples per reason, name and quote start, in the report): a feature key not in `CORE_FEATURES`, a category not in
   `OPPORTUNITY_CATEGORIES`, a value outside 0-1, a `source_url` that isn't a page read this call, a quote that isn't
   on THAT page (`quoteIsOn` from `lib/collegeSiteInfo.ts`: 12+ characters after folding case, quotes, dashes and
-  spaces), a quote that is only a heading (`quoteIsHeading`, `headingOnly`: under three words, or up to eight
+  spaces; a near-verbatim one, 6-60 words with 90% of them in order in one passage of at most 3 more words, is
+  replaced by **the page's own words** for that passage, `nearQuote`, counted as `quotesRepaired`, and every check
+  after it reads the page's words), a quote that is only a heading (`quoteIsHeading`, `headingOnly`: under three words, or up to eight
   capitalised words with no figure, like CMU's study_abroad 0.5 on "Study Abroad"), a feature quote without that
   feature's topic words (`quoteIsOnTopic`, `offTopic`: a double-major sentence isn't about required courses; both
   checked before duplicates, so an on-topic second answer for a key still counts), an opportunity name not on its
@@ -2976,7 +2998,11 @@ without them, naming both). A real run holds the `college-features` job lease (6
   and degrees, "BC Law"-style college-plus-school names, a single course ("Introduction to Wines", a course code),
   faculty seminars and development, K-12, pre-college and teachers; a name holding "undergraduate" or "bachelor", or
   starting pre-law / pre-med, is never caught; a public venue such as "Lawrence Hall of Science" has nothing in its
-  name to check and rests on `audience` and the prompt; a missing or unknown `audience` is `invalid`), an
+  name to check and rests on `audience` and the prompt; a missing or unknown `audience` is `invalid`), a category
+  label (`nameIsCategoryLabel`, `categoryLabel`: generic words only with every unit noun plural, "Institutes,
+  Initiatives and Centers"; "Center for Undergraduate Research" stays), a national award the college only advises on
+  (`nameIsExternalAward`, `externalAward`: Fulbright, Rhodes, Truman, James Madison and the like, unless the word is
+  the college's own name; these two also go on the list that switches a stored row off at once), an
   opportunity quote that is only its name, or its name plus its acronym (`quoteIsOnlyName`, `nameOnlyQuote`: a
   directory listing such as a research-units page says nothing about what it offers, so a description written from
   it is a guess), an opportunity quote that doesn't name it (`quoteNamesOpportunity`, `quoteNotAbout`: no word of its
@@ -3017,7 +3043,10 @@ without them, naming both). A real run holds the `college-features` job lease (6
 - **Deploy order:** either; the job is the only reader. Not in `REQUIRED_SCHEMA`. Tests (fixtures, no network):
   `test/unit/college-features.test.ts` (grounding, who an opportunity is for, the upsert diff and feature clearing
   over runs, skipping, dry run, stopping, robots,
-  sitemaps, picking, main text, the throttle and the crawl on a fake site).
+  sitemaps, picking, main text, the throttle and the crawl on a fake site, seeds, near-verbatim quotes, category
+  labels and outside awards), `test/unit/page-discovery.test.ts` (when research runs, what is kept, saving, stale
+  pages, failures and the budget stop). `20261215000001` (`college_page_discovery`, service role only, RLS and the
+  approval gate) is either deploy order too: the previous build never touches it.
 
 ### Catalog data: yearly refresh
 
