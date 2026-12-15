@@ -12,7 +12,10 @@ import {
   groundExtraction,
   lowYieldReason,
   MISSES_TO_DEACTIVATE,
+  nameIsCategoryLabel,
+  nameIsExternalAward,
   nameIsNotUndergraduate,
+  nearQuote,
   opportunityKey,
   planFeatures,
   planOpportunities,
@@ -97,6 +100,8 @@ test("grounding keeps what the pages quote and drops made-up quotes, unknown key
     headingOnly: 0,
     notUndergraduate: 0,
     offTopic: 1, // a second small_classes, quoting the senior thesis: nothing about class size
+    categoryLabel: 0,
+    externalAward: 0,
     invalid: 1, // residential 1.4
     duplicate: 1, // "the honors college" again
   });
@@ -1177,4 +1182,153 @@ test("robots.txt that disallows us, that can't be read, or that asks for a long 
 test("the crawl stops at maxPages", async () => {
   const r = await crawlCollege("https://www.example.edu", fakeSite().deps, { maxPages: 2 });
   assert.equal(r.pages.length, 2);
+});
+
+// ---- Research's pages first (lib/ingest/pageDiscovery.ts) ----------------------------------------
+
+test("seed pages are read first, through robots.txt and the domain guard; gone ones are counted", async () => {
+  const SURF = "https://research.example.edu/surf";
+  const site = fakeSite({
+    pages: {
+      "https://www.example.edu/": fixture("home.html"),
+      [SURF]: "<main><p>SURF pays undergraduates a stipend to spend ten summer weeks on research with a faculty mentor.</p></main>",
+      [HONORS]: fixture("honors.html"),
+      [RESEARCH]: fixture("research.html"),
+      [ABROAD]: fixture("abroad.html"),
+    },
+  });
+  const r = await crawlCollege("https://www.example.edu", site.deps, {
+    maxPages: 10,
+    seeds: [
+      SURF,
+      `${SURF}/`, // the same page again
+      "https://www.example.edu/gone-program",
+      "https://www.example.edu/private/units", // robots.txt keeps it out: tried, not "gone"
+      "https://evil.example.com/surf", // off the domain: never a seed
+      "https://www.example.edu/brochure.pdf", // a file: never a seed
+    ],
+  });
+  assert.equal(r.pages[0]!.url, SURF, "a seed is read before the topic picks");
+  assert.ok(r.pages.some((p) => p.url === HONORS), "the topic picks still fill the rest");
+  assert.deepEqual(r.research, { ran: false, found: 0, seeds: 3, seedsRead: 1, seedsMissing: 1, note: null });
+  assert.ok(!site.requests.some((q) => q.url.includes("evil") || q.url.endsWith(".pdf") || q.url.includes("/private/")));
+});
+
+// ---- Near-verbatim quotes, category labels, outside awards ---------------------------------------
+
+const UNITS_TEXT =
+  "The Undergraduate Research Apprentice Program (URAP) gives undergraduates the chance to work closely with faculty " +
+  "on cutting-edge research projects, earning academic credit while they learn. Applications open each semester.";
+
+test("a quote the model wrote nearly as the page has it is kept as the page's own words", () => {
+  // One word changed and "and" for "&": the page's passage comes back, verbatim.
+  const near = nearQuote("URAP gives undergraduates the chance to work closely with professors on cutting-edge research projects", UNITS_TEXT);
+  assert.equal(near, "URAP) gives undergraduates the chance to work closely with faculty on cutting-edge research projects");
+  // Too far from anything on the page, too short, or about something else: nothing.
+  assert.equal(nearQuote("Students may enroll in many seminars across campus every single term", UNITS_TEXT), null);
+  assert.equal(nearQuote("URAP gives undergraduates", UNITS_TEXT), null);
+  // A long page doesn't make it slow.
+  const long = `${"word ".repeat(40_000)}${UNITS_TEXT}`;
+  const ms = elapsed(() => nearQuote("URAP gives undergraduates the chance to work closely with professors on research projects", long));
+  assert.ok(ms < BUDGET_MS, `${ms} ms`);
+});
+
+test("grounding repairs a near-verbatim quote and then checks the page's words, not the model's", () => {
+  const URL_ = "https://www.example.edu/urap";
+  const pages = shownPages([{ url: URL_, text: UNITS_TEXT }]);
+  const g = groundExtraction(
+    {
+      core_features: [],
+      opportunities: [
+        {
+          name: "Undergraduate Research Apprentice Program",
+          category: "research",
+          audience: "undergraduates",
+          description: "Undergraduates work on faculty research for credit.",
+          quote: "The Undergraduate Research Apprentice Program (URAP) gives undergraduates the chance to work closely with professors",
+          source_url: URL_,
+        },
+      ],
+    },
+    pages
+  );
+  assert.equal(g.quotesRepaired, 1);
+  assert.equal(g.dropped.noQuote, 0);
+  assert.equal(g.opportunities.length, 1);
+  assert.ok(UNITS_TEXT.includes(g.opportunities[0]!.quote), "the stored quote is on the page");
+});
+
+test("category labels and outside awards are not programs, and go on the not-for-undergraduates list", () => {
+  assert.equal(nameIsCategoryLabel("Institutes, Initiatives and Centers"), true);
+  assert.equal(nameIsCategoryLabel("Undergraduate Research Programs"), true);
+  assert.equal(nameIsCategoryLabel("Research Opportunities"), true);
+  assert.equal(nameIsCategoryLabel("Center for Undergraduate Research"), false, "one office");
+  assert.equal(nameIsCategoryLabel("Global Programs"), false, "a word of its own");
+  assert.equal(nameIsCategoryLabel("Research"), false, "no unit noun");
+
+  assert.equal(nameIsExternalAward("James Madison Fellowships"), true);
+  assert.equal(nameIsExternalAward("Fulbright U.S. Student Program"), true);
+  assert.equal(nameIsExternalAward("Rhodes Scholarship"), true);
+  assert.equal(nameIsExternalAward("Rhodes Scholarship", "Rhodes College"), false, "the college's own name");
+  assert.equal(nameIsExternalAward("James Madison University Honors College", "James Madison University"), false);
+  assert.equal(nameIsExternalAward("Madison Scholars"), false);
+
+  const URL_ = "https://www.example.edu/research";
+  const text =
+    "Institutes, Initiatives and Centers bring scholars together across fields. " +
+    "James Madison Fellowships fund future teachers of the Constitution; our fellowships office helps students apply.";
+  const g = groundExtraction(
+    {
+      core_features: [],
+      opportunities: [
+        { name: "Institutes, Initiatives and Centers", category: "research", audience: "undergraduates", description: "", quote: "Institutes, Initiatives and Centers bring scholars together across fields.", source_url: URL_ },
+        { name: "James Madison Fellowships", category: "research", audience: "undergraduates", description: "", quote: "James Madison Fellowships fund future teachers of the Constitution", source_url: URL_ },
+      ],
+    },
+    shownPages([{ url: URL_, text }])
+  );
+  assert.equal(g.opportunities.length, 0);
+  assert.equal(g.dropped.categoryLabel, 1);
+  assert.equal(g.dropped.externalAward, 1);
+  assert.deepEqual(g.notForUndergraduates, ["Institutes, Initiatives and Centers", "James Madison Fellowships"]);
+  assert.deepEqual(
+    g.samples.map((x) => [x.reason, x.item]),
+    [
+      ["categoryLabel", "Institutes, Initiatives and Centers"],
+      ["externalAward", "James Madison Fellowships"],
+    ]
+  );
+});
+
+test("drop samples keep at most two per reason, with the start of the quote", () => {
+  const g = groundExtraction(
+    {
+      core_features: [1, 2, 3].map((i) => ({ key: `made_up_${i}`, value: 1, quote: "x".repeat(300), source_url: HONORS })),
+      opportunities: [],
+    },
+    shownPages(threePages())
+  );
+  assert.equal(g.dropped.unknownKey, 3);
+  assert.equal(g.samples.length, 2);
+  assert.equal(g.samples[0]!.quote.length, 100);
+});
+
+test("a budget refusal from the page research stops the run, like the extraction's", async () => {
+  const mem = memoryStore();
+  const { d } = deps(mem.store, () => crawlOf(threePages()), [answer(), answer()]);
+  let calls = 0;
+  const run = await runCollegeFeatures(
+    [college, { ...college, id: "33333333-3333-4333-8333-333333333333" }],
+    {
+      ...d,
+      crawl: async () => {
+        calls++;
+        throw new HttpError(429, "Monthly AI usage limit reached.");
+      },
+    },
+    { concurrency: 1 }
+  );
+  assert.equal(calls, 1);
+  assert.match(run.stoppedBy ?? "", /Monthly AI usage/);
+  assert.deepEqual(run.colleges.map((c) => c.status), ["stopped", "stopped"]);
 });

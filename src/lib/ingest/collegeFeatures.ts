@@ -4,7 +4,8 @@
  *
  * For each college (most-listed first, lib/rosterColleges.ts):
  *   1. crawl   up to ten topic pages of its own site (lib/ingest/siteCrawl.ts: robots.txt, one request a second per
- *              host, sitemap then home page links), each cleaned to its main text and hashed.
+ *              host): first the pages research found for it once (lib/ingest/pageDiscovery.ts, kept in
+ *              `college_page_discovery`), then sitemap and home page links; each cleaned to its main text and hashed.
  *   2. skip    a page whose hash is the one `college_source_pages` holds: it was read before and hasn't changed. A
  *              college with no changed page costs no model call.
  *   3. extract one Haiku call (FAST_MODEL, module "college-features", the job's own system budget) over the changed
@@ -13,13 +14,15 @@
  *              Batches API later (`toBatchRequest`, `custom_id` = the college id) instead of a live call.
  *   4. ground  keep a core feature only for a key in CORE_FEATURES and an opportunity only for a category in
  *              OPPORTUNITY_CATEGORIES; every item must cite a page that was read and quote it verbatim
- *              (lib/collegeSiteInfo.ts `quoteIsOn`) and be more than a heading (`quoteIsHeading`); a feature's quote
+ *              (lib/collegeSiteInfo.ts `quoteIsOn`; a near-verbatim quote is replaced by the page's own words for that passage,
+ *              `nearQuote`, so a stored quote is always the page's text) and be more than a heading (`quoteIsHeading`); a feature's quote
  *              must hold that feature's topic words (`quoteIsOnTopic`); an opportunity must be for undergraduates
  *              (the model's `audience`, and `nameIsNotUndergraduate`: graduate and professional schools, single
- *              courses, faculty programs, K-12 and the public), its name must be on that page, and its quote must
+ *              courses, faculty programs, K-12 and the public), not a category label (`nameIsCategoryLabel`) or an outside
+ *              award the college only advises on (`nameIsExternalAward`), its name must be on that page, and its quote must
  *              name it (`quoteNamesOpportunity`) and say more than its name (`quoteIsOnlyName`: a directory listing
  *              isn't evidence of what it offers); its description may hold no figure the page doesn't. Anything
- *              else is dropped and counted, never repaired. The call runs at temperature 0
+ *              else is dropped and counted (with a sample or two for the report). The call runs at temperature 0
  *              (`EXTRACTION_TEMPERATURE`). A feature the pages don't speak to is not written: it stays unknown.
  *   5. store   upsert the features; delete a stored feature whose source page was read and didn't confirm it
  *              (`planFeatures`). Match opportunities to the college's rows by normalized name: seen -> updated
@@ -154,7 +157,9 @@ export const EXTRACTION_SYSTEM = [
   '- a single course or class ("Introduction to Wines"), and a plain list of majors;',
   "- programs for faculty, staff or alumni (faculty seminars, faculty development);",
   "- programs for K-12 or high school students (pre-college and summer programs for high schoolers), teachers, or the general public, including public venues such as museums, gardens, science centers and observatories, unless the page describes something undergraduates do there (an internship, a research program, a course of study);",
-  "- offices such as the registrar, events and news stories.",
+  "- offices such as the registrar, events and news stories;",
+  '- national or outside awards and fellowships the college only advises students on (Fulbright, Rhodes, Marshall, Truman, Goldwater, James Madison and the like): they are not the college\'s own program;',
+  '- a section heading or category label that groups several units ("Institutes, Initiatives and Centers", "Research Programs"): name the units it lists instead, if their pages describe them.',
   "Categories:",
   ...categoryLines,
   "`name`: exactly as the page writes it. `description`: at most two plain sentences in your own words on what it offers undergraduates, using only what the page says; no figure the page doesn't state.",
@@ -241,6 +246,10 @@ export type Dropped = {
   notUndergraduate: number;
   /** A feature whose quote has none of that feature's topic words. */
   offTopic: number;
+  /** An opportunity named only by plural generic words ("Institutes, Initiatives and Centers"): a heading, not a program. */
+  categoryLabel: number;
+  /** A national or outside award the college only advises on (Fulbright, Rhodes, James Madison...). */
+  externalAward: number;
   invalid: number;
   duplicate: number;
 };
@@ -248,9 +257,19 @@ export type Grounded = {
   features: GroundedFeature[];
   opportunities: GroundedOpportunity[];
   dropped: Dropped;
-  /** Names on a page read this run that were judged not for undergraduates: a stored row of the same name goes off at once. */
+  /**
+   * Names on a page read this run that were judged not a program for this college's undergraduates (not for them, a
+   * category label, an outside award): a stored row of the same name goes off at once.
+   */
   notForUndergraduates: string[];
+  /** Quotes the model wrote nearly but not exactly as the page has them, kept as the page's own words (`nearQuote`). */
+  quotesRepaired: number;
+  /** Up to SAMPLES_PER_REASON dropped items per reason: what it was and the start of its quote, for the yield report. */
+  samples: DropSample[];
 };
+export type DropSample = { reason: keyof Dropped; item: string; quote: string };
+const SAMPLES_PER_REASON = 2;
+const SAMPLE_QUOTE_CHARS = 100;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const clean = (s: string) => s.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
@@ -418,6 +437,97 @@ export function nameIsNotUndergraduate(name: string, collegeName?: string): bool
   return Boolean(school && collegeWords(collegeName).has(school[1]!));
 }
 
+/** Nouns a unit of a college is named by; a name of generic words with these in the plural is a category heading. */
+const UNIT_NOUNS = new Set(["program", "programme", "center", "centre", "institute", "initiative", "office", "lab", "laboratory", "project", "facility", "department", "opportunity", "resource"]);
+
+/**
+ * Whether a name is a category label rather than one program: every word generic (GENERIC_NAME_WORDS, a unit noun, a
+ * small word) and every unit noun in it plural. "Institutes, Initiatives and Centers" and "Undergraduate Research
+ * Programs" head a list of units; "Center for Undergraduate Research" is one office and stays.
+ */
+export function nameIsCategoryLabel(name: string): boolean {
+  const words = opportunityKey(name).split(" ").filter(Boolean);
+  if (!words.length) return false;
+  let units = 0;
+  for (const w of words) {
+    const s = w.length > 4 && w.endsWith("ies") ? `${w.slice(0, -3)}y` : stem(w);
+    if (UNIT_NOUNS.has(s)) {
+      if (s === w) return false;
+      units++;
+    } else if (!GENERIC_NAME_WORDS.has(s) && !HEADING_SMALL_WORDS.has(w)) {
+      return false;
+    }
+  }
+  return units > 0;
+}
+
+/**
+ * National and outside awards a college's fellowships office advises on, as folded phrases. The college doesn't run
+ * them, so they aren't its programs for matching. Whole words only, and never a word of the college's own name (a
+ * program of Rhodes College is its own).
+ */
+const EXTERNAL_AWARDS = [
+  "fulbright", "rhodes", "marshall scholarship", "marshall scholarships", "truman", "goldwater", "gates cambridge",
+  "schwarzman", "udall", "boren", "gilman", "james madison", "mitchell scholarship", "churchill scholarship",
+  "critical language scholarship", "hertz", "soros", "knight hennessy", "beinecke", "pickering", "rangel",
+  "luce scholars", "national science foundation graduate", "nsf graduate", "nsf grfp", "fulbright hays",
+];
+export function nameIsExternalAward(name: string, collegeName?: string): boolean {
+  const spaced = ` ${opportunityKey(name)} `;
+  const college = collegeName ? ` ${opportunityKey(collegeName)} ` : "";
+  return EXTERNAL_AWARDS.some((a) => spaced.includes(` ${a} `) && !college.includes(` ${a.split(" ")[0]} `));
+}
+
+/** Near-verbatim quotes: at least this many words, this share of them in order in one passage of the page. */
+const REPAIR_MIN_WORDS = 6;
+const REPAIR_MAX_WORDS = 60;
+const REPAIR_SHARE = 0.9;
+/** The passage may hold this many words the quote doesn't (a word the model dropped). */
+const REPAIR_EXTRA_WORDS = 3;
+const QUOTE_WORD = /[\p{L}\p{N}]+/gu;
+const foldWord = (w: string) => w.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
+
+/**
+ * The page's own words for a quote the model wrote nearly as the page has them (a word dropped or changed, "&" for
+ * "and", other punctuation): one passage, starting and ending on a word of the quote, at most REPAIR_EXTRA_WORDS
+ * longer, holding at least REPAIR_SHARE of the quote's words in order. Null when there is none. What comes back is a
+ * slice of `text`, so it is on the page by construction; every check after it reads the page's words, never the
+ * model's. Bounded: an in-order match (a small LCS table) is run only where a page word is one of the quote's first
+ * few words, over a window of at most REPAIR_MAX_WORDS + REPAIR_EXTRA_WORDS words.
+ */
+export function nearQuote(quote: string, text: string): string | null {
+  const q = (normalizeForQuote(quote).match(QUOTE_WORD) ?? []).map(foldWord);
+  if (q.length < REPAIR_MIN_WORDS || q.length > REPAIR_MAX_WORDS) return null;
+  const need = Math.ceil(q.length * REPAIR_SHARE);
+  const toks: Array<{ w: string; start: number; end: number }> = [];
+  for (const m of text.matchAll(QUOTE_WORD)) toks.push({ w: foldWord(m[0]), start: m.index!, end: m.index! + m[0].length });
+  // The passage starts on one of the quote's words that the match keeps; with `need` of them, one of the first few.
+  const anchors = new Set(q.slice(0, q.length - need + 1));
+  const window = q.length + REPAIR_EXTRA_WORDS;
+  let best: { score: number; from: number; to: number } | null = null;
+  const prev = new Array<number>(q.length + 1);
+  const row = new Array<number>(q.length + 1);
+  for (let i = 0; i < toks.length; i++) {
+    if (!anchors.has(toks[i]!.w)) continue;
+    prev.fill(0);
+    let top = 0;
+    let to = -1;
+    for (let k = i; k < Math.min(toks.length, i + window); k++) {
+      row[0] = 0;
+      for (let j = 1; j <= q.length; j++) row[j] = toks[k]!.w === q[j - 1] ? prev[j - 1]! + 1 : Math.max(prev[j]!, row[j - 1]!);
+      for (let j = 0; j <= q.length; j++) prev[j] = row[j]!;
+      if (prev[q.length]! > top) {
+        top = prev[q.length]!;
+        to = k;
+      }
+    }
+    if (top >= need && (!best || top > best.score)) best = { score: top, from: i, to };
+  }
+  if (!best) return null;
+  const passage = clean(text.slice(toks[best.from]!.start, toks[best.to]!.end));
+  return quoteIsOn(passage, normalizeForQuote(text)) ? passage : null;
+}
+
 /**
  * At most `n` sentences. A sentence ends at ". ", "! " or "? " before a capital or a digit, unless the word before
  * the mark is an abbreviation: dotted ("U.S.", "e.g."), one letter, or a capitalised word of up to three letters
@@ -469,60 +579,78 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
     headingOnly: 0,
     notUndergraduate: 0,
     offTopic: 0,
+    categoryLabel: 0,
+    externalAward: 0,
     invalid: 0,
     duplicate: 0,
   };
-  const out: Grounded = { features: [], opportunities: [], dropped, notForUndergraduates: [] };
+  const out: Grounded = { features: [], opportunities: [], dropped, notForUndergraduates: [], quotesRepaired: 0, samples: [] };
   if (!isRecord(raw)) return out;
+  /** Count a drop, and keep its first few as samples: what it was and the start of what it quoted. */
+  const drop = (reason: keyof Dropped, item: unknown, quote?: unknown) => {
+    dropped[reason]++;
+    if (out.samples.filter((x) => x.reason === reason).length >= SAMPLES_PER_REASON) return;
+    out.samples.push({
+      reason,
+      item: typeof item === "string" ? clean(item).slice(0, MAX_NAME_CHARS) : "",
+      quote: typeof quote === "string" ? clean(quote).slice(0, SAMPLE_QUOTE_CHARS) : "",
+    });
+  };
 
-  const byKey = new Map<string, { url: string; hay: string }>();
+  const byKey = new Map<string, { url: string; text: string; hay: string }>();
   for (const p of pages) {
     const k = pageKey(p.url);
-    if (k && !byKey.has(k)) byKey.set(k, { url: p.url, hay: normalizeForQuote(p.text) });
+    if (k && !byKey.has(k)) byKey.set(k, { url: p.url, text: p.text, hay: normalizeForQuote(p.text) });
   }
-  /** The page an item cites, when its quote is on it; counts the drop otherwise. */
-  const cited = (item: Record<string, unknown>): { url: string; hay: string; quote: string } | null => {
+  /**
+   * The page an item cites, with its quote as the page has it: verbatim, or the page's own words for a near-verbatim
+   * quote (`nearQuote`). Counts the drop otherwise.
+   */
+  const cited = (item: Record<string, unknown>, label: unknown): { url: string; hay: string; quote: string } | null => {
     const page = typeof item.source_url === "string" ? byKey.get(pageKey(item.source_url.trim()) ?? "") : undefined;
     if (!page) {
-      dropped.unknownPage++;
+      drop("unknownPage", label, item.quote);
       return null;
     }
-    if (!quoteIsOn(item.quote, page.hay)) {
-      dropped.noQuote++;
+    if (quoteIsOn(item.quote, page.hay)) return { url: page.url, hay: page.hay, quote: clean(item.quote).slice(0, MAX_QUOTE_CHARS) };
+    const near = typeof item.quote === "string" ? nearQuote(item.quote, page.text) : null;
+    if (!near) {
+      drop("noQuote", label, item.quote);
       return null;
     }
-    return { url: page.url, hay: page.hay, quote: clean(item.quote as string).slice(0, MAX_QUOTE_CHARS) };
+    out.quotesRepaired++;
+    return { url: page.url, hay: page.hay, quote: near.slice(0, MAX_QUOTE_CHARS) };
   };
 
   if (Array.isArray(raw.core_features)) {
     const have = new Set<string>();
     for (const f of raw.core_features) {
       if (!isRecord(f)) {
-        dropped.invalid++;
+        drop("invalid", null);
         continue;
       }
       if (typeof f.key !== "string" || !own(CORE_FEATURES, f.key)) {
-        dropped.unknownKey++;
+        drop("unknownKey", f.key, f.quote);
         continue;
       }
       if (typeof f.value !== "number" || !Number.isFinite(f.value) || f.value < 0 || f.value > 1) {
-        dropped.invalid++;
+        drop("invalid", f.key, f.quote);
         continue;
       }
-      const page = cited(f);
+      const page = cited(f, f.key);
       if (!page) continue;
       // Like the topic check, before the duplicate check: a heading first doesn't shut out a sentence second.
       if (quoteIsHeading(page.quote)) {
-        dropped.headingOnly++;
+        drop("headingOnly", f.key, page.quote);
         continue;
       }
       // Before the duplicate check, so an off-topic first answer for a key doesn't shut out an on-topic second one.
       if (!quoteIsOnTopic(f.key as CoreFeatureKey, page.quote)) {
-        dropped.offTopic++;
+        drop("offTopic", f.key, page.quote);
         continue;
       }
       if (have.has(f.key)) {
-        dropped.duplicate++;
+        drop("duplicate", f.key, page.quote);
         continue;
       }
       have.add(f.key);
@@ -535,45 +663,56 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
     for (const o of raw.opportunities) {
       if (out.opportunities.length >= MAX_OPPORTUNITIES) break;
       if (!isRecord(o)) {
-        dropped.invalid++;
+        drop("invalid", null);
         continue;
       }
       if (typeof o.category !== "string" || !own(OPPORTUNITY_CATEGORIES, o.category)) {
-        dropped.unknownCategory++;
+        drop("unknownCategory", o.name, o.quote);
         continue;
       }
       const name = typeof o.name === "string" ? clean(o.name) : "";
       const key = opportunityKey(name);
       if (name.length < 2 || name.length > MAX_NAME_CHARS || !key) {
-        dropped.invalid++;
+        drop("invalid", o.name, o.quote);
         continue;
       }
-      const page = cited(o);
+      const page = cited(o, name);
       if (!page) continue;
       if (!page.hay.includes(normalizeForQuote(name))) {
-        dropped.nameNotOnPage++;
+        drop("nameNotOnPage", name, page.quote);
         continue;
       }
       // A label off the list (or none) is a malformed item, not a verdict on the program.
       if (typeof o.audience !== "string" || !(AUDIENCES as readonly string[]).includes(o.audience)) {
-        dropped.invalid++;
+        drop("invalid", name, page.quote);
         continue;
       }
       if (o.audience !== "undergraduates" || nameIsNotUndergraduate(name, opts.collegeName)) {
-        dropped.notUndergraduate++;
+        drop("notUndergraduate", name, page.quote);
+        out.notForUndergraduates.push(name);
+        continue;
+      }
+      // Verdicts on what the name is, like the one above: a stored row of the same name goes off too.
+      if (nameIsCategoryLabel(name)) {
+        drop("categoryLabel", name, page.quote);
+        out.notForUndergraduates.push(name);
+        continue;
+      }
+      if (nameIsExternalAward(name, opts.collegeName)) {
+        drop("externalAward", name, page.quote);
         out.notForUndergraduates.push(name);
         continue;
       }
       if (quoteIsOnlyName(page.quote, name)) {
-        dropped.nameOnlyQuote++;
+        drop("nameOnlyQuote", name, page.quote);
         continue;
       }
       if (quoteIsHeading(page.quote)) {
-        dropped.headingOnly++;
+        drop("headingOnly", name, page.quote);
         continue;
       }
       if (!quoteNamesOpportunity(page.quote, name, opts.collegeName)) {
-        dropped.quoteNotAbout++;
+        drop("quoteNotAbout", name, page.quote);
         continue;
       }
       let description: string | null = typeof o.description === "string" ? clean(o.description) : null;
@@ -585,12 +724,12 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
         }
         // The description is the model's words: a figure in it must be on the page, or it was made up.
         if (figures(description).some((fig) => !page.hay.includes(fig))) {
-          dropped.madeUpFigure++;
+          drop("madeUpFigure", name, description);
           continue;
         }
       }
       if (have.has(key)) {
-        dropped.duplicate++;
+        drop("duplicate", name, page.quote);
         continue;
       }
       have.add(key);
@@ -751,6 +890,12 @@ export type CollegeReport = {
   deactivated: number;
   embedded: number;
   dropped: Dropped | null;
+  /** Quotes kept as the page's own words for a passage the model quoted nearly verbatim. */
+  quotesRepaired: number;
+  /** A few dropped items per reason, for reading a thin result rather than guessing at it. */
+  samples: DropSample[];
+  /** What the saved or freshly researched pages did for this college (lib/ingest/pageDiscovery.ts); null without any. */
+  research: CrawlResult["research"] | null;
   inputTokens: number;
   outputTokens: number;
   /** Why a site looks thin (likely drawn by JavaScript), or null. */
@@ -760,7 +905,8 @@ export type CollegeReport = {
 
 export type FeatureDeps = {
   store: FeatureStore;
-  crawl: (website: string | null) => Promise<CrawlResult>;
+  /** Crawls the college's site; the real one first researches its pages when it needs to (collegeFeaturesRun.ts). */
+  crawl: (college: CollegeInput, opts: FeatureOptions) => Promise<CrawlResult>;
   extract: ExtractCall;
   embed: (texts: string[]) => Promise<number[][]>;
   model: string;
@@ -796,6 +942,9 @@ function emptyReport(c: CollegeInput, status: CollegeStatus): CollegeReport {
     deactivated: 0,
     embedded: 0,
     dropped: null,
+    quotesRepaired: 0,
+    samples: [],
+    research: null,
     inputTokens: 0,
     outputTokens: 0,
     lowYield: null,
@@ -817,7 +966,7 @@ export function lowYieldReason(r: Pick<CollegeReport, "status" | "pagesFetched" 
 
 /** Steps 1-2: crawl, compare hashes, build the request for the changed pages. */
 export async function prepareCollege(college: CollegeInput, deps: FeatureDeps, opts: FeatureOptions): Promise<PreparedCollege> {
-  const crawl = await deps.crawl(college.website);
+  const crawl = await deps.crawl(college, opts);
   const stored = opts.force || !crawl.pages.length ? [] : await deps.store.sourcePages(college.id);
   const known = new Map(stored.map((s) => [pageKey(s.url) ?? s.url, s.content_hash]));
   const changed = crawl.pages.filter((p) => known.get(pageKey(p.url) ?? p.url) !== p.hash);
@@ -837,6 +986,7 @@ export async function finishCollege(
   const { college, crawl } = p;
   const at = (deps.now?.() ?? new Date()).toISOString();
   const report = emptyReport(college, "extracted");
+  report.research = crawl.research ?? null;
   report.pagesFetched = crawl.pages.length;
   report.textChars = crawl.pages.reduce((n, pg) => n + pg.chars, 0);
   report.pagesRead = p.shown.length;
@@ -864,6 +1014,8 @@ export async function finishCollege(
 
   const grounded = groundExtraction(answer.raw, p.shown, { collegeName: college.name });
   report.dropped = grounded.dropped;
+  report.quotesRepaired = grounded.quotesRepaired;
+  report.samples = grounded.samples;
   report.featuresFound = grounded.features.length;
   report.opportunitiesFound = grounded.opportunities.length;
 
@@ -925,6 +1077,8 @@ export async function processCollege(college: CollegeInput, deps: FeatureDeps, o
   try {
     prepared = await prepareCollege(college, deps, opts);
   } catch (err) {
+    // The page research spends the same budget as the extraction: its refusal ends the run too.
+    if (isBudgetStop(err)) throw err;
     return { ...emptyReport(college, "failed"), note: err instanceof Error ? err.message.slice(0, 200) : "crawl failed" };
   }
   const { crawl } = prepared;
@@ -934,7 +1088,7 @@ export async function processCollege(college: CollegeInput, deps: FeatureDeps, o
     return { ...emptyReport(college, "blocked"), note };
   }
   if (!crawl.pages.length) {
-    const r = { ...emptyReport(college, "no-pages"), note: `${crawl.candidates} links/sitemap entries, none readable as a topic page` };
+    const r = { ...emptyReport(college, "no-pages"), research: crawl.research ?? null, note: `${crawl.candidates} links/sitemap entries, none readable as a topic page` };
     return { ...r, lowYield: lowYieldReason(r, crawl.homeLinks) };
   }
 
@@ -1068,6 +1222,17 @@ export function formatReport(r: RunReport): string {
       `${r.totals.featuresFound} features (${r.totals.featuresCleared} cleared), ${r.totals.opportunitiesFound} opportunities (${r.totals.inserted} new, ${r.totals.deactivated} deactivated). ` +
       `Tokens: ${r.totals.inputTokens.toLocaleString("en-US")} in, ${r.totals.outputTokens.toLocaleString("en-US")} out.`,
   ];
+  const researched = r.colleges.filter((c) => c.research?.ran);
+  const seeded = r.colleges.filter((c) => c.research?.seeds);
+  const repaired = r.colleges.reduce((n, c) => n + c.quotesRepaired, 0);
+  if (researched.length || seeded.length || repaired) {
+    const sumOf = (f: (x: NonNullable<CollegeReport["research"]>) => number) => r.colleges.reduce((n, c) => n + (c.research ? f(c.research) : 0), 0);
+    lines.push(
+      `Pages: research ran for ${researched.length} colleges and kept ${sumOf((x) => x.found)} pages; ` +
+        `${sumOf((x) => x.seedsRead)} of ${sumOf((x) => x.seeds)} saved pages read (${sumOf((x) => x.seedsMissing)} gone). ` +
+        `${repaired} quotes kept as the page has them.`
+    );
+  }
   if (r.lowYield.length) {
     lines.push("", `Low yield (${r.lowYield.length}), likely JavaScript-rendered or thin; not retried with a browser:`);
     for (const l of r.lowYield) lines.push(`  - ${l.name} (${l.collegeId}): ${l.reason}`);
