@@ -425,7 +425,7 @@ export class HostThrottle {
 
 /** Why a request was not sent. */
 export class CrawlRefusal extends Error {
-  constructor(readonly reason: "robots" | "off-domain") {
+  constructor(readonly reason: "robots" | "off-domain" | "crawl-delay") {
     super(reason === "robots" ? "robots.txt disallows this page" : "the page is off the school's site");
     this.name = "CrawlRefusal";
   }
@@ -454,16 +454,48 @@ export type CrawlResult = {
   stop: "no-website" | "robots" | "crawl-delay" | null;
   /** The pages research found (lib/ingest/pageDiscovery.ts), when the crawl was given any or research ran. */
   research?: SeedReport;
+  /**
+   * Every saved research page the crawl was given that is a readable seed, read this run or not (more than
+   * maxPages may be saved). With the pages read, the college's page set: a stored opportunity on a page in neither
+   * no longer has a page this job reads (collegeFeatures.ts `planOpportunities`).
+   */
+  seedUrls?: string[];
 };
 
 /**
  * What the research-found pages did: whether research ran this time (else they came from `college_page_discovery`),
  * how many it found, how many were read and how many no longer answer (404 or 410), and why research didn't help.
  */
-export type SeedReport = { ran: boolean; found: number; seeds: number; seedsRead: number; seedsMissing: number; note: string | null };
+export type SeedReport = {
+  ran: boolean;
+  found: number;
+  seeds: number;
+  seedsRead: number;
+  seedsMissing: number;
+  /** Seeds tried and not read, by reason (robots, crawl-delay, off-domain, not-found, error, duplicate). */
+  seedsSkipped?: Record<string, number>;
+  /** What the research call cost, when it ran this time. */
+  usage?: ResearchUsage | null;
+  note: string | null;
+};
 
-/** The longest Crawl-delay we wait out; a site asking for more is not read. */
-export const MAX_CRAWL_DELAY_SECONDS = 30;
+/** One college's page research, as spent: tokens, server tool calls, and the model they are priced at. */
+export type ResearchUsage = {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  webSearches: number;
+  webFetches: number;
+};
+
+/**
+ * The longest Crawl-delay we wait out; a host asking for more is not read. 60 s, because Drupal sites often ship
+ * "Crawl-delay: 60" (Duke's trinity.duke.edu and undergraduateresearch.duke.edu do): at 30 s every page research found
+ * there was skipped. A slow host costs a minute a page, and only its own pages wait.
+ */
+export const MAX_CRAWL_DELAY_SECONDS = 60;
 const MAX_ROOT_SITEMAPS = 2;
 const MAX_CHILD_SITEMAPS = 3;
 /** Pages tried past the ones wanted, to stand in for a page that 404s or that robots.txt keeps out. */
@@ -530,7 +562,8 @@ export async function crawlCollege(
   };
   const guard: BeforeRequest = async (url) => {
     onSite(url);
-    const { robots } = await robotsFor(url);
+    const { robots, tooSlow } = await robotsFor(url);
+    if (tooSlow) throw new CrawlRefusal("crawl-delay");
     if (!robotsAllows(robots, url)) throw new CrawlRefusal("robots");
     await deps.throttle.wait(url.hostname);
   };
@@ -602,7 +635,7 @@ export async function crawlCollege(
     seeds.push({ url, topic: seedTopic(url), score: 100 });
     if (seeds.length >= opts.maxPages) break;
   }
-  const seedStats = { read: 0, missing: 0 };
+  const seedStats = { read: 0, missing: 0, skipped: {} as Record<string, number> };
   picks = [...seeds, ...picks.filter((p) => !seedKeys.has(pageKey(p.url) ?? ""))];
 
   // 3. The pages, in order, until enough were read.
@@ -616,6 +649,7 @@ export async function crawlCollege(
       // Two links that redirect to one page are one page.
       if (!key || read.has(key)) {
         skip("duplicate");
+        if (isSeed) seedStats.skipped.duplicate = (seedStats.skipped.duplicate ?? 0) + 1;
         continue;
       }
       read.add(key);
@@ -625,9 +659,16 @@ export async function crawlCollege(
     } catch (err) {
       const reason = reasonOf(err);
       skip(reason);
-      if (isSeed && reason === "not-found") seedStats.missing++;
+      if (isSeed) {
+        if (reason === "not-found") seedStats.missing++;
+        seedStats.skipped[reason] = (seedStats.skipped[reason] ?? 0) + 1;
+      }
     }
   }
-  if (seeds.length) result.research = { ran: false, found: 0, seeds: seeds.length, seedsRead: seedStats.read, seedsMissing: seedStats.missing, note: null };
+  if (seeds.length) {
+    result.research = { ran: false, found: 0, seeds: seeds.length, seedsRead: seedStats.read, seedsMissing: seedStats.missing, seedsSkipped: seedStats.skipped, note: null };
+  }
+  const allSeeds = (opts.seeds ?? []).filter((u) => seedPageOk(u, domain));
+  if (allSeeds.length) result.seedUrls = allSeeds;
   return result;
 }

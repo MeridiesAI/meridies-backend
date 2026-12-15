@@ -17,6 +17,7 @@
  * Needs SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and ANTHROPIC_API_KEY (from .env), and migrations 20261119000001,
  * 20261124000007 and 20261215000001 applied. Model calls spend the "college-features" system budget (1,500 a month) and write ai_runs
  * rows, dry run or not; a run writes one ai_runs summary row (module college-features, input.kind "run-summary").
+ * The report prints each research call's tokens, searches and fetches and an estimated cost (from private.ai_prices).
  * The first run downloads the embedding model (about 130 MB) unless it is a dry run.
  */
 
@@ -72,7 +73,13 @@ if (rediscover && noResearch) {
 
 // After the arguments: importing the job reads the environment (src/env.ts), which fails loudly when it's incomplete.
 const { runCollegeFeaturesJob } = await import("../../src/lib/ingest/collegeFeaturesRun.js");
-const { formatReport } = await import("../../src/lib/ingest/collegeFeatures.js");
+const { formatReport, researchCostText } = await import("../../src/lib/ingest/collegeFeatures.js");
+
+/** Why saved research pages weren't read: ", not read: crawl-delay 4, robots 1". */
+const skipText = (skipped: Record<string, number> | undefined) => {
+  const parts = Object.entries(skipped ?? {}).filter(([k, n]) => n > 0 && k !== "not-found").map(([k, n]) => `${k} ${n}`);
+  return parts.length ? `, not read: ${parts.join(", ")}` : "";
+};
 
 const log = {
   info: (o: object, m?: string) => console.log(m ?? "", o),
@@ -88,11 +95,16 @@ const outcome = await runCollegeFeaturesJob({ collegeIds, limit, dryRun, force, 
   const drops = r.dropped ? Object.entries(r.dropped).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`).join(", ") : "";
   const rs = r.research;
   const research = rs
-    ? ` {${rs.ran ? `research found ${rs.found} pages; ` : ""}${rs.seedsRead}/${rs.seeds} saved pages read${rs.seedsMissing ? `, ${rs.seedsMissing} gone` : ""}${rs.note ? `; ${rs.note}` : ""}}`
+    ? ` {${rs.ran ? `research found ${rs.found} pages; ` : ""}${rs.seedsRead}/${rs.seeds} saved pages read${rs.seedsMissing ? `, ${rs.seedsMissing} gone` : ""}` +
+      `${skipText(rs.seedsSkipped)}${rs.note ? `; ${rs.note}` : ""}${rs.usage ? `; ${researchCostText({ research: rs, researchUsd: null })}` : ""}}`
     : "";
+  const cleanup =
+    r.switchedOffByName || r.pageGone || r.pagesReattached
+      ? ` <${[r.switchedOffByName ? `${r.switchedOffByName} switched off by name` : "", r.pageGone ? `${r.pageGone} missed (page gone)` : "", r.pagesReattached ? `${r.pagesReattached} moved to the page holding their quote` : ""].filter(Boolean).join(", ")}>`
+      : "";
   console.log(
     `  ${r.status.padEnd(10)} ${r.name}: ${r.pagesFetched} pages, ${r.featuresFound} features${r.featuresCleared ? ` (${r.featuresCleared} cleared)` : ""}, ${r.opportunitiesFound} opportunities` +
-      `${r.quotesRepaired ? `, ${r.quotesRepaired} quotes kept as the page has them` : ""}${r.note ? ` (${r.note})` : ""}${research}${drops ? ` [dropped: ${drops}]` : ""}`
+      `${r.quotesRepaired ? `, ${r.quotesRepaired} quotes kept as the page has them` : ""}${r.note ? ` (${r.note})` : ""}${research}${cleanup}${drops ? ` [dropped: ${drops}]` : ""}`
   );
   for (const x of r.samples) console.log(`      ${x.reason}: ${x.item || "-"}${x.quote ? ` "${x.quote}"` : ""}`);
 });

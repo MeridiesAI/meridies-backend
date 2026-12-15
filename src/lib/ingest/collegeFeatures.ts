@@ -18,8 +18,9 @@
  *              `nearQuote`, so a stored quote is always the page's text) and be more than a heading (`quoteIsHeading`); a feature's quote
  *              must hold that feature's topic words (`quoteIsOnTopic`); an opportunity must be for undergraduates
  *              (the model's `audience`, and `nameIsNotUndergraduate`: graduate and professional schools, single
- *              courses, faculty programs, K-12 and the public), not a category label (`nameIsCategoryLabel`) or an outside
- *              award the college only advises on (`nameIsExternalAward`), its name must be on that page, and its quote must
+ *              courses, faculty programs, K-12 and the public), not a category label (`nameIsCategoryLabel`), an outside
+ *              award the college only advises on (`nameIsExternalAward`) or campus life (`nameIsCampusLife`), its name
+ *              must be on that page (`nameIsOnPage`: with its abbreviation, either order), and its quote must
  *              name it (`quoteNamesOpportunity`) and say more than its name (`quoteIsOnlyName`: a directory listing
  *              isn't evidence of what it offers); its description may hold no figure the page doesn't. Anything
  *              else is dropped and counted (with a sample or two for the report). The call runs at temperature 0
@@ -27,8 +28,9 @@
  *   5. store   upsert the features; delete a stored feature whose source page was read and didn't confirm it
  *              (`planFeatures`). Match opportunities to the college's rows by normalized name: seen -> updated
  *              and `last_seen_at`; new -> inserted; not seen although its source page was read -> `missed_runs` + 1,
- *              and the second miss in a row sets `active = false`; judged not for undergraduates -> `active = false`
- *              at once. Each new or changed opportunity is embedded
+ *              and the second miss in a row sets `active = false`; the same for a row whose page left the college's
+ *              page set (`pageSetOf`); a name that fails a rule (this run's or a stored row's, `storedVerdicts`) ->
+ *              `active = false` at once, also for a college whose pages didn't change. Each new or changed opportunity is embedded
  *              ("name: description", lib/embeddings.ts) in batches. The pages' hashes are written last, so a run
  *              that fails part way reads the pages again next time.
  *
@@ -48,7 +50,7 @@ import {
   type CoreFeatureKey,
   type OpportunityCategoryKey,
 } from "../listContract.js";
-import { pageKey, type CrawlResult, type CrawledPage } from "./siteCrawl.js";
+import { MAX_CRAWL_DELAY_SECONDS, pageKey, type CrawlResult, type CrawledPage } from "./siteCrawl.js";
 
 // ---- Limits ----------------------------------------------------------------------------------
 
@@ -159,6 +161,8 @@ export const EXTRACTION_SYSTEM = [
   "- programs for K-12 or high school students (pre-college and summer programs for high schoolers), teachers, or the general public, including public venues such as museums, gardens, science centers and observatories, unless the page describes something undergraduates do there (an internship, a research program, a course of study);",
   "- offices such as the registrar, events and news stories;",
   '- national or outside awards and fellowships the college only advises students on (Fulbright, Rhodes, Marshall, Truman, Goldwater, James Madison and the like): they are not the college\'s own program;',
+  "- fellowships, residencies, prizes and programs run by an outside organization (a nonprofit, a foundation, a company, another university) that the page only lists, links to or partners with: name the college's own program instead, if the page describes one;",
+  "- campus life that is not an academic or career opportunity: housing and residence halls, living-learning communities, orientation and centers for new students, dining, clubs and student organizations;",
   '- a section heading or category label that groups several units ("Institutes, Initiatives and Centers", "Research Programs"): name the units it lists instead, if their pages describe them.',
   "Categories:",
   ...categoryLines,
@@ -250,6 +254,8 @@ export type Dropped = {
   categoryLabel: number;
   /** A national or outside award the college only advises on (Fulbright, Rhodes, James Madison...). */
   externalAward: number;
+  /** Campus life that isn't an opportunity: living-learning communities, housing, orientation, new-student centers. */
+  campusLife: number;
   invalid: number;
   duplicate: number;
 };
@@ -264,6 +270,8 @@ export type Grounded = {
   notForUndergraduates: string[];
   /** Quotes the model wrote nearly but not exactly as the page has them, kept as the page's own words (`nearQuote`). */
   quotesRepaired: number;
+  /** Items citing a page not read this run, moved to the one page read this run that holds their quote. */
+  pagesReattached: number;
   /** Up to SAMPLES_PER_REASON dropped items per reason: what it was and the start of its quote, for the yield report. */
   samples: DropSample[];
 };
@@ -326,6 +334,17 @@ function acronyms(words: string[]): string[] {
  * page lists names; a description written from one is the model's guess.
  */
 export function quoteIsOnlyName(quote: string, name: string): boolean {
+  const split = splitAbbreviation(name);
+  if (split) {
+    const q = opportunityKey(quote);
+    const full = opportunityKey(split.full);
+    const abbr = opportunityKey(split.abbr);
+    if (q === full || q === `${full} ${abbr}` || q === `${abbr} ${full}` || q === abbr) return true;
+  }
+  return nameOnly(quote, name);
+}
+
+function nameOnly(quote: string, name: string): boolean {
   const q = opportunityKey(quote);
   const n = opportunityKey(name);
   if (!n || q === n) return true;
@@ -471,11 +490,88 @@ const EXTERNAL_AWARDS = [
   "schwarzman", "udall", "boren", "gilman", "james madison", "mitchell scholarship", "churchill scholarship",
   "critical language scholarship", "hertz", "soros", "knight hennessy", "beinecke", "pickering", "rangel",
   "luce scholars", "national science foundation graduate", "nsf graduate", "nsf grfp", "fulbright hays",
+  // Outside organizations' own fellowships, seen on a college's page (Mizna is a Minneapolis arts nonprofit).
+  "mizna",
 ];
 export function nameIsExternalAward(name: string, collegeName?: string): boolean {
   const spaced = ` ${opportunityKey(name)} `;
   const college = collegeName ? ` ${opportunityKey(collegeName)} ` : "";
   return EXTERNAL_AWARDS.some((a) => spaced.includes(` ${a} `) && !college.includes(` ${a.split(" ")[0]} `));
+}
+
+/**
+ * Campus life a folded name says for certain is not an academic or career opportunity: living-learning communities,
+ * residence halls, orientation, and a center or office for new students ("Tatkon Center for New Students"). Only
+ * these phrases: "Residential College" programs, first-year seminars and "learning communities" without "living" are
+ * left to the prompt, since some are real academic programs. A name holding "research", "honors", "fellowship",
+ * "scholars" or "internship" is never caught.
+ */
+const CAMPUS_LIFE_NAME = / (?:living (?:and )?learning communit(?:y|ies)|residence halls?|residential life|housing|dining|orientation|for new students|new student (?:center|programs?|services|office)|student (?:clubs|organizations))(?![a-z])/;
+const OPPORTUNITY_WORDS = / (?:research|honou?rs|fellowships?|scholars?|internships?|co ?ops?) /;
+export function nameIsCampusLife(name: string): boolean {
+  const spaced = ` ${opportunityKey(name)} `;
+  return CAMPUS_LIFE_NAME.test(spaced) && !OPPORTUNITY_WORDS.test(spaced);
+}
+
+/** Why a name alone says a stored row is not one of this college's undergraduate programs, or null. */
+export type NameVerdict = "notUndergraduate" | "categoryLabel" | "externalAward" | "campusLife";
+export function nameVerdict(name: string, collegeName?: string): NameVerdict | null {
+  if (nameIsNotUndergraduate(name, collegeName)) return "notUndergraduate";
+  if (nameIsCategoryLabel(name)) return "categoryLabel";
+  if (nameIsExternalAward(name, collegeName)) return "externalAward";
+  if (nameIsCampusLife(name)) return "campusLife";
+  return null;
+}
+
+/**
+ * A name written with its abbreviation, split into the two: "Summer Undergraduate Research Apprenticeship (SURA)",
+ * "SURA (Summer ...)", "SURA: Summer ...", "Summer ... - SURA". The abbreviation is one word of 2-10 letters or digits
+ * with at least two capitals; the full form has at least two words. Null for any other name.
+ */
+export function splitAbbreviation(name: string): { full: string; abbr: string } | null {
+  const n = clean(name);
+  if (n.length > MAX_NAME_CHARS) return null;
+  const ABBR = "([A-Za-z0-9&]{2,10})";
+  const forms: Array<[RegExp, "full-abbr" | "abbr-full"]> = [
+    [new RegExp(`^(.+?)\\s*\\(\\s*${ABBR}\\s*\\)$`), "full-abbr"],
+    [new RegExp(`^${ABBR}\\s*\\(\\s*(.+?)\\s*\\)$`), "abbr-full"],
+    [new RegExp(`^${ABBR}\\s*[:\u2013\u2014-]\\s*(.+)$`), "abbr-full"],
+    [new RegExp(`^(.+?)\\s+[:\u2013\u2014-]\\s*${ABBR}$`), "full-abbr"],
+  ];
+  for (const [re, order] of forms) {
+    const m = re.exec(n);
+    if (!m) continue;
+    const [full, abbr] = order === "full-abbr" ? [m[1]!, m[2]!] : [m[2]!, m[1]!];
+    if ((abbr.match(/[A-Z]/g) ?? []).length < 2 || abbr !== abbr.replace(/[a-z]{3,}/g, "")) continue;
+    if (clean(full).split(" ").length < 2) continue;
+    return { full: clean(full), abbr };
+  }
+  return null;
+}
+
+/** How far apart (folded characters) a full name and its abbreviation may sit on a page and still be one mention. */
+const ABBR_NEAR_CHARS = 60;
+
+/**
+ * Whether an opportunity's name is on the page: as written, or, for a name with its abbreviation, the full form and
+ * the abbreviation (a whole word) within ABBR_NEAR_CHARS of each other, in either order or format. The page says
+ * "SURA: Summer Undergraduate Research Apprenticeship -"; the model writes "Summer Undergraduate Research
+ * Apprenticeship (SURA)". `hay` is the page folded by normalizeForQuote.
+ */
+export function nameIsOnPage(name: string, hay: string): boolean {
+  if (hay.includes(normalizeForQuote(name))) return true;
+  const split = splitAbbreviation(name);
+  if (!split) return false;
+  const full = normalizeForQuote(split.full);
+  const abbr = normalizeForQuote(split.abbr);
+  const abbrAt = new RegExp(`(?<![\\p{L}\\p{N}])${abbr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu");
+  for (let at = hay.indexOf(full); at >= 0; at = hay.indexOf(full, at + 1)) {
+    const from = Math.max(0, at - ABBR_NEAR_CHARS - abbr.length);
+    const window = hay.slice(from, at + full.length + ABBR_NEAR_CHARS + abbr.length);
+    abbrAt.lastIndex = 0;
+    if (abbrAt.test(window)) return true;
+  }
+  return false;
 }
 
 /** Near-verbatim quotes: at least this many words, this share of them in order in one passage of the page. */
@@ -581,10 +677,11 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
     offTopic: 0,
     categoryLabel: 0,
     externalAward: 0,
+    campusLife: 0,
     invalid: 0,
     duplicate: 0,
   };
-  const out: Grounded = { features: [], opportunities: [], dropped, notForUndergraduates: [], quotesRepaired: 0, samples: [] };
+  const out: Grounded = { features: [], opportunities: [], dropped, notForUndergraduates: [], quotesRepaired: 0, pagesReattached: 0, samples: [] };
   if (!isRecord(raw)) return out;
   /** Count a drop, and keep its first few as samples: what it was and the start of what it quoted. */
   const drop = (reason: keyof Dropped, item: unknown, quote?: unknown) => {
@@ -607,10 +704,16 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
    * quote (`nearQuote`). Counts the drop otherwise.
    */
   const cited = (item: Record<string, unknown>, label: unknown): { url: string; hay: string; quote: string } | null => {
-    const page = typeof item.source_url === "string" ? byKey.get(pageKey(item.source_url.trim()) ?? "") : undefined;
+    let page = typeof item.source_url === "string" ? byKey.get(pageKey(item.source_url.trim()) ?? "") : undefined;
     if (!page) {
-      drop("unknownPage", label, item.quote);
-      return null;
+      // A page id the model got wrong: when exactly one page read this run holds the quote verbatim, that is its page.
+      const holders = [...byKey.values()].filter((pg) => quoteIsOn(item.quote, pg.hay));
+      if (holders.length !== 1) {
+        drop("unknownPage", label, item.quote);
+        return null;
+      }
+      page = holders[0]!;
+      out.pagesReattached++;
     }
     if (quoteIsOn(item.quote, page.hay)) return { url: page.url, hay: page.hay, quote: clean(item.quote).slice(0, MAX_QUOTE_CHARS) };
     const near = typeof item.quote === "string" ? nearQuote(item.quote, page.text) : null;
@@ -678,7 +781,7 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
       }
       const page = cited(o, name);
       if (!page) continue;
-      if (!page.hay.includes(normalizeForQuote(name))) {
+      if (!nameIsOnPage(name, page.hay)) {
         drop("nameNotOnPage", name, page.quote);
         continue;
       }
@@ -700,6 +803,11 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
       }
       if (nameIsExternalAward(name, opts.collegeName)) {
         drop("externalAward", name, page.quote);
+        out.notForUndergraduates.push(name);
+        continue;
+      }
+      if (nameIsCampusLife(name)) {
+        drop("campusLife", name, page.quote);
         out.notForUndergraduates.push(name);
         continue;
       }
@@ -754,8 +862,29 @@ export type ExistingOpportunity = {
 export type OpportunityPlan = {
   inserts: GroundedOpportunity[];
   seen: Array<{ id: string; found: GroundedOpportunity; reembed: boolean }>;
-  missed: Array<{ id: string; missedRuns: number; deactivate: boolean }>;
+  /**
+   * `why`: "verdict" (its name fails a rule: off at once), "read" (its page was read and it wasn't there), "gone"
+   * (its page is no longer one this job reads for the college).
+   */
+  missed: Array<{ id: string; missedRuns: number; deactivate: boolean; why: "verdict" | "read" | "gone" }>;
 };
+
+/**
+ * The college's page set this run: every page the crawl read and every saved research page it was given (read or
+ * not). Null when the crawl read too few pages to trust its absence as a verdict (a site having a bad day), so no
+ * row is aged out for its page being gone.
+ */
+export const MIN_PAGES_FOR_GONE = 5;
+export function pageSetOf(crawl: Pick<CrawlResult, "pages" | "seedUrls">): Set<string> | null {
+  if (crawl.pages.length < MIN_PAGES_FOR_GONE) return null;
+  const keys = [...crawl.pages.map((p) => p.url), ...(crawl.seedUrls ?? [])].map((u) => pageKey(u)).filter((k): k is string => Boolean(k));
+  return new Set(keys);
+}
+
+/** The names of stored active rows whose name fails a rule now (`nameVerdict`): rows from before the rule existed. */
+export function storedVerdicts(existing: ExistingOpportunity[], collegeName?: string): string[] {
+  return existing.filter((e) => e.active && nameVerdict(e.name, collegeName)).map((e) => e.name);
+}
 
 /** What an opportunity is embedded as, and what its content_hash is a hash of. */
 export function embeddingText(o: { name: string; description: string | null }): string {
@@ -771,16 +900,20 @@ export const embeddingHash = (o: { name: string; description: string | null }) =
  *           when its text changed or it has no embedding.
  *   insert  no row with that key.
  *   missed  an active row not found, whose source page the model read this run: one more miss, and inactive at
- *           MISSES_TO_DEACTIVATE. A row whose page wasn't read (unchanged, or not fetched) isn't touched: the run
- *           can't tell whether it is still there. An active row the run judged not for undergraduates
- *           (`notForUndergraduates`, from groundExtraction) goes inactive at once, whatever page it was on: that is a
- *           verdict on what it is, not on whether one reading mentioned it.
+ *           MISSES_TO_DEACTIVATE. So is one whose source page is no longer in the college's page set (`pageSet`,
+ *           from `pageSetOf`: neither read by this crawl nor a saved research page), since no later run would read
+ *           it. A row whose page is in the set but wasn't sent to the model (unchanged) isn't touched: the run
+ *           can't tell whether it is still there. An active row whose name was judged not a program for this
+ *           college's undergraduates (`notForUndergraduates`: groundExtraction's verdicts and `storedVerdicts`) goes
+ *           inactive at once, whatever page it was on: that is a verdict on what it is, not on whether one reading
+ *           mentioned it.
  */
 export function planOpportunities(
   existing: ExistingOpportunity[],
   found: GroundedOpportunity[],
   readPageKeys: Set<string>,
-  notForUndergraduates: string[] = []
+  notForUndergraduates: string[] = [],
+  pageSet: Set<string> | null = null
 ): OpportunityPlan {
   const byKey = new Map<string, ExistingOpportunity>();
   for (const e of existing) {
@@ -804,14 +937,16 @@ export function planOpportunities(
   for (const e of existing) {
     if (matched.has(e.id) || !e.active) continue;
     if (rejected.has(opportunityKey(e.name))) {
-      plan.missed.push({ id: e.id, missedRuns: Math.max(e.missed_runs + 1, MISSES_TO_DEACTIVATE), deactivate: true });
+      plan.missed.push({ id: e.id, missedRuns: Math.max(e.missed_runs + 1, MISSES_TO_DEACTIVATE), deactivate: true, why: "verdict" });
       continue;
     }
     if (!e.source_url) continue;
     const k = pageKey(e.source_url);
-    if (!k || !readPageKeys.has(k)) continue;
+    if (!k) continue;
+    const why = readPageKeys.has(k) ? "read" : pageSet && !pageSet.has(k) ? "gone" : null;
+    if (!why) continue;
     const missedRuns = e.missed_runs + 1;
-    plan.missed.push({ id: e.id, missedRuns, deactivate: missedRuns >= MISSES_TO_DEACTIVATE });
+    plan.missed.push({ id: e.id, missedRuns, deactivate: missedRuns >= MISSES_TO_DEACTIVATE, why });
   }
   return plan;
 }
@@ -892,12 +1027,21 @@ export type CollegeReport = {
   dropped: Dropped | null;
   /** Quotes kept as the page's own words for a passage the model quoted nearly verbatim. */
   quotesRepaired: number;
+  /** Items moved from a page id the model got wrong to the one page read this run that holds their quote. */
+  pagesReattached: number;
+  /** Stored rows switched off because their name fails a rule (`nameVerdict`), this run's extraction or not. */
+  switchedOffByName: number;
+  /** Stored rows counted missed because their page left the college's page set (`pageSetOf`). */
+  pageGone: number;
   /** A few dropped items per reason, for reading a thin result rather than guessing at it. */
   samples: DropSample[];
   /** What the saved or freshly researched pages did for this college (lib/ingest/pageDiscovery.ts); null without any. */
   research: CrawlResult["research"] | null;
   inputTokens: number;
   outputTokens: number;
+  /** Estimated dollars, from `private.ai_prices` (`addCosts`); null when no price was read or nothing ran. */
+  researchUsd: number | null;
+  extractionUsd: number | null;
   /** Why a site looks thin (likely drawn by JavaScript), or null. */
   lowYield: string | null;
   note: string | null;
@@ -943,10 +1087,15 @@ function emptyReport(c: CollegeInput, status: CollegeStatus): CollegeReport {
     embedded: 0,
     dropped: null,
     quotesRepaired: 0,
+    pagesReattached: 0,
+    switchedOffByName: 0,
+    pageGone: 0,
     samples: [],
     research: null,
     inputTokens: 0,
     outputTokens: 0,
+    researchUsd: null,
+    extractionUsd: null,
     lowYield: null,
     note: null,
   };
@@ -994,13 +1143,31 @@ export async function finishCollege(
   report.outputTokens = answer?.usage?.outputTokens ?? 0;
   const allPages: PageWrite[] = crawl.pages.map((pg) => ({ url: pg.url, hash: pg.hash, chars: pg.chars }));
 
+  const pageSet = pageSetOf(crawl);
+  /** What the plan did to stored rows, in the report. */
+  const countMissed = (plan: OpportunityPlan) => {
+    report.missed = plan.missed.length;
+    report.deactivated = plan.missed.filter((m) => m.deactivate).length;
+    report.switchedOffByName = plan.missed.filter((m) => m.why === "verdict").length;
+    report.pageGone = plan.missed.filter((m) => m.why === "gone").length;
+  };
+
   if (!p.request || !answer) {
     // Nothing to read: no page changed, or the ones that did have almost no text. The hashes are kept either way,
-    // so a thin page isn't fetched into a model call until its words change.
+    // so a thin page isn't fetched into a model call until its words change. Stored rows are still checked against
+    // the name rules and the page set, so a rule change or a new page list cleans up without a forced re-read.
     report.status = p.changed.length ? "no-pages" : "unchanged";
     report.note = p.changed.length ? "the changed pages had almost no text" : "no page changed since the last run";
-    if (!opts.dryRun) await deps.store.touchPages(college.id, allPages, at);
+    const existing = await deps.store.opportunities(college.id);
+    const plan = planOpportunities(existing, [], new Set(), storedVerdicts(existing, college.name), pageSet);
+    countMissed(plan);
     report.lowYield = lowYieldReason(report, crawl.homeLinks);
+    if (opts.dryRun) return report;
+    if (plan.missed.length) {
+      await deps.store.save(college.id, { at, features: [], clearedFeatures: [], inserts: [], seen: [], missed: plan.missed, pages: allPages });
+    } else {
+      await deps.store.touchPages(college.id, allPages, at);
+    }
     return report;
   }
 
@@ -1015,6 +1182,7 @@ export async function finishCollege(
   const grounded = groundExtraction(answer.raw, p.shown, { collegeName: college.name });
   report.dropped = grounded.dropped;
   report.quotesRepaired = grounded.quotesRepaired;
+  report.pagesReattached = grounded.pagesReattached;
   report.samples = grounded.samples;
   report.featuresFound = grounded.features.length;
   report.opportunitiesFound = grounded.opportunities.length;
@@ -1023,11 +1191,11 @@ export async function finishCollege(
   const readKeys = new Set(p.shown.map((s) => pageKey(s.url)).filter((k): k is string => Boolean(k)));
   const clearedFeatures = planFeatures(await deps.store.features(college.id), grounded.features, readKeys);
   report.featuresCleared = clearedFeatures.length;
-  const plan = planOpportunities(existing, grounded.opportunities, readKeys, grounded.notForUndergraduates);
+  const verdicts = [...grounded.notForUndergraduates, ...storedVerdicts(existing, college.name)];
+  const plan = planOpportunities(existing, grounded.opportunities, readKeys, verdicts, pageSet);
   report.inserted = plan.inserts.length;
   report.seen = plan.seen.length;
-  report.missed = plan.missed.length;
-  report.deactivated = plan.missed.filter((m) => m.deactivate).length;
+  countMissed(plan);
   report.lowYield = lowYieldReason(report, crawl.homeLinks);
   if (opts.dryRun) return report;
 
@@ -1084,7 +1252,7 @@ export async function processCollege(college: CollegeInput, deps: FeatureDeps, o
   const { crawl } = prepared;
   if (crawl.stop === "no-website") return { ...emptyReport(college, "no-website"), note: "no website on file" };
   if (crawl.stop === "robots" || crawl.stop === "crawl-delay") {
-    const note = crawl.stop === "crawl-delay" ? "robots.txt asks for a crawl delay over 30 s" : crawl.robots === "unreadable" ? "robots.txt couldn't be read" : "robots.txt disallows the site";
+    const note = crawl.stop === "crawl-delay" ? `robots.txt asks for a crawl delay over ${MAX_CRAWL_DELAY_SECONDS} s` : crawl.robots === "unreadable" ? "robots.txt couldn't be read" : "robots.txt disallows the site";
     return { ...emptyReport(college, "blocked"), note };
   }
   if (!crawl.pages.length) {
@@ -1133,6 +1301,15 @@ export type RunReport = {
     deactivated: number;
     inputTokens: number;
     outputTokens: number;
+    /** The page research calls this run (only colleges researched this time). */
+    researchCalls: number;
+    researchInputTokens: number;
+    researchOutputTokens: number;
+    webSearches: number;
+    webFetches: number;
+    /** Estimated dollars (`addCosts`), null until priced. */
+    researchUsd: number | null;
+    extractionUsd: number | null;
   };
   lowYield: Array<{ collegeId: string; name: string; reason: string }>;
   /** Set when the run ended early: the AI budget, or the model failing again and again. */
@@ -1199,10 +1376,59 @@ export async function runCollegeFeatures(
       deactivated: sum((r) => r.deactivated),
       inputTokens: sum((r) => r.inputTokens),
       outputTokens: sum((r) => r.outputTokens),
+      researchCalls: reports.filter((r) => r.research?.usage).length,
+      researchInputTokens: sum((r) => r.research?.usage?.inputTokens ?? 0),
+      researchOutputTokens: sum((r) => r.research?.usage?.outputTokens ?? 0),
+      webSearches: sum((r) => r.research?.usage?.webSearches ?? 0),
+      webFetches: sum((r) => r.research?.usage?.webFetches ?? 0),
+      researchUsd: null,
+      extractionUsd: null,
     },
     lowYield: reports.filter((r) => r.lowYield).map((r) => ({ collegeId: r.collegeId, name: r.name, reason: r.lowYield! })),
     stoppedBy,
   };
+}
+
+/** Dollars for a call's usage at a model's price, or null when the model has no price. */
+export type PriceOf = (model: string, usage: { input: number; output: number; cacheRead: number; cacheWrite: number; webSearches?: number }) => number | null;
+
+/**
+ * Each college's research and extraction priced (`price`, from `private.ai_prices` in collegeFeaturesRun.ts), and
+ * the run's totals. A cost is an estimate: the budget's own price table, not the invoice.
+ */
+export function addCosts(report: RunReport, price: PriceOf): RunReport {
+  const round = (n: number) => Math.round(n * 10_000) / 10_000;
+  let research: number | null = null;
+  let extraction: number | null = null;
+  const colleges = report.colleges.map((c) => {
+    const u = c.research?.usage;
+    const r = u
+      ? price(u.model, { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cacheReadTokens, cacheWrite: u.cacheWriteTokens, webSearches: u.webSearches })
+      : null;
+    const e = c.inputTokens + c.outputTokens > 0 ? price(report.model, { input: c.inputTokens, output: c.outputTokens, cacheRead: 0, cacheWrite: 0 }) : null;
+    if (r !== null) research = (research ?? 0) + r;
+    if (e !== null) extraction = (extraction ?? 0) + e;
+    return { ...c, researchUsd: r === null ? null : round(r), extractionUsd: e === null ? null : round(e) };
+  });
+  const r2 = research as number | null;
+  const e2 = extraction as number | null;
+  return {
+    ...report,
+    colleges,
+    totals: { ...report.totals, researchUsd: r2 === null ? null : round(r2), extractionUsd: e2 === null ? null : round(e2) },
+  };
+}
+
+const usd = (n: number | null) => (n === null ? "unpriced" : `$${n.toFixed(n < 1 ? 3 : 2)}`);
+
+/** One college's research cost as a short phrase, or "" when research didn't run for it this time. */
+export function researchCostText(c: Pick<CollegeReport, "research" | "researchUsd">): string {
+  const u = c.research?.usage;
+  if (!u) return "";
+  return (
+    `research ${u.inputTokens.toLocaleString("en-US")} in / ${u.outputTokens.toLocaleString("en-US")} out tokens, ` +
+    `${u.webSearches} searches, ${u.webFetches} fetches${c.researchUsd !== null ? `, about ${usd(c.researchUsd)}` : ""}`
+  );
 }
 
 /** The yield report as plain text for stdout: one line per college, the totals, then the low-yield list. */
@@ -1233,6 +1459,19 @@ export function formatReport(r: RunReport): string {
         `${repaired} quotes kept as the page has them.`
     );
   }
+  const t = r.totals;
+  if (t.researchCalls) {
+    lines.push(
+      `Research cost: ${t.researchCalls} calls, ${t.researchInputTokens.toLocaleString("en-US")} in / ${t.researchOutputTokens.toLocaleString("en-US")} out tokens, ` +
+        `${t.webSearches} web searches, ${t.webFetches} fetches, about ${usd(t.researchUsd)} (${usd(t.researchUsd === null ? null : t.researchUsd / t.researchCalls)} a college). ` +
+        `Extraction about ${usd(t.extractionUsd)}.`
+    );
+  } else if (t.extractionUsd !== null) {
+    lines.push(`No page research this run. Extraction about ${usd(t.extractionUsd)}.`);
+  }
+  const named = r.colleges.reduce((n, c) => n + c.switchedOffByName, 0);
+  const gone = r.colleges.reduce((n, c) => n + c.pageGone, 0);
+  if (named || gone) lines.push(`Stored programs: ${named} switched off by the name rules, ${gone} counted missed because their page left the page set.`);
   if (r.lowYield.length) {
     lines.push("", `Low yield (${r.lowYield.length}), likely JavaScript-rendered or thin; not retried with a browser:`);
     for (const l of r.lowYield) lines.push(`  - ${l.name} (${l.collegeId}): ${l.reason}`);

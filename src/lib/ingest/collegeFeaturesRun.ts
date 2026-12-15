@@ -17,13 +17,16 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { hasAnthropic } from "../../env.js";
 import { FAST_MODEL, runSystemResearch, runSystemStructured } from "../anthropic.js";
 import { DISCOVERY_MODEL } from "../eventsDiscovery.js";
+import { priceTableFrom, spendUsd } from "../aiPricing.js";
 import { embed } from "../embeddings.js";
 import { fetchCrawlFile, fetchSitePage } from "../links.js";
 import { topRosterColleges } from "../rosterColleges.js";
 import { serviceClient } from "../supabase.js";
 import {
+  addCosts,
   MAX_PAGES,
   runCollegeFeatures,
+  type PriceOf,
   type CollegeInput,
   type CollegeReport,
   type ExtractCall,
@@ -165,6 +168,25 @@ export function supabaseFeatureStore(svc: SupabaseClient): FeatureStore {
   };
 }
 
+/** Prices from `private.ai_prices` (the budget's table), or null when they can't be read: the report says "unpriced". */
+async function loadPrices(svc: SupabaseClient, log: Log): Promise<PriceOf | null> {
+  try {
+    const { data, error } = await svc.rpc("ai_budget_prices", {});
+    if (error) throw new Error(error.message);
+    const table = priceTableFrom((data as unknown[]) ?? []);
+    return (model, usage) => {
+      try {
+        return spendUsd(table, model, usage);
+      } catch {
+        return null;
+      }
+    };
+  } catch (err) {
+    log.warn({ err: err instanceof Error ? err.message : "failed" }, "college features: prices unreadable; costs unpriced");
+    return null;
+  }
+}
+
 /** Both tables and the missed_runs column are there: null, else the migrations to apply. */
 async function missingSchema(svc: SupabaseClient): Promise<string | null> {
   const pages = await svc.from("college_source_pages").select("college_id").limit(0);
@@ -264,6 +286,11 @@ async function writeSummary(
     deactivated: c.deactivated,
     inputTokens: c.inputTokens,
     outputTokens: c.outputTokens,
+    researchUsd: c.researchUsd,
+    extractionUsd: c.extractionUsd,
+    pagesReattached: c.pagesReattached,
+    switchedOffByName: c.switchedOffByName,
+    pageGone: c.pageGone,
     research: c.research,
     quotesRepaired: c.quotesRepaired,
     samples: c.samples,
@@ -335,7 +362,7 @@ export async function runCollegeFeaturesJob(
     }
 
     const throttle = new HostThrottle();
-    const report = await runCollegeFeatures(
+    const ran = await runCollegeFeatures(
       colleges,
       {
         store: supabaseFeatureStore(svc),
@@ -379,6 +406,8 @@ export async function runCollegeFeaturesJob(
       },
       { dryRun: opts.dryRun, force: opts.force, concurrency: opts.concurrency, onCollege }
     );
+    const price = await loadPrices(svc, log);
+    const report = price ? addCosts(ran, price) : ran;
     await writeSummary(svc, report, opts.collegeIds?.length ? "ids" : "roster", opts, log);
     return { ok: true, report, missing };
   } finally {
