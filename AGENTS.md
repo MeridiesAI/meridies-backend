@@ -750,7 +750,9 @@ forget it.
   minutes) and `/internal/invoice-reminders/dispatch` (hourly) send them (`lib/invoiceDispatch.ts`: claimed first, the
   counselor still approved and able to bill, amounts planned again, 100 a day). Contracts (`routes/contracts.ts`): a
   private `contracts` bucket, `contract_files`, attached with `agreement: { contractId }`: the database writes the
-  agreement's text from the file, SHA-256 included. The card fee is dark behind `INVOICE_CARD_FEE_ENABLED`. Texting an
+  agreement's text from the file, SHA-256 included. Only the API inserts `contract_files` (service role, after hashing
+  the stored bytes; clients have no INSERT and a trigger refuses one, `20261216000012`, bug sweep C3), so the hash a
+  family accepts is always the file's. The card fee is dark behind `INVOICE_CARD_FEE_ENABLED`. Texting an
   invoice needs the counselor's own number (409 `texting_unavailable`). Not in `REQUIRED_SCHEMA`; each part degrades
   without its file. Tests: `test/unit/invoice-*.test.ts`, `contracts.test.ts`, `test/integration/invoice-composer`,
   `invoice-drafts`, `contracts`.

@@ -11,7 +11,9 @@
  * archives. The bucket is private with no client policy: the API signs an upload URL for an object it named in
  * the practice's own folder (the service client does that only after those checks), reads the object back
  * before registering it (size, the type its BYTES show, and the SHA-256) and removes a file that isn't a real
- * PDF or DOCX. Attaching a contract to an invoice is `agreement: { contractId }` on the invoice routes.
+ * PDF or DOCX. The row is inserted with the service role too (clients have no INSERT, 20261216000012), so the
+ * recorded SHA-256 is always the stored file's. Attaching a contract to an invoice is `agreement: { contractId }`
+ * on the invoice routes.
  * Without the migration: 503 `contracts_unavailable`.
  */
 
@@ -133,7 +135,11 @@ export default async function contractRoutes(app: FastifyInstance) {
       await remove();
       throw badRequest("That file isn't a PDF or Word (.docx) document");
     }
-    const { data, error } = await request.db
+    // Written with the service role: clients have no INSERT on contract_files (20261216000012), so the size, type and
+    // SHA-256 recorded are always the ones computed above from the stored bytes, never a caller's. Every check the
+    // insert policy made is made here: an approved counselor (authenticate), admin of this practice (loadWorkspace),
+    // a path in the practice's own folder (ownContractPath), created_by = the caller.
+    const { data, error } = await svc
       .from("contract_files")
       .insert({
         firm_id: ws.firmId,
