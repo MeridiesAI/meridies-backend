@@ -59,7 +59,7 @@ import {
   type CrawlResult,
   type CrawledPage,
 } from "../../src/lib/ingest/siteCrawl.js";
-import { extractLinks, extractMainText, linkError, type SitePage } from "../../src/lib/links.js";
+import { extractLinks, extractMainText, linkError, statusError, type SitePage } from "../../src/lib/links.js";
 import { CORE_FEATURE_KEYS, type CoreFeatureKey } from "../../src/lib/listContract.js";
 import { BUDGET_MS, CAP_BUDGET_MS, elapsed } from "./regex-dos-helpers.js";
 
@@ -1619,4 +1619,19 @@ test("a hyphenated abbreviation splits, and Duke's TRI-PATH is on its page", () 
   assert.ok(nameIsOnPage("TRInity PATHways to Research Program (TRI-PATH)", hay(duke)));
   // "TRI" alone, as a word inside "TRI-PATH", is not the abbreviation "TRI-PAT".
   assert.ok(!nameIsOnPage("TRInity PATHways to Research Program (TRI-PAT)", hay(duke)));
+});
+
+test("robots.txt answered with a 4xx other than 401/403/429 counts as missing (Amherst's 405); a 5xx or a refusal still blocks", async () => {
+  const withStatus = (status: number) =>
+    crawlCollege("https://www.example.edu", fakeSite({ robots: () => { throw statusError(status); } }).deps, { maxPages: 10 });
+  for (const status of [400, 405, 418]) {
+    const r = await withStatus(status);
+    assert.equal(r.robots, "missing", String(status));
+    assert.ok(r.pages.length > 0, String(status));
+  }
+  for (const status of [401, 403, 429, 500, 503]) {
+    const r = await withStatus(status);
+    assert.equal(r.robots, "unreadable", String(status));
+    assert.equal(r.stop, "robots", String(status));
+  }
 });

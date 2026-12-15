@@ -23,6 +23,7 @@ import { onSchoolDomain, schoolDomain } from "../catalogProposals.js";
 import { HttpError } from "../errors.js";
 import { asciiLower } from "../linearText.js";
 import type { BeforeRequest, CrawlFileKind, SiteLink, SitePage } from "../links.js";
+import { httpStatusOf } from "../links.js";
 
 // ---- robots.txt -------------------------------------------------------------------------------
 
@@ -550,9 +551,14 @@ export async function crawlCollege(
           }
           return { robots, state: "read" };
         } catch (err) {
-          // RFC 9309: a missing file allows everything; one that can't be read allows nothing.
+          // RFC 9309: a missing file allows everything; one that can't be read allows nothing. Any other 4xx counts as
+          // missing too (2.3.1.3; Amherst answers 405), except 401/403/429 (`link_refused`), kept as a "keep out".
           const code = codeOf(err);
           if (code === "link_not_found" || code === "link_not_page") return { robots: ALLOW_ALL, state: "missing" };
+          const status = httpStatusOf(err);
+          if (code === "link_http_error" && status !== null && status >= 400 && status < 500) {
+            return { robots: ALLOW_ALL, state: "missing" };
+          }
           return { robots: DISALLOW_ALL, state: "unreadable" };
         }
       })();

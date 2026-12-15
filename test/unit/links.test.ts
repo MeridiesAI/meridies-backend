@@ -63,10 +63,12 @@ test("blocked ranges, including IPv4 carried inside IPv6", () => {
     ["::1", 6], ["::", 6], ["fe80::1", 6], ["fd00::1", 6], ["ff02::1", 6],
     ["::ffff:127.0.0.1", 6], ["::ffff:7f00:1", 6], ["::ffff:a9fe:a9fe", 6], ["64:ff9b::a00:1", 6],
     ["2002:7f00:1::", 6], ["2001:0:1::1", 6], ["not-an-ip", 6], ["1.2.3", 4],
+    ["192.0.0.8", 4], ["192.0.2.1", 4], ["198.51.100.7", 4], ["203.0.113.9", 4], ["::ffff:192.0.2.1", 6],
   ] as const) {
     assert.equal(isBlockedAddress(ip, fam), true, ip);
   }
-  for (const [ip, fam] of [["93.184.215.14", 4], ["8.8.8.8", 4], ["2606:4700::6810:84e5", 6], ["::ffff:8.8.8.8", 6]] as const) {
+  // 192.0.66.20 is WordPress VIP (www.harvard.edu): the rest of 192.0.0.0/16 is public.
+  for (const [ip, fam] of [["93.184.215.14", 4], ["8.8.8.8", 4], ["2606:4700::6810:84e5", 6], ["::ffff:8.8.8.8", 6], ["192.0.66.20", 4], ["192.0.1.1", 4]] as const) {
     assert.equal(isBlockedAddress(ip, fam), false, ip);
   }
 });
