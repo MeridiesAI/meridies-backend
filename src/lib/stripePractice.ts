@@ -103,24 +103,62 @@ export function accountFlags(a: { charges_enabled?: boolean | null; payouts_enab
 // ---- Pay link tokens ---------------------------------------------------------------
 
 /**
- * Mint a pay link for an invoice. The caller's own client inserts the hash, so
- * RLS checks they may bill the family; the plaintext exists only in the link.
+ * Mint a pay link for an invoice, for `actorId`: the signed-in caller's own id from their verified token
+ * (`request.auth.userId`), or for a scheduled invoice the draft's creator, never a value from the request.
+ *
+ * The token's hash is recorded by `mint_pay_token_as` on the SERVICE client (20261217000001): no client may write
+ * `pipeline_pay_tokens` (bug sweep 2026-11-28, A7 follow-up). The function runs the old insert policy's checks for
+ * the actor (an open account that may bill the invoice's family, `private.crm_can_bill`).
+ *
+ * `sentToFamily` is true ONLY for a token that goes out in the invoice email or text to the family (a new invoice
+ * sent, Send again, the scheduled dispatch). Only such a token may open "Review and accept" on the pay page
+ * (routes/pay.ts); the counselor-facing Copy pay link mints with false. Paying works on every token.
+ *
+ * Until the migration is applied the function is missing: the token is recorded the old way, on `fallback` (the
+ * caller's own client, so RLS checks `crm_can_bill`; the cron passes its service client) without the flag, which
+ * then reads as false. The plaintext exists only in the returned link.
  */
-export async function mintPayLink(db: SupabaseClient, invoiceId: string, userId: string): Promise<string> {
+export async function mintPayLink(
+  svc: SupabaseClient | null,
+  invoiceId: string,
+  actorId: string,
+  opts: { sentToFamily: boolean; fallback: SupabaseClient }
+): Promise<string> {
   if (!env.PUBLIC_API_URL) throw new Error("PUBLIC_API_URL is unset");
   const token = randomBytes(32).toString("base64url");
-  const { error } = await db.from("pipeline_pay_tokens").insert({ token_hash: hashToken(token), invoice_id: invoiceId, created_by: userId });
-  if (error) throw new Error(`mint pay link: ${error.code ?? "unknown"}`);
+  const token_hash = hashToken(token);
+  const rpc = svc
+    ? await svc.rpc("mint_pay_token_as", { p_actor: actorId, p_invoice: invoiceId, p_token_hash: token_hash, p_sent_to_family: opts.sentToFamily })
+    : null;
+  if (!rpc || (rpc.error && isNotApplied(rpc.error))) {
+    const { error } = await opts.fallback.from("pipeline_pay_tokens").insert({ token_hash, invoice_id: invoiceId, created_by: actorId });
+    if (error) throw new Error(`mint pay link: ${error.code ?? "unknown"}`);
+  } else if (rpc.error) {
+    throw new Error(`mint pay link: ${rpc.error.code ?? "unknown"}`);
+  }
   return payUrl(env.PUBLIC_API_URL, token);
 }
 
-export async function invoiceForToken(svc: SupabaseClient, token: string): Promise<Row | null> {
-  const { data, error } = await svc.from("pipeline_pay_tokens").select("invoice_id").eq("token_hash", hashToken(token)).maybeSingle();
-  if (error) throw new Error(`read pay token: ${error.code ?? "unknown"}`);
+const NOT_APPLIED = new Set(["PGRST202", "PGRST204", "42703", "42883"]);
+const isNotApplied = (e: { code?: string } | null) => Boolean(e?.code && NOT_APPLIED.has(e.code));
+
+/** The invoice a pay token names, and whether that token went to the family (false before 20261217000001). */
+export async function payTokenFor(svc: SupabaseClient, token: string): Promise<{ invoice: Row; sentToFamily: boolean } | null> {
+  const hash = hashToken(token);
+  let res = await svc.from("pipeline_pay_tokens").select("invoice_id, sent_to_family").eq("token_hash", hash).maybeSingle();
+  // Before the migration there is no flag: no token went to the family as far as Review is concerned.
+  if (res.error && isNotApplied(res.error)) res = await svc.from("pipeline_pay_tokens").select("invoice_id").eq("token_hash", hash).maybeSingle();
+  if (res.error) throw new Error(`read pay token: ${res.error.code ?? "unknown"}`);
+  const data = res.data as Row | null;
   if (!data) return null;
-  const inv = await svc.from("pipeline_invoices").select("*").eq("id", String((data as Row).invoice_id)).maybeSingle();
+  const inv = await svc.from("pipeline_invoices").select("*").eq("id", String(data.invoice_id)).maybeSingle();
   if (inv.error) throw new Error(`read invoice: ${inv.error.code ?? "unknown"}`);
-  return (inv.data as Row | null) ?? null;
+  const invoice = (inv.data as Row | null) ?? null;
+  return invoice ? { invoice, sentToFamily: data.sent_to_family === true } : null;
+}
+
+export async function invoiceForToken(svc: SupabaseClient, token: string): Promise<Row | null> {
+  return (await payTokenFor(svc, token))?.invoice ?? null;
 }
 
 // ---- A family's account, read with a given client ------------------------------------

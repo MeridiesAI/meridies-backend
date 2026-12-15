@@ -341,6 +341,13 @@ test("a contract shows on the pay page as a button that posts to its own path", 
   assert.doesNotMatch(renderInvoicePageBody(composed({ status: "void", contract: { title: "T", action: "/pay/abc/contract" } })), /\/pay\/abc\/contract/);
 });
 
+test("a contract on a pay link that wasn't sent to the family shows a note, never the Review button", () => {
+  const page = renderInvoicePageBody(composed({ contract: { title: "Engagement", action: null } }));
+  assert.ok(page.includes("Engagement") && page.includes("sent to the family"));
+  assert.doesNotMatch(page, /Review and accept the agreement/);
+  assert.doesNotMatch(page, /\/contract"/);
+});
+
 test("the text message is short: who, what, due, and the link", () => {
   const sms = renderInvoiceSms(doc({ status: "due" }), "Morgan");
   assert.equal(sms, "Hi Morgan, Northfield Admissions sent invoice INV-1005: $1,500 due Nov 9, 2026. View and pay: https://api.example.com/pay/tok");

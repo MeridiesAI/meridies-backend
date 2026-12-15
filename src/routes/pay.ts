@@ -30,6 +30,7 @@ import {
   renderInvoicePageBody,
   renderPageMessage,
   renderPayPage,
+  AGREEMENT_FAMILY_LINK_ONLY,
   type InvoiceDocument,
 } from "../lib/invoiceDocument.js";
 import { agreementsEnabled, mintAgreementLinkAsService } from "../lib/agreements.js";
@@ -38,7 +39,7 @@ import { takesCardMethod } from "../lib/paymentMethods.js";
 import { planLine } from "../lib/payments.js";
 import { serializeErr } from "../lib/requestLog.js";
 import { invoiceOwed, META_CONTACT, META_FEE, META_INVOICE, META_PRACTICE, PAY_TOKEN, payUrl } from "../lib/stripeConnect.js";
-import { invoiceForToken, practiceAccount, readAccount, stripeClient, stripeReady } from "../lib/stripePractice.js";
+import { invoiceForToken, payTokenFor, practiceAccount, readAccount, stripeClient, stripeReady } from "../lib/stripePractice.js";
 import { serviceClient } from "../lib/supabase.js";
 
 type Row = Record<string, unknown>;
@@ -72,6 +73,9 @@ export function failureNote(f: { reason: string } | null): string | null {
 }
 
 const INVALID = renderPageMessage("This link isn't valid", "Use the pay link in the invoice email you received.");
+/** The code (X-Error-Code header) of the 403 when Review is pressed on a pay link that wasn't sent to the family. */
+export const AGREEMENT_REVIEW_FAMILY_LINK_ONLY = "agreement_review_family_link_only";
+const FAMILY_LINK_ONLY = renderPageMessage("Open the agreement from the family's email", AGREEMENT_FAMILY_LINK_ONLY);
 const UNAVAILABLE = renderPageMessage(
   "Card payments aren't available right now",
   "Try again later, or reply to the invoice email to pay another way."
@@ -93,8 +97,9 @@ export default async function payRoutes(app: FastifyInstance) {
     if (!hasStripe && !PAY_TOKEN.test(token)) return { ok: false, status: 503, body: UNAVAILABLE };
     if (!PAY_TOKEN.test(token)) return { ok: false, status: 404, body: INVALID };
     if (!(await stripeReady(svc))) return { ok: false, status: 503, body: UNAVAILABLE };
-    const invoice = await invoiceForToken(svc, token);
-    if (!invoice) return { ok: false, status: 404, body: INVALID };
+    const found = await payTokenFor(svc, token);
+    if (!found) return { ok: false, status: 404, body: INVALID };
+    const { invoice, sentToFamily } = found;
     // An invoice from before the composer is a card invoice: with Stripe off it is unavailable, as it always was.
     const composerInvoice = Array.isArray(invoice.accepted_methods);
     if (!hasStripe && !composerInvoice) return { ok: false, status: 503, body: UNAVAILABLE };
@@ -134,7 +139,8 @@ export default async function payRoutes(app: FastifyInstance) {
       const a = ag.data as Row | null;
       // Only an open agreement of THIS family (a forged pointer to someone else's never gets a link).
       if (a && String(a.contact_id) === String(invoice.contact_id) && (a.status === "draft" || a.status === "sent")) {
-        contract = { title: String(a.title), action: `/pay/${token}/contract` };
+        // Review only on the link that went to the family; any other (Copy pay link) shows a note instead.
+        contract = { title: String(a.title), action: sentToFamily ? `/pay/${token}/contract` : null };
       }
     }
     const base: InvoiceDocument = {
@@ -223,8 +229,14 @@ export default async function payRoutes(app: FastifyInstance) {
     if (!svc || !PAY_TOKEN.test(token) || !agreementsEnabled() || !env.PUBLIC_API_URL) return page(reply, 404, INVALID);
     try {
       if (!(await stripeReady(svc))) return page(reply, 503, UNAVAILABLE);
-      const invoice = await invoiceForToken(svc, token);
-      if (!invoice || typeof invoice.agreement_id !== "string") return page(reply, 404, INVALID);
+      const found = await payTokenFor(svc, token);
+      const invoice = found?.invoice;
+      if (!found || !invoice || typeof invoice.agreement_id !== "string") return page(reply, 404, INVALID);
+      // Only the pay link that was sent to the family may open the agreement (bug sweep 2026-11-28, A7 follow-up):
+      // a biller can get a pay link of their own (Copy pay link) and must not accept as the family through it.
+      if (!found.sentToFamily) {
+        return page(reply.header("X-Error-Code", AGREEMENT_REVIEW_FAMILY_LINK_ONLY), 403, FAMILY_LINK_ONLY);
+      }
       const [ag, contact] = await Promise.all([
         svc.from("agreements").select("id, status, contact_id, counselor_id").eq("id", invoice.agreement_id).maybeSingle(),
         svc.from("pipeline_contacts").select("counselor_id").eq("id", String(invoice.contact_id)).maybeSingle(),

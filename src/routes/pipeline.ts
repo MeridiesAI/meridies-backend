@@ -63,6 +63,7 @@ import { serializeErr } from "../lib/requestLog.js";
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { invoiceOwed, payLinkBlock, stripeUnavailable } from "../lib/stripeConnect.js";
 import { mintPayLink, practiceAccount, stripeConfigured } from "../lib/stripePractice.js";
+import { serviceClient } from "../lib/supabase.js";
 import { buildExtras, composerUnavailable, practiceIdOf, readStyle, settingsError, sourceFromInvoiceRow, type InvoiceExtras } from "../lib/invoiceSettings.js";
 import { composerFields, composerProblem, hasComposerFields, toStoredLines } from "../lib/invoiceComposer.js";
 import { snapshotOf, styleFields } from "../lib/invoiceStyle.js";
@@ -495,7 +496,9 @@ async function requireAccount(request: FastifyRequest, contactId: string): Promi
 
 /**
  * A pay link for an invoice when the practice takes cards, else null. Never
- * fails the caller: an invoice still goes out without one.
+ * fails the caller: an invoice still goes out without one. Only for the email or
+ * text going to the family: the token is marked `sentToFamily`, which lets the
+ * pay page offer the invoice's agreement (never return this url to the caller).
  */
 async function payLinkIfCards(request: FastifyRequest, invoice: Row, owedCents: number): Promise<string | null> {
   if (owedCents <= 0) return null;
@@ -503,7 +506,7 @@ async function payLinkIfCards(request: FastifyRequest, invoice: Row, owedCents: 
     if (!(await stripeConfigured(request.db))) return null;
     const acct = await practiceAccount(request.db, String(invoice.number_scope));
     if (acct?.charges_enabled !== true) return null;
-    return await mintPayLink(request.db, String(invoice.id), request.auth.userId);
+    return await mintPayLink(serviceClient(), String(invoice.id), request.auth.userId, { sentToFamily: true, fallback: request.db });
   } catch (err) {
     request.log.warn({ err: serializeErr(err) }, "pipeline: could not make a pay link");
     return null;
@@ -517,7 +520,7 @@ async function payLinkIfCards(request: FastifyRequest, invoice: Row, owedCents: 
  */
 async function viewLinkFor(request: FastifyRequest, invoice: Row): Promise<string | null> {
   try {
-    return await mintPayLink(request.db, String(invoice.id), request.auth.userId);
+    return await mintPayLink(serviceClient(), String(invoice.id), request.auth.userId, { sentToFamily: true, fallback: request.db });
   } catch (err) {
     request.log.warn({ err: serializeErr(err) }, "pipeline: could not make a view link");
     return null;
@@ -1515,7 +1518,9 @@ export default async function pipelineRoutes(app: FastifyInstance) {
     const acct = await practiceAccount(request.db, String(invoice.number_scope));
     const reason = payLinkBlock(state, owedCents, acct?.charges_enabled === true);
     if (reason) return { url: null, reason };
-    return { url: await mintPayLink(request.db, id, request.auth.userId), reason: null };
+    // Copy pay link: the url goes to the biller, not the family, so this token can pay but never opens the agreement's
+    // Review on the pay page (bug sweep 2026-11-28, A7 follow-up).
+    return { url: await mintPayLink(serviceClient(), id, request.auth.userId, { sentToFamily: false, fallback: request.db }), reason: null };
   });
 
   /**
