@@ -19,7 +19,8 @@
 -- Everything that calls it gets the wider rule at once: Storage's student_documents_insert policy, the
 -- documents guard (private.documents_guard_storage_path) and, once its PR lands, the invitation
 -- documents guard (20261216000004). The API's own check (src/lib/storagePath.ts isActiveContentFile)
--- matches it in the same PR. Service-role writes are untouched, as before.
+-- matches it in the same PR. The policy and the documents guard leave service-role writes alone, as before
+-- (the Storage trigger below does not).
 --
 -- The bucket still has no allowed_mime_types: task attachments, the Colleges tab and Drive imports
 -- take any type, so an allowlist would refuse files uploaded today. Files already stored as XML stay
@@ -27,9 +28,19 @@
 -- from its own PR, so an old one can't run script either). Renaming such an old row through PostgREST
 -- is refused by the guard from now on, as for SVG.
 --
+-- A second door, found while testing this (it let SVG through too): a signed upload URL. Storage checks the
+-- insert policy when the URL is made, before any type is known, and the PUT to that URL is written without
+-- RLS, so a student could sign a URL for their own folder and PUT `text/xml` to it. A BEFORE INSERT / UPDATE
+-- OF name, bucket_id, metadata trigger on storage.objects (private.storage_objects_no_active_content) now
+-- refuses an active-content object in the documents bucket whoever writes it, the service role included (no
+-- API path stores one: Drive imports are checked first). Other buckets are untouched. On a database where the
+-- migration role may not add a trigger to storage.objects, that step is skipped with a NOTICE and the rest
+-- applies; the apply log then says so.
+--
 -- Deploy order: either. With this file first, the previous build only loses XML uploads, which no
 -- screen offers. With the code first, the API refuses XML registration and the database still lets a
--- direct Storage upload through until this applies. Not in REQUIRED_SCHEMA (no new object).
+-- direct Storage upload through until this applies. Not in REQUIRED_SCHEMA: no code reads the new
+-- function or trigger.
 
 create or replace function private.is_active_content(p_filename text, p_mime text)
 returns boolean
@@ -48,3 +59,29 @@ grant execute on function private.is_active_content(text, text) to authenticated
 
 comment on function private.is_active_content(text, text) is
   'True for a file a browser would run script from: SVG, HTML/XHTML, any XML type (text/xml, application/xml, text/xsl, */*+xml), a type list with a comma, or such a file name. Used by Storage''s student_documents_insert policy and the documents guards (20261115000001, 20261216000008).';
+
+create or replace function private.storage_objects_no_active_content()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'private', 'pg_temp'
+as $$
+begin
+  if new.bucket_id = 'student-documents' and private.is_active_content(new.name, new.metadata->>'mimetype') then
+    raise exception 'SVG, HTML and XML files can''t be stored' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function private.storage_objects_no_active_content() from public, anon, authenticated;
+
+do $$
+begin
+  drop trigger if exists storage_objects_no_active_content on storage.objects;
+  create trigger storage_objects_no_active_content
+    before insert or update of name, bucket_id, metadata on storage.objects
+    for each row execute function private.storage_objects_no_active_content();
+exception when insufficient_privilege then
+  raise notice 'storage_objects_no_active_content: no privilege to add a trigger to storage.objects; skipped (the insert policy still applies)';
+end;
+$$;

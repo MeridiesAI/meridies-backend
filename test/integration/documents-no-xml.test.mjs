@@ -3,7 +3,7 @@
 // its script. 20261216000008 widens private.is_active_content (Storage's insert policy and the documents guard) to every
 // XML type, a type list with a comma, and .xml-family names; the API's isActiveContentFile matches it. Real API, real
 // Storage, real database. test/unit/storage-path.test.ts has the same rule as a table.
-import { call, check, rest, sql, user } from "./harness.mjs";
+import { ANON, SB, call, check, rest, sql, user } from "./harness.mjs";
 import { studentOf } from "./imports-helpers.mjs";
 
 const counselor = await user("c2-xml-counselor");
@@ -38,6 +38,22 @@ for (const [name, type] of [
   const r = await put(student, path, SVG, "application/pdf, text/xml");
   const mime = await sql(`select coalesce(metadata->>'mimetype', '') from storage.objects where bucket_id = 'student-documents' and name = '${path}'`);
   check("Storage: a comma-separated type never stores an XML file", r.status >= 400 || !/xml|html/i.test(mime), `${r.status} ${mime}`);
+}
+
+// A signed upload URL: Storage checks the insert policy when the URL is made (no type yet) and writes the PUT without
+// RLS, so the storage.objects trigger is what refuses it.
+{
+  const path = pathFor(student, "signed.pdf");
+  const signed = await rest(student.token, "POST", `/storage/v1/object/upload/sign/student-documents/${path}`, {});
+  check("Storage: the student can make a signed upload URL for their own folder", signed.status === 200 && typeof signed.body?.url === "string", `${signed.status}`);
+  if (signed.status === 200) {
+    const r = await fetch(`${SB}/storage/v1${signed.body.url}`, { method: "PUT", headers: { apikey: ANON, "Content-Type": "text/xml" }, body: SVG });
+    check("Storage: an XML PUT to that signed URL is refused, nothing stored", r.status >= 400 && (await stored(path)) === 0, `${r.status}`);
+  }
+  const okPath = pathFor(student, "signed-ok.pdf");
+  const okSigned = await rest(student.token, "POST", `/storage/v1/object/upload/sign/student-documents/${okPath}`, {});
+  const okPut = await fetch(`${SB}/storage/v1${okSigned.body?.url}`, { method: "PUT", headers: { apikey: ANON, "Content-Type": "application/pdf" }, body: PDF });
+  check("Storage: a PDF PUT to a signed URL still works", okPut.status === 200 && (await stored(okPath)) === 1, `${okPut.status}`);
 }
 
 // ---- The legitimate upload still works --------------------------------------------------------------------------
