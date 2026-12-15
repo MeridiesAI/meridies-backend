@@ -64,8 +64,11 @@ export type InvoiceDocument = {
   feeCents?: number;
   /** The invoice's own page, for an invoice with no pay button (manual ways to pay only). */
   viewUrl?: string | null;
-  /** A contract on the pay page: its title, and the path a click on "Review" posts to. */
-  contract?: { title: string; action: string } | null;
+  /**
+   * A contract on the pay page: its title, and the path a click on "Review" posts to. `action` null: this link
+   * can't open it (it wasn't the one sent to the family), so the block shows AGREEMENT_FAMILY_LINK_ONLY instead.
+   */
+  contract?: { title: string; action: string | null } | null;
 };
 
 /**
@@ -85,6 +88,9 @@ export const AGREEMENT_LINK_OMITTED = "[private agreement link omitted]";
  */
 export const AGREEMENT_HEADING = "Agreement to review";
 export const AGREEMENT_BUTTON = "Review and accept the agreement";
+/** What the pay page says in place of the Review button on a pay link that wasn't the one sent to the family. */
+export const AGREEMENT_FAMILY_LINK_ONLY =
+  "To review and accept this agreement, use the link in the invoice email or text that was sent to the family. If you can't find it, ask your counselor to send the invoice again.";
 export function agreementIntro(title: string, beforePaying: boolean): string {
   return beforePaying
     ? `This invoice comes with an agreement, "${title}". Please read it before you pay. If you agree, accept it by typing your name.`
@@ -630,7 +636,11 @@ export function renderInvoicePageBody(d: InvoiceDocument): string {
   const noteHtml = d.note ? `<div class="pnote" dir="auto">${esc(d.note)}</div>` : "";
   const contractHtml =
     d.contract && d.status !== "void"
-      ? `<div class="contract"><div class="k">${esc(AGREEMENT_HEADING)}</div><div class="who" dir="auto">${esc(d.contract.title)}</div><form method="post" action="${esc(d.contract.action)}"><button type="submit">${esc(AGREEMENT_BUTTON)}</button></form></div>`
+      ? `<div class="contract"><div class="k">${esc(AGREEMENT_HEADING)}</div><div class="who" dir="auto">${esc(d.contract.title)}</div>${
+          d.contract.action
+            ? `<form method="post" action="${esc(d.contract.action)}"><button type="submit">${esc(AGREEMENT_BUTTON)}</button></form>`
+            : `<p class="fine">${esc(AGREEMENT_FAMILY_LINK_ONLY)}</p>`
+        }</div>`
       : "";
   const vars = [`--accent:${accentOf(d)}`];
   if (d.style) vars.push(`--r:${CORNER_RADIUS[d.style.corner].card + 2}px`, `--rb:${CORNER_RADIUS[d.style.corner].button}px`, `--font:${FONTS[d.style.fontKey].stack}`);

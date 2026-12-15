@@ -96,7 +96,7 @@ async function cardLink(svc: SupabaseClient, invoice: Row, owedCents: number, us
   try {
     if (!(await stripeConfigured(svc))) return null;
     const acct = await practiceAccount(svc, String(invoice.number_scope));
-    return acct?.charges_enabled === true ? await mintPayLink(svc, String(invoice.id), userId) : null;
+    return acct?.charges_enabled === true ? await mintPayLink(svc, String(invoice.id), userId, { sentToFamily: true, fallback: svc }) : null;
   } catch (err) {
     log.warn({ err: serializeErr(err) }, "invoice dispatch: could not make a pay link");
     return null;
@@ -105,7 +105,7 @@ async function cardLink(svc: SupabaseClient, invoice: Row, owedCents: number, us
 
 async function viewLink(svc: SupabaseClient, invoice: Row, userId: string, log: Log): Promise<string | null> {
   try {
-    return await mintPayLink(svc, String(invoice.id), userId);
+    return await mintPayLink(svc, String(invoice.id), userId, { sentToFamily: true, fallback: svc });
   } catch (err) {
     log.warn({ err: serializeErr(err) }, "invoice dispatch: could not make a view link");
     return null;
