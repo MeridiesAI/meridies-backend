@@ -422,7 +422,7 @@ export default async function integrationRoutes(app: FastifyInstance) {
       }
       const download = await downloadRemoteFile(request.auth.userId, provider, file, request.log);
       if (isActiveContentFile(download.filename, download.mimeType)) {
-        throw badRequest("SVG and HTML files can't be added. Save it as a PDF or an image instead.");
+        throw badRequest("SVG, HTML and XML files can't be added. Save it as a PDF or an image instead.");
       }
       // The guess reads a little text in memory and drops it; nothing from it is stored but the label.
       const guess = b.kind === undefined

@@ -1689,6 +1689,12 @@ the database (`20261010*`):
   missing, onSheet }] }` (`onSheet`: the sheet already has that organization and position). Sensitive kinds are
   refused. **Nothing is written**: the counselor adds each row they confirm through the sheet's own routes.
   Tests: `test/unit/activity-list-import.test.ts`.
+  **An activity list can also fill the sheet by itself** (`POST /application/activities/import-from-document { studentId?,
+  documentId }`, same people, 20 an hour; `lib/activityImport.ts`): it takes those proposals and **writes** the
+  activities that aren't `onSheet` as `source = 'ai'` rows (never changing or removing a row, stopping at the 30-row
+  cap, a full sheet answers before any read), and answers `{ added, skippedDuplicates, full }`. The app calls it right
+  after an upload filed as `activity-list`. Honors are not written; no `profile_updates` log row (that table's insert
+  policy is the student's own). Test: `test/unit/activity-import.test.ts`.
 - **The roster's Last login** (no migration). `GET /students` rows carry `lastActiveAt` (`profiles.last_active_at`, stamped hourly by `touchLastActive`; `rosterLastActive` in `lib/inactivity.ts`: an ISO instant, null when never or unreadable); the school practice type is `profile.practiceType`, no column. Counselor-only: `GET /students/:id` and `/me` don't carry it. Test: `test/unit/rosterActivity.test.ts`.
 - **The questionnaire fills the record** (`20261023010001`-`04`). The
   onboarding questionnaire saves `profiles.profile.intakeAnswers` (`PATCH
@@ -1826,7 +1832,15 @@ the database (`20261010*`):
   (SECURITY DEFINER, after update on `invitations`, the pipeline-contact trigger's pattern) calls
   `ensure_student_folder`, files each staged row as a `documents` row in it (owner and uploader the counselor, `source
   'upload'`; financial, IEP/504 and counselor-only kinds are kept out of AI and not queued for extraction, the rest are
-  queued), and deletes the staged rows; the object never moves. **A resend or a second send** revokes the pending
+  queued), and deletes the staged rows; the object never moves. **The path is checked in the database too**
+  (`20261216000004`, bug sweep 2026-11-28, C1): the trigger inserts as its owner, so `documents_guard_storage_path`
+  never sees these rows, and a counselor could stage another user's row-less file through PostgREST and own it once
+  a throwaway student accepted. `private.invitation_documents_guard_path` holds a client INSERT to the API's rules
+  (`<auth.uid()>/<invitation_id>/<one segment>`, `document_storage_path_ok`, no SVG/HTML, not
+  `document_path_taken_by_other`) and refuses a client UPDATE of the bucket, path, filename, type or counselor (moving
+  `invitation_id` stays allowed); the accept trigger files only `<counselor id>/<one of their invitations>/<file>`
+  paths with no object of anyone else's there (`private.invitation_documents_path_fileable`), and drops the rest
+  unfiled; the migration deleted existing staged rows that fail that rule. **A resend or a second send** revokes the pending
   invitation and inserts a new one, and `insertInvitation` moves the staged rows onto it (`moveStagedDocuments`) only
   from the Resend's own invitation (`POST /invites/:id/resend` passes `resendOf`) or from a replaced invitation whose
   name and the new one's are both non-blank and equal under `sameStudentName` (`stagedDocumentSources`, the rule the
@@ -1840,7 +1854,7 @@ the database (`20261010*`):
   `documentCount` reads 0. **Not done:** staged files of a revoked or dismissed invitation stay in Storage (a sibling's
   case above leaves them there too, and a later invite or Resend replaces only a still-pending invitation, so it never
   brings them back); nothing creates essay or activity rows from them. Tests: `test/unit/invitation-documents.test.ts`,
-  `test/integration/invitation-documents.test.mjs`.
+  `test/integration/invitation-documents.test.mjs`, `test/integration/invitation-documents-path-guard.test.mjs`.
 - **A counselor can fill in a student's info before the student joins** (`20261127000001`; `lib/invitationInfo.ts`,
   `routes/invites.ts`). `invitations.info` (jsonb, `{}` by default, a check keeps it an object with `pg_column_size(info) <= 40000`) holds
   what the info card would, keyed by `infoPatchSchema`'s camelCase keys minus `gradYear` (that is `invitations.grad_year`)
@@ -2943,14 +2957,14 @@ there).
   documented shapes (see its README), and the cron route is only tested for
   401 and 409.
 
-### College features ingest (`20261124000007`, `20261215000002`; `lib/ingest/collegeFeatures.ts`, `siteCrawl.ts`, `pageDiscovery.ts`, `collegeFeaturesRun.ts`)
+### College features ingest (`20261124000007`, `20261215000001`; `lib/ingest/collegeFeatures.ts`, `siteCrawl.ts`, `pageDiscovery.ts`, `collegeFeaturesRun.ts`)
 
 Reads colleges' own websites once and fills `college_core_features` and `college_opportunities`. A script, not a
 route or a cron: `npm run ingest:features -- --limit 20` (the most-listed colleges across every roster,
 `topRosterColleges` in `lib/rosterColleges.ts`) or `-- --college <id,...>`; `--dry-run` crawls and extracts and writes
 nothing to the catalog; `--force` re-reads pages whose text hasn't changed; `--concurrency N` (default 3, at most 8);
 `--rediscover` researches every college's pages again; `--no-research` makes no research call. Needs the service role
-key, `ANTHROPIC_API_KEY`, and `20261119000001`, `20261124000007` and `20261215000002` (it refuses to start without
+key, `ANTHROPIC_API_KEY`, and `20261119000001`, `20261124000007` and `20261215000001` (it refuses to start without
 them, naming all three). A real run holds the `college-features` job lease (6 hours), so two can't overlap.
 
 - **Which pages: research once, then the saved list** (`pageDiscovery.ts`, `college_page_discovery`).
@@ -2970,12 +2984,17 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   - **Failures.** A failed research call is the college's note, and the crawl uses whatever is saved. A budget
     refusal (429, `ai_budget_unavailable`) stops the run.
   - **Not affected.** Hash skipping is unchanged: a saved page whose text hasn't changed costs no model call.
-  - **Cost.** One Sonnet research call per college, once (about 4 API calls of the budget at most); not yet measured
-    on production.
+  - **Cost.** One Sonnet research call per college, once (about 4 API calls of the budget at most). The call's
+    tokens, web searches and fetches are summed over its turns (`ResearchResult.usage`) and printed per college and
+    in the run summary ("Research cost: ..."), priced from `private.ai_prices` (`ai_budget_prices()`, `addCosts`;
+    "unpriced" when the prices can't be read). An estimate from the budget's price table, not the invoice.
 - **Crawling** (`siteCrawl.ts`; every fetch is `lib/links.ts`). robots.txt per host (RFC 9309): the group naming
   `Meridies-LinkReader`/`meridies`, else `*`; longest rule wins, Allow on a tie, `*` and `$` matched with `indexOf`
   (no backtracking). Missing (404/410) allows all; refused, 5xx or unreachable allows nothing and the college reads
-  `blocked`. Crawl-delay is honoured up to 30 s (more: `blocked`). One request a second per host (`HostThrottle`,
+  `blocked`. Crawl-delay is honoured up to 60 s (`MAX_CRAWL_DELAY_SECONDS`; more on the home host: `blocked`; more on
+  another host: that host's pages are skipped as `crawl-delay`). It was 30 s, which skipped every research page on
+  Drupal hosts shipping "Crawl-delay: 60" (Duke's trinity.duke.edu and undergraduateresearch.duke.edu: 3 of 10 saved
+  pages read); such a host now costs a minute a page. One request a second per host (`HostThrottle`,
   `www.` and the bare name one host), redirect hops included, through `beforeRequest`, which also refuses a hop off
   the school's domain (`onSchoolDomain`) before it is sent. Pages come from robots.txt's Sitemap lines, else
   `/sitemap.xml` (one level of sitemap index, at most three children, never news/events/people), then the home
@@ -2998,7 +3017,9 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   `runSystemStructured` send `temperature` only when a caller sets it and only on the forced-tool path
   (`structuredRequest`: a thinking model such as Sonnet 5.5 refuses it, so it never gets one); this job is the only caller.
 - **Grounding** (dropped and counted; up to two samples per reason, name and quote start, in the report): a feature key not in `CORE_FEATURES`, a category not in
-  `OPPORTUNITY_CATEGORIES`, a value outside 0-1, a `source_url` that isn't a page read this call, a quote that isn't
+  `OPPORTUNITY_CATEGORIES`, a value outside 0-1, a `source_url` that isn't a page read this call (`unknownPage`;
+  unless exactly one page read this call holds the quote verbatim: then the item is moved to that page and counted as
+  `pagesReattached`, BC's Undergraduate Research Fellowship), a quote that isn't
   on THAT page (`quoteIsOn` from `lib/collegeSiteInfo.ts`: 12+ characters after folding case, quotes, dashes and
   spaces; a near-verbatim one, 6-60 words with 90% of them in order in one passage of at most 3 more words, is
   replaced by **the page's own words** for that passage, `nearQuote`, counted as `quotesRepaired`, and every check
@@ -3006,7 +3027,10 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   capitalised words with no figure, like CMU's study_abroad 0.5 on "Study Abroad"), a feature quote without that
   feature's topic words (`quoteIsOnTopic`, `offTopic`: a double-major sentence isn't about required courses; both
   checked before duplicates, so an on-topic second answer for a key still counts), an opportunity name not on its
-  page, an opportunity that isn't for undergraduates (`notUndergraduate`: the model's required `audience` other than
+  page (`nameIsOnPage`, `nameNotOnPage`; a name written with its abbreviation, "Summer Undergraduate Research
+  Apprenticeship (SURA)", "SURA: ...", "SURA (...)" or "... - SURA" (`splitAbbreviation`), is on the page when its full
+  form is and the abbreviation, a whole word, sits within 60 characters of it, in either order or format: CMU's page
+  says "SURA: Summer Undergraduate Research Apprenticeship -"), an opportunity that isn't for undergraduates (`notUndergraduate`: the model's required `audience` other than
   `undergraduates`, or a name that says so for certain, `nameIsNotUndergraduate`: graduate and professional schools
   and degrees, "BC Law"-style college-plus-school names, a single course ("Introduction to Wines", a course code),
   faculty seminars and development, K-12, pre-college and teachers; a name holding "undergraduate" or "bachelor", or
@@ -3014,8 +3038,14 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   name to check and rests on `audience` and the prompt; a missing or unknown `audience` is `invalid`), a category
   label (`nameIsCategoryLabel`, `categoryLabel`: generic words only with every unit noun plural, "Institutes,
   Initiatives and Centers"; "Center for Undergraduate Research" stays), a national award the college only advises on
-  (`nameIsExternalAward`, `externalAward`: Fulbright, Rhodes, Truman, James Madison and the like, unless the word is
-  the college's own name; these two also go on the list that switches a stored row off at once), an
+  (`nameIsExternalAward`, `externalAward`: Fulbright, Rhodes, Truman, James Madison and the like, and outside
+  organizations' own fellowships seen on college pages (Mizna, an arts nonprofit), unless the word is the college's
+  own name; the prompt also says to leave out any outside organization's fellowship or program the page only lists or
+  links to), campus life that isn't an opportunity (`nameIsCampusLife`, `campusLife`: living-learning communities,
+  residence halls, residential life, housing, dining, orientation, a center or office "for new students", student
+  clubs; never a name with research, honors, fellowship, scholars, internship or co-op in it; "Learning Communities"
+  without "living" and residential colleges are left to the prompt; the prompt lists campus life too; these three
+  also go on the list that switches a stored row off at once), an
   opportunity quote that is only its name, or its name plus its acronym (`quoteIsOnlyName`, `nameOnlyQuote`: a
   directory listing such as a research-units page says nothing about what it offers, so a description written from
   it is a guess), an opportunity quote that doesn't name it (`quoteNamesOpportunity`, `quoteNotAbout`: no word of its
@@ -3033,33 +3063,48 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   confirmed from another page it is upserted instead. Opportunities match the college's rows by `opportunityKey`
   (case, accents, punctuation, "&"/"and", a leading "the" folded): seen -> fields and `last_seen_at` updated, `active`
   true, `missed_runs` 0; new -> inserted; an active row not found **whose source page the model read this run** ->
-  `missed_runs` + 1, and the second miss in a row (`MISSES_TO_DEACTIVATE`) sets `active = false`; an active row whose
-  name this run judged not for undergraduates (`notForUndergraduates`) -> `active = false` at once, whatever page it
-  was on. A row on a page not read (unchanged, or no longer picked) isn't touched. No opportunity row is deleted.
+  `missed_runs` + 1, and the second miss in a row (`MISSES_TO_DEACTIVATE`) sets `active = false`; so does an active
+  row **whose source page left the college's page set** (`pageSetOf`: the pages this crawl read plus every saved
+  research page it was given, read or not; `pageGone` in the report), since no later run would read it; skipped when
+  the crawl read fewer than 5 pages (`MIN_PAGES_FOR_GONE`), so a site's bad day ages nothing out. An active row whose
+  name fails a rule -> `active = false` at once, whatever page it was on: the names this run's grounding judged
+  (`notForUndergraduates`) and, **every run**, the college's stored active rows checked against the same name rules
+  (`storedVerdicts` / `nameVerdict`: not for undergraduates by name, category label, outside award, campus life;
+  `switchedOffByName` in the report), so a row stored before a rule existed goes on the next run without the model
+  naming it again. Both checks also run for a college whose pages are unchanged (no model call), so a rule change or
+  a new page list cleans up without `--force`. A row on a page in the set but not sent to the model (unchanged) isn't
+  touched. No opportunity row is deleted.
   New or changed rows are embedded
   ("name: description", `lib/embeddings.ts`, 16 a batch); `content_hash` is the sha256 of that text and is set only
   with a vector, so an embedding failure stores the row without one and the next run that sees it embeds it.
 - **Yield report.** Printed at the end and written as one `ai_runs` row (module `college-features`, `input.kind`
   `run-summary`, the per-college lines and totals in `output`, total tokens): per college pages fetched and read,
-  text characters, features found and cleared, opportunities found, new/seen/missed, tokens. Low yield is flagged
+  text characters, features found and cleared, opportunities found, new/seen/missed, tokens, the research call's
+  tokens, searches and fetches with an estimated cost, rows switched off by name or missed for a gone page, and why
+  saved research pages weren't read (`seedsSkipped`: robots, crawl-delay, off-domain, error, duplicate; the script
+  prints "not read: ..."). Low yield is flagged
   (`lowYieldReason`): pages averaging under 500 characters, a home page with almost no links, or nothing extracted;
   usually a JavaScript-rendered site, which this job doesn't render (no browser). The run stops on an AI budget
   refusal (429) or three failed colleges in a row; the rest read `stopped`, exit code 2.
 - **Known limits.** The topics don't target student-life pages, so `greek_life`, `athletics_culture` and
   `residential` will mostly stay unknown. A partial re-read sends only the changed pages, so a feature is re-judged
-  from them alone (the newest quote wins). An opportunity whose page drops out of the picks is never marked missed.
+  from them alone (the newest quote wins). An opportunity whose page drops out of the page set takes two runs to go.
   A model that omits a real program on two re-reads of its page in a row deactivates it until it is seen again, and
-  one that omits a real feature on one re-read clears it until a re-read finds it. Clearing and switching off need
-  the page re-read: an unchanged page isn't, so clean up after a rule change with `--force`; a program the new rules
-  make the model leave out still takes two forced runs (a program it still reports but the code rejects as not for
-  undergraduates goes on the first).
+  one that omits a real feature on one re-read clears it until a re-read finds it. A name rule switches off stored
+  rows on the next run, forced or not; a program a new prompt line makes the model leave out still needs its page
+  re-read twice (`--force`). **`nameOnlyQuote` stays strict on purpose**: a quote that is only a name (a directory
+  listing) drops the program even when it is real (Cornell lost 19 that way on 12/15); loosening it would let the
+  model describe programs from their names alone. Vague names ("Summer Fellowships") are kept: no rule tells a
+  college's own summer fellowships from a heading safely.
 - **Deploy order:** either; the job is the only reader. Not in `REQUIRED_SCHEMA`. Tests (fixtures, no network):
   `test/unit/college-features.test.ts` (grounding, who an opportunity is for, the upsert diff and feature clearing
   over runs, skipping, dry run, stopping, robots,
   sitemaps, picking, main text, the throttle and the crawl on a fake site, seeds, near-verbatim quotes, category
-  labels and outside awards), `test/unit/page-discovery.test.ts` (when research runs, what is kept, saving, stale
-  pages, failures and the budget stop). `20261215000002` (`college_page_discovery`, service role only, RLS and the
-  approval gate) is either deploy order too: the previous build never touches it.
+  labels and outside awards, abbreviations, wrong page ids, campus life, stored rows switched off by name, gone pages,
+  unchanged colleges cleaning up, the 60 s crawl delay, research cost), `test/unit/page-discovery.test.ts` (when
+  research runs, what is kept, saving, stale pages, failures and the budget stop). `20261215000001`
+  (`college_page_discovery`, service role only, RLS and the approval gate) is either deploy order too: the previous
+  build never touches it. The 12/15 cleanup needs no migration.
 
 ### Catalog data: yearly refresh
 

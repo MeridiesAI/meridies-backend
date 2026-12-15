@@ -454,7 +454,7 @@ export default async function fileRoutes(app: FastifyInstance) {
       if (!isDocumentsBucket(b.bucket)) throw badRequest("Files are registered in the documents bucket only");
       if (!isSafeStoragePath(b.storagePath)) throw badRequest("That file path isn't one the app uploads to");
       if (isActiveContentFile(b.filename, b.mimeType) || isActiveContentFile(b.storagePath, null)) {
-        throw badRequest("SVG and HTML files can't be added. Save it as a PDF or an image instead.");
+        throw badRequest("SVG, HTML and XML files can't be added. Save it as a PDF or an image instead.");
       }
       // A row is a key to its object (Storage reads follow documents rows):
       // only where the caller could upload, and never over someone else's

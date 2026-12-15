@@ -494,7 +494,7 @@ export default async function inviteRoutes(app: FastifyInstance) {
         throw badRequest("That file path isn't one the app uploads to");
       }
       if (isActiveContentFile(b.filename, b.mimeType) || isActiveContentFile(b.storagePath, null)) {
-        throw badRequest("SVG and HTML files can't be added. Save it as a PDF or an image instead.");
+        throw badRequest("SVG, HTML and XML files can't be added. Save it as a PDF or an image instead.");
       }
       await assertPathClaimable(request, b.storagePath);
       await enforceQuota(request.auth.userId, "uploads", "day", 500, "You've registered a lot of files today.");

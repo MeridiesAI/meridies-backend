@@ -75,3 +75,38 @@ test("SVG and HTML are refused at registration, by declared type or by name", ()
     assert.equal(isActiveContentFile(name, type), false, `${name} ${type}`);
   }
 });
+
+test("XML of any kind is refused too (bug sweep 2026-11-28, C2), like the database's is_active_content", () => {
+  for (const [name, type] of [
+    ["resume.pdf", "text/xml"],
+    ["resume.pdf", "application/xml"],
+    ["resume.pdf", "APPLICATION/XML; charset=utf-8"],
+    ["resume.pdf", "\ttext/xml"],
+    ["resume.pdf", "text/xsl"],
+    ["resume.pdf", "application/rss+xml"],
+    ["resume.pdf", "application/atom+xml"],
+    ["resume.pdf", "application/vnd.evil+xml"],
+    ["resume.pdf", "application/pdf, text/xml"],
+    ["resume.pdf", "application/pdf,text/html"],
+    ["notes.xml", "application/pdf"],
+    ["notes.XML ", null],
+    ["style.xsl", null],
+    ["style.xslt", null],
+    ["feed.rss", null],
+    ["feed.atom", null],
+    ["data.rdf", null],
+    ["math.mml", null],
+  ] as const) {
+    assert.equal(isActiveContentFile(name, type), true, `${name} ${type}`);
+  }
+  for (const [name, type] of [
+    ["essay.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["sheet.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    ["data.json", "application/json"],
+    ["xml-notes.pdf", "application/pdf"],
+    ["notes.xml.pdf", "application/pdf"],
+    ["scan.png", "image/png"],
+  ] as const) {
+    assert.equal(isActiveContentFile(name, type), false, `${name} ${type}`);
+  }
+});
