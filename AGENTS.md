@@ -376,7 +376,12 @@ Two things the database enforces that the API must not be trusted to:
 - **`profiles.role` is not writable by `authenticated`.** The table-level UPDATE
   grant was dropped and re-issued per column. Role changes go through
   `confirm_user_role()`, which succeeds exactly once. Same for `counselor_id`,
-  which only `accept_invitation()` writes.
+  which only `accept_invitation()` writes. **Only a student has a counselor** (bug sweep 2026-11-28, D6,
+  `20261216000003`): `confirm_user_role` refuses `counselor` for an account with a `counselor_id` or an accepted
+  invitation (the API answers 403 `role_locked_student`), `accept_invitation` sets `role_confirmed`, and the trigger
+  `profiles_guard_counselor_link` refuses any write, service role included, that leaves a non-student with a
+  `counselor_id`. Otherwise a rostered student turned counselor passed every "hide from students" policy on their
+  own record (those test the role). Test: `test/integration/student-role-lock.test.mjs`.
 - **Only `accept_invitation()` marks an invitation accepted**
   (`20261024000023`). The client UPDATE grant on `invitations` covers what
   the app edits (status, the New student card's fields, intake requests,

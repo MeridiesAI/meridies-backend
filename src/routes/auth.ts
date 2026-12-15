@@ -132,6 +132,13 @@ export default async function authRoutes(app: FastifyInstance) {
             error: "Your role is already set. Contact support to change it.",
           });
         }
+        // A student on a counselor's roster (or who accepted an invitation) stays a student (bug sweep 2026-11-28, D6).
+        if (error.code === "42501" && /connected to a counselor/i.test(error.message ?? "")) {
+          return reply.code(403).send({
+            error: "This account is connected to a counselor, so it stays a student account. Contact support to change it.",
+            code: "role_locked_student",
+          });
+        }
         throw fromPostgrest(error);
       }
 
