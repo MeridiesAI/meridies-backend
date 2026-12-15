@@ -316,13 +316,13 @@ test("issuing a draft: save, snapshot copied from the saved row, then the link",
   await withApiUrl(async () => {
     const { db, writes } = stubDb({});
     const resolved = await resolveInvoiceAgreement(db, "c", { draftId: DRAFT_ID }, SENDER);
-    const out = await issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved });
+    const out = await issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved, linkClient: db as never });
     assert.equal(out.id, "ag-1");
     assert.equal(writes.length, 3);
     assert.match(writes[0], /^insert agreements /);
     assert.ok(writes[0].includes(JSON.stringify(resolved.draft!.bodyText)), "the rendered text is what is saved");
     assert.equal(writes[1], `insert agreement_signatures ${JSON.stringify({ agreement_id: "ag-1", signer_name: "Casey Signer", kind: "typed", image_png: null, image_sha256: null })}`);
-    assert.equal(writes[2], "rpc issue_agreement_link");
+    assert.equal(writes[2], "rpc issue_agreement_link_as");
   });
 });
 
@@ -331,7 +331,7 @@ test("a failed snapshot or link voids the new agreement and the error goes on", 
     for (const fail of [{ insertError: { agreement_signatures: { code: "23514", message: "check" } } }, { rpcError: { code: "XX000", message: "boom" } }]) {
       const { db, writes } = stubDb(fail);
       const resolved = await resolveInvoiceAgreement(db, "c", { draftId: DRAFT_ID }, SENDER);
-      await assert.rejects(issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved }));
+      await assert.rejects(issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved, linkClient: db as never }));
       assert.equal(writes.at(-1), `update agreements ${JSON.stringify({ status: "void" })}`, writes.join(" | "));
     }
   });
@@ -343,7 +343,7 @@ test("a snapshot refused because the signature changed: voided, 409, never stamp
     const resolved = await resolveInvoiceAgreement(db, "c", { draftId: DRAFT_ID }, SENDER);
     // The saved row now differs from the one the text names.
     resolved.draft = { ...resolved.draft!, signature: { ...resolved.draft!.signature, signer_name: "Someone Earlier" } };
-    const thrown = await issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved }).catch((e: unknown) => e);
+    const thrown = await issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved, linkClient: db as never }).catch((e: unknown) => e);
     assert.ok(thrown instanceof HttpError && thrown.statusCode === 409 && thrown.code === "signature_changed", String(thrown));
     // What it leaves is said as it is: nothing went to the family, and the new agreement is void (no "send it again" with it).
     assert.match(thrown.message, /signature changed while the contract was being signed, so nothing was sent to the family\. Attach the contract again and send the invoice again\.$/);
@@ -361,7 +361,7 @@ test("a void that itself fails is logged with the agreement id and the original 
       calls.length = 0;
       const { db } = stubDb({ ...failures, updateError });
       const resolved = await resolveInvoiceAgreement(db, "c", { draftId: DRAFT_ID }, SENDER);
-      return issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved, logger }).catch((e: unknown) => e);
+      return issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved, logger, linkClient: db as never }).catch((e: unknown) => e);
     };
     // The void works: nothing to report, the original error goes on.
     const quiet = await run(null);
