@@ -275,6 +275,29 @@ export async function importDataByInvitation(
 }
 
 /**
+ * Invitations whose staged files and details are held (`invitations.staged_held_at`, 20261216000007): an account
+ * other than the invited address's own accepted the link, so nothing staged was filed. The counselor's Confirm
+ * releases them. Read apart from INVITATION_COLUMNS so a database without the column still lists its cards: then
+ * (or if the read fails) nothing reads as held.
+ */
+export async function heldInvitationIds(request: FastifyRequest, ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (ids.length === 0) return out;
+  const { data, error } = await request.db
+    .from("invitations")
+    .select("id")
+    .eq("counselor_id", request.auth.userId)
+    .in("id", ids)
+    .not("staged_held_at", "is", null);
+  if (error) {
+    if (!MISSING_COLUMN.has(error.code ?? "")) request.log.warn({ code: error.code }, "held invitations unreadable");
+    return out;
+  }
+  for (const r of (data ?? []) as { id: string }[]) out.add(String(r.id));
+  return out;
+}
+
+/**
  * How many things each draft holds (`invitations.info`, 20261127000001): its key count, 0 for `{}`. Read apart
  * from INVITATION_COLUMNS so a database without the column still lists its cards. `null` means the column is
  * not there (or the read failed): the caller leaves `infoCount` off, which is how the app knows the API

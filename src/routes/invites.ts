@@ -22,6 +22,7 @@ import {
   createInvitation,
   importDataByInvitation,
   infoCountsByInvitation,
+  heldInvitationIds,
   toInvitationDetail,
   type ReferredBy,
 } from "../lib/invites.js";
@@ -385,9 +386,13 @@ export default async function inviteRoutes(app: FastifyInstance) {
       );
 
       const imported = await importDataByInvitation(request, rows.map((r) => String(r.id)));
+      const held = await heldInvitationIds(
+        request,
+        rows.filter((r) => r.status === "accepted").map((r) => String(r.id))
+      );
       const documentCounts = await documentCountsByInvitation(
         request,
-        rows.filter((r) => r.status === "pending").map((r) => String(r.id))
+        rows.filter((r) => r.status === "pending" || held.has(String(r.id))).map((r) => String(r.id))
       );
 
       return rows.map((r) => {
@@ -401,8 +406,12 @@ export default async function inviteRoutes(app: FastifyInstance) {
           // The CSV columns this student came in with; null for anyone else.
           importData: imported.get(detail.id) ?? null,
           studentId: r.accepted_by ? String(r.accepted_by) : null,
-          // Files staged for a student who hasn't joined yet; 0 once they have (they are in the student's folder).
+          // Files staged for a student who hasn't joined yet; 0 once they have (they are in the student's folder),
+          // unless they are held (below).
           documentCount: documentCounts.get(detail.id) ?? 0,
+          // Someone other than the invited address's own account joined, so the staged files and details were not
+          // filed (20261216000007). Confirming the student files them; until then they stay with the invitation.
+          stagedHeld: held.has(detail.id),
           // What the counselor has filled in for them so far. Absent (not 0) while the column is missing:
           // the app reads its presence as "this API takes draft details".
           ...(infoCounts ? { infoCount: infoCounts.get(detail.id) ?? 0 } : {}),
