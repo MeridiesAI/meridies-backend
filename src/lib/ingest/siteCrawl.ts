@@ -344,6 +344,32 @@ export function pickPages(candidates: PageCandidate[], domain: string, max: numb
   return out;
 }
 
+/**
+ * Whether a page research found can be read as a seed: on the school's domain over http(s), a page rather than a
+ * file or the home page, a short query string at most. Looser than pickPages on purpose (no topic words needed: the
+ * research already judged what the page is about), as strict on where it is.
+ */
+export function seedPageOk(url: string, domain: string): boolean {
+  if (url.length > MAX_URL_CHARS || !onSchoolDomain(url, domain)) return false;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const path = asciiLower(u.pathname);
+  return path !== "/" && path !== "" && !SKIP_EXTENSIONS.test(path) && u.search.length <= MAX_QUERY_CHARS;
+}
+
+/** A seed's topic, from its path words; a page research found that names none is filed under academics. */
+export function seedTopic(url: string): Topic {
+  try {
+    return topicScore(wordsOf(new URL(url).pathname))?.topic ?? "academics";
+  } catch {
+    return "academics";
+  }
+}
+
 // ---- Text ------------------------------------------------------------------------------------
 
 /** A page's text as stored and hashed: control characters out, each line trimmed with its spaces collapsed, no blank lines. */
@@ -426,7 +452,15 @@ export type CrawlResult = {
   skipped: Record<string, number>;
   /** Set when the crawl stopped before reading pages. */
   stop: "no-website" | "robots" | "crawl-delay" | null;
+  /** The pages research found (lib/ingest/pageDiscovery.ts), when the crawl was given any or research ran. */
+  research?: SeedReport;
 };
+
+/**
+ * What the research-found pages did: whether research ran this time (else they came from `college_page_discovery`),
+ * how many it found, how many were read and how many no longer answer (404 or 410), and why research didn't help.
+ */
+export type SeedReport = { ran: boolean; found: number; seeds: number; seedsRead: number; seedsMissing: number; note: string | null };
 
 /** The longest Crawl-delay we wait out; a site asking for more is not read. */
 export const MAX_CRAWL_DELAY_SECONDS = 30;
@@ -454,7 +488,7 @@ function siteBase(website: string): URL | null {
 export async function crawlCollege(
   website: string | null,
   deps: CrawlFetchers & { throttle: HostThrottle },
-  opts: { maxPages: number }
+  opts: { maxPages: number; seeds?: string[] }
 ): Promise<CrawlResult> {
   const domain = schoolDomain(website);
   const base = website ? siteBase(website) : null;
@@ -557,10 +591,25 @@ export async function crawlCollege(
   }
   result.candidates = candidates.length;
 
+  // Research's pages go first, through the same guard (robots, the domain, one request a second); the topic picks
+  // fill what is left.
+  const seeds: PickedPage[] = [];
+  const seedKeys = new Set<string>();
+  for (const url of opts.seeds ?? []) {
+    const key = pageKey(url);
+    if (!key || seedKeys.has(key) || !seedPageOk(url, domain)) continue;
+    seedKeys.add(key);
+    seeds.push({ url, topic: seedTopic(url), score: 100 });
+    if (seeds.length >= opts.maxPages) break;
+  }
+  const seedStats = { read: 0, missing: 0 };
+  picks = [...seeds, ...picks.filter((p) => !seedKeys.has(pageKey(p.url) ?? ""))];
+
   // 3. The pages, in order, until enough were read.
   const read = new Set<string>();
-  for (const pick of picks) {
+  for (const [i, pick] of picks.entries()) {
     if (result.pages.length >= opts.maxPages) break;
+    const isSeed = i < seeds.length;
     try {
       const page = await deps.fetchPage(pick.url, { beforeRequest: guard });
       const key = pageKey(page.finalUrl);
@@ -572,9 +621,13 @@ export async function crawlCollege(
       read.add(key);
       const text = cleanPageText(page.text);
       result.pages.push({ url: page.finalUrl, title: page.title, text, chars: text.length, hash: contentHash(text), topic: pick.topic });
+      if (isSeed) seedStats.read++;
     } catch (err) {
-      skip(reasonOf(err));
+      const reason = reasonOf(err);
+      skip(reason);
+      if (isSeed && reason === "not-found") seedStats.missing++;
     }
   }
+  if (seeds.length) result.research = { ran: false, found: 0, seeds: seeds.length, seedsRead: seedStats.read, seedsMissing: seedStats.missing, note: null };
   return result;
 }

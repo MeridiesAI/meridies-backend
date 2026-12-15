@@ -7,9 +7,15 @@
  *   add --dry-run   crawl and extract, print the yield report, write nothing to the catalog
  *   add --force     read every page again, even those whose text hasn't changed since the last run
  *   add --concurrency N   colleges at a time (default 3, at most 8); each site still gets one request a second
+ *   add --rediscover      research every college's pages again (normally once, then yearly or when they go missing)
+ *   add --no-research     no research call: read only the pages already saved, plus the sitemap guesses
  *
- * Needs SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and ANTHROPIC_API_KEY (from .env), and migrations 20261119000001 and
- * 20261124000007 applied. Model calls spend the "college-features" system budget (1,500 a month) and write ai_runs
+ * The first time a college is read, one research call (Sonnet 5.5, web search on its own domain, the same
+ * "college-features" budget) finds its pages for undergraduates; they are saved in college_page_discovery and read
+ * first from then on (src/lib/ingest/pageDiscovery.ts). A dry run researches but saves nothing.
+ *
+ * Needs SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and ANTHROPIC_API_KEY (from .env), and migrations 20261119000001,
+ * 20261124000007 and 20261215000001 applied. Model calls spend the "college-features" system budget (1,500 a month) and write ai_runs
  * rows, dry run or not; a run writes one ai_runs summary row (module college-features, input.kind "run-summary").
  * The first run downloads the embedding model (about 130 MB) unless it is a dry run.
  */
@@ -20,8 +26,9 @@ const value = (name: string) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : undefined;
 };
-const usage = "Usage: npm run ingest:features -- [--limit N | --college <id,...>] [--dry-run] [--force] [--concurrency N]";
-const known = new Set(["--limit", "--college", "--dry-run", "--force", "--concurrency"]);
+const usage =
+  "Usage: npm run ingest:features -- [--limit N | --college <id,...>] [--dry-run] [--force] [--concurrency N] [--rediscover | --no-research]";
+const known = new Set(["--limit", "--college", "--dry-run", "--force", "--concurrency", "--rediscover", "--no-research"]);
 for (let i = 0; i < args.length; i++) {
   const a = args[i]!;
   if (!known.has(a)) {
@@ -56,6 +63,12 @@ if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
 }
 const dryRun = flag("dry-run");
 const force = flag("force");
+const rediscover = flag("rediscover");
+const noResearch = flag("no-research");
+if (rediscover && noResearch) {
+  console.error(`Use --rediscover or --no-research, not both.\n${usage}`);
+  process.exit(1);
+}
 
 // After the arguments: importing the job reads the environment (src/env.ts), which fails loudly when it's incomplete.
 const { runCollegeFeaturesJob } = await import("../../src/lib/ingest/collegeFeaturesRun.js");
@@ -69,11 +82,19 @@ const log = {
 
 console.log(
   `${dryRun ? "Dry run: " : ""}reading ${collegeIds ? `${collegeIds.length} college(s)` : `the ${limit} most-listed colleges`}` +
-    `${force ? ", every page" : ""}, ${concurrency} at a time.`
+    `${force ? ", every page" : ""}${rediscover ? ", researching every college's pages again" : noResearch ? ", no page research" : ""}, ${concurrency} at a time.`
 );
-const outcome = await runCollegeFeaturesJob({ collegeIds, limit, dryRun, force, concurrency }, log, (r) => {
+const outcome = await runCollegeFeaturesJob({ collegeIds, limit, dryRun, force, concurrency, rediscover, noResearch }, log, (r) => {
   const drops = r.dropped ? Object.entries(r.dropped).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`).join(", ") : "";
-  console.log(`  ${r.status.padEnd(10)} ${r.name}: ${r.pagesFetched} pages, ${r.featuresFound} features${r.featuresCleared ? ` (${r.featuresCleared} cleared)` : ""}, ${r.opportunitiesFound} opportunities${r.note ? ` (${r.note})` : ""}${drops ? ` [dropped: ${drops}]` : ""}`);
+  const rs = r.research;
+  const research = rs
+    ? ` {${rs.ran ? `research found ${rs.found} pages; ` : ""}${rs.seedsRead}/${rs.seeds} saved pages read${rs.seedsMissing ? `, ${rs.seedsMissing} gone` : ""}${rs.note ? `; ${rs.note}` : ""}}`
+    : "";
+  console.log(
+    `  ${r.status.padEnd(10)} ${r.name}: ${r.pagesFetched} pages, ${r.featuresFound} features${r.featuresCleared ? ` (${r.featuresCleared} cleared)` : ""}, ${r.opportunitiesFound} opportunities` +
+      `${r.quotesRepaired ? `, ${r.quotesRepaired} quotes kept as the page has them` : ""}${r.note ? ` (${r.note})` : ""}${research}${drops ? ` [dropped: ${drops}]` : ""}`
+  );
+  for (const x of r.samples) console.log(`      ${x.reason}: ${x.item || "-"}${x.quote ? ` "${x.quote}"` : ""}`);
 });
 if (!outcome.ok) {
   console.error(outcome.message);

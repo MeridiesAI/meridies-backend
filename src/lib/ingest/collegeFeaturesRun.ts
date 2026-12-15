@@ -1,11 +1,13 @@
 /**
  * Wiring for the college features ingest (lib/ingest/collegeFeatures.ts), used by `npm run ingest:features`
- * (scripts/ingest/college-features.ts): the real crawler (lib/links.ts, the SSRF-safe fetcher, through
+ * (scripts/ingest/college-features.ts): the page research (lib/ingest/pageDiscovery.ts: one cited research call on
+ * Sonnet per college that needs it, restricted to its own domain, on the same "college-features" budget), the real crawler (lib/links.ts, the SSRF-safe fetcher, through
  * lib/ingest/siteCrawl.ts's robots.txt and per-host rate), the model on the job's own system budget (Haiku,
  * module "college-features", an ai_runs row per call), the in-process embedder, and the service-role store.
  *
  * A system job acting for no one: it reads public catalog rows and the colleges' public pages, and writes only
- * catalog tables no client can write (college_core_features, college_opportunities, college_source_pages; a feature its
+ * catalog tables no client can write (college_core_features, college_opportunities, college_source_pages,
+ * college_page_discovery; a feature its
  * re-read page no longer supports is deleted) and the run's ai_runs summary row. No student or counselor data is read
  * except which colleges students list, as ids.
  */
@@ -13,7 +15,8 @@ import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { hasAnthropic } from "../../env.js";
-import { FAST_MODEL, runSystemStructured } from "../anthropic.js";
+import { FAST_MODEL, runSystemResearch, runSystemStructured } from "../anthropic.js";
+import { DISCOVERY_MODEL } from "../eventsDiscovery.js";
 import { embed } from "../embeddings.js";
 import { fetchCrawlFile, fetchSitePage } from "../links.js";
 import { topRosterColleges } from "../rosterColleges.js";
@@ -29,6 +32,14 @@ import {
   type PageWrite,
   type RunReport,
 } from "./collegeFeatures.js";
+import {
+  crawlWithDiscovery,
+  DISCOVERY_SEARCHES,
+  PAGE_DISCOVERY_SYSTEM,
+  pageDiscoveryQuestion,
+  type DiscoveryDeps,
+  type DiscoveryRow,
+} from "./pageDiscovery.js";
 import { crawlCollege, HostThrottle } from "./siteCrawl.js";
 
 type Row = Record<string, unknown>;
@@ -37,7 +48,8 @@ type Log = { info(o: object, m?: string): void; warn(o: object, m?: string): voi
 const LEASE = "college-features";
 /** Twenty colleges take minutes; a few hundred, an hour or two at one request a second per site. */
 const LEASE_TTL_SECONDS = 6 * 60 * 60;
-const MIGRATIONS = "20261119000001_list_builder_learning.sql and 20261124000007_college_source_pages.sql";
+const MIGRATIONS =
+  "20261119000001_list_builder_learning.sql, 20261124000007_college_source_pages.sql and 20261215000001_college_page_discovery.sql";
 
 /** pgvector's text form: "[0.1,0.2,...]". */
 const toVector = (v: number[] | null) => (v ? `[${v.join(",")}]` : null);
@@ -158,7 +170,8 @@ async function missingSchema(svc: SupabaseClient): Promise<string | null> {
   const pages = await svc.from("college_source_pages").select("college_id").limit(0);
   const opps = await svc.from("college_opportunities").select("missed_runs").limit(0);
   const feats = await svc.from("college_core_features").select("college_id").limit(0);
-  return pages.error || opps.error || feats.error ? `Apply ${MIGRATIONS} first.` : null;
+  const found = await svc.from("college_page_discovery").select("college_id").limit(0);
+  return pages.error || opps.error || feats.error || found.error ? `Apply ${MIGRATIONS} first.` : null;
 }
 
 /** The live model call: one Haiku call on the job's system budget, its ai_runs row written by runSystemStructured. */
@@ -186,6 +199,33 @@ function liveExtract(log: Log): ExtractCall {
   };
 }
 
+/** The saved discoveries, service role, keyed by the college id the job picked. */
+function discoveryStore(svc: SupabaseClient): Pick<DiscoveryDeps, "read" | "save" | "markStale"> {
+  return {
+    async read(collegeId) {
+      const { data, error } = await svc.from("college_page_discovery").select("urls, discovered_at, stale_at").eq("college_id", collegeId).maybeSingle();
+      if (error) throw new Error(`college_page_discovery: ${error.message}`);
+      if (!data) return null;
+      const r = data as Row;
+      return {
+        urls: Array.isArray(r.urls) ? (r.urls as unknown[]).filter((u): u is string => typeof u === "string") : [],
+        discovered_at: String(r.discovered_at),
+        stale_at: (r.stale_at as string | null) ?? null,
+      } satisfies DiscoveryRow;
+    },
+    async save(collegeId, urls, model, at) {
+      const { error } = await svc
+        .from("college_page_discovery")
+        .upsert({ college_id: collegeId, urls, model, discovered_at: at, stale_at: null }, { onConflict: "college_id" });
+      if (error) throw new Error(`college_page_discovery: ${error.message}`);
+    },
+    async markStale(collegeId, at) {
+      const { error } = await svc.from("college_page_discovery").update({ stale_at: at }).eq("college_id", collegeId);
+      if (error) throw new Error(`college_page_discovery: ${error.message}`);
+    },
+  };
+}
+
 async function collegesByIds(svc: SupabaseClient, ids: string[]): Promise<{ found: CollegeInput[]; missing: string[] }> {
   const { data, error } = await svc.from("colleges").select("id, name, website").in("id", ids);
   if (error) throw new Error(`colleges: ${error.message}`);
@@ -201,7 +241,13 @@ async function collegesByIds(svc: SupabaseClient, ids: string[]): Promise<{ foun
 }
 
 /** The run as one ai_runs row: totals, the low-yield list and a line per college (public catalog facts only). */
-async function writeSummary(svc: SupabaseClient, report: RunReport, selection: "roster" | "ids", log: Log): Promise<void> {
+async function writeSummary(
+  svc: SupabaseClient,
+  report: RunReport,
+  selection: "roster" | "ids",
+  opts: Pick<FeaturesJobOptions, "rediscover" | "noResearch">,
+  log: Log
+): Promise<void> {
   const compact = (c: CollegeReport) => ({
     collegeId: c.collegeId,
     name: c.name,
@@ -218,6 +264,9 @@ async function writeSummary(svc: SupabaseClient, report: RunReport, selection: "
     deactivated: c.deactivated,
     inputTokens: c.inputTokens,
     outputTokens: c.outputTokens,
+    research: c.research,
+    quotesRepaired: c.quotesRepaired,
+    samples: c.samples,
     lowYield: c.lowYield,
     note: c.note,
   });
@@ -227,7 +276,7 @@ async function writeSummary(svc: SupabaseClient, report: RunReport, selection: "
     module: "college-features",
     model: report.model,
     status: report.stoppedBy ? "failed" : "succeeded",
-    input: { kind: "run-summary", selection, dryRun: report.dryRun, force: report.force, colleges: report.colleges.length },
+    input: { kind: "run-summary", selection, dryRun: report.dryRun, force: report.force, colleges: report.colleges.length, rediscover: Boolean(opts.rediscover), noResearch: Boolean(opts.noResearch) },
     output: { totals: report.totals, lowYield: report.lowYield, stoppedBy: report.stoppedBy, colleges: report.colleges.map(compact) },
     input_tokens: report.totals.inputTokens,
     output_tokens: report.totals.outputTokens,
@@ -238,7 +287,17 @@ async function writeSummary(svc: SupabaseClient, report: RunReport, selection: "
   if (error) log.warn({ code: error.code }, "college features: the summary row wasn't written");
 }
 
-export type FeaturesJobOptions = { limit?: number; collegeIds?: string[]; dryRun?: boolean; force?: boolean; concurrency?: number };
+export type FeaturesJobOptions = {
+  limit?: number;
+  collegeIds?: string[];
+  dryRun?: boolean;
+  force?: boolean;
+  concurrency?: number;
+  /** Research every college's pages again, whatever is saved. */
+  rediscover?: boolean;
+  /** No research call: only the saved pages and the sitemap guesses. */
+  noResearch?: boolean;
+};
 
 export type FeaturesJobOutcome =
   | { ok: true; report: RunReport; missing: string[] }
@@ -280,15 +339,38 @@ export async function runCollegeFeaturesJob(
       colleges,
       {
         store: supabaseFeatureStore(svc),
-        crawl: (website) =>
-          crawlCollege(
-            website,
+        crawl: (college, o) =>
+          crawlWithDiscovery(
+            college,
             {
-              throttle,
-              fetchFile: (url, kind, o) => fetchCrawlFile(url, kind, o),
-              fetchPage: (url, o) => fetchSitePage(url, { ...o, mainContent: true }),
+              ...discoveryStore(svc),
+              research: (c, domain) =>
+                runSystemResearch(
+                  {
+                    module: "college-features",
+                    budget: "college-features",
+                    model: DISCOVERY_MODEL,
+                    system: PAGE_DISCOVERY_SYSTEM,
+                    question: pageDiscoveryQuestion(c),
+                    domains: [domain],
+                    maxSearches: DISCOVERY_SEARCHES,
+                  },
+                  log
+                ),
+              crawl: (website, seeds) =>
+                crawlCollege(
+                  website,
+                  {
+                    throttle,
+                    fetchFile: (url, kind, f) => fetchCrawlFile(url, kind, f),
+                    fetchPage: (url, f) => fetchSitePage(url, { ...f, mainContent: true }),
+                  },
+                  { maxPages: MAX_PAGES, seeds }
+                ),
+              model: DISCOVERY_MODEL,
+              log,
             },
-            { maxPages: MAX_PAGES }
+            { dryRun: o.dryRun, rediscover: opts.rediscover, noResearch: opts.noResearch }
           ),
         extract: liveExtract(log),
         embed,
@@ -297,7 +379,7 @@ export async function runCollegeFeaturesJob(
       },
       { dryRun: opts.dryRun, force: opts.force, concurrency: opts.concurrency, onCollege }
     );
-    await writeSummary(svc, report, opts.collegeIds?.length ? "ids" : "roster", log);
+    await writeSummary(svc, report, opts.collegeIds?.length ? "ids" : "roster", opts, log);
     return { ok: true, report, missing };
   } finally {
     if (!opts.dryRun) await svc.rpc("release_job_lease", { p_name: LEASE, p_holder: holder });
