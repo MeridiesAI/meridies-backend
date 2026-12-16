@@ -1700,7 +1700,11 @@ the database (`20261010*`):
   student's own files (PDF, image, .docx/.txt, .xlsx/.csv in the capped parse
   process; the hand-in's document rules and byte cap) and returns proposed
   rows, storing nothing; `POST /profile-updates/file { draft }` files one the
-  student confirmed, under the same checks. **`POST /application/activities/from-document { studentId?,
+  student confirmed, under the same checks. **Only the API writes the log** (bug sweep 2026-11-28, R2-1 follow-up,
+  `20261218000002`): clients may only SELECT `profile_updates`; `fileDraft` writes the sheet row on the student's own
+  client and the log row with the service role, for the caller's own id only, so a student can't put a "filed update"
+  in front of their counselor through PostgREST. Test: `test/integration/profile-updates-server-only.test.mjs`.
+  **`POST /application/activities/from-document { studentId?,
   documentId }`** (the student, or a counselor who can edit them; 20 a minute) proposes Activities rows from an
   activity list in the student's Files for the Application page (`lib/activityListImport.ts`): a .xlsx/.csv whose
   header row names the Common App's columns ("Activity type", "Position", "Organization", "Description", "Grades",
@@ -1716,8 +1720,8 @@ the database (`20261010*`):
   documentId }`, same people, 20 an hour; `lib/activityImport.ts`): it takes those proposals and **writes** the
   activities that aren't `onSheet` as `source = 'ai'` rows (never changing or removing a row, stopping at the 30-row
   cap, a full sheet answers before any read), and answers `{ added, skippedDuplicates, full }`. The app calls it right
-  after an upload filed as `activity-list`. Honors are not written; no `profile_updates` log row (that table's insert
-  policy is the student's own). Test: `test/unit/activity-import.test.ts`.
+  after an upload filed as `activity-list`. Honors are not written; no `profile_updates` log row (only a Profile Update
+  filing writes one). Test: `test/unit/activity-import.test.ts`.
 - **The roster's Last login** (no migration). `GET /students` rows carry `lastActiveAt` (`profiles.last_active_at`, stamped hourly by `touchLastActive`; `rosterLastActive` in `lib/inactivity.ts`: an ISO instant, null when never or unreadable); the school practice type is `profile.practiceType`, no column. Counselor-only: `GET /students/:id` and `/me` don't carry it. Test: `test/unit/rosterActivity.test.ts`.
 - **The questionnaire fills the record** (`20261023010001`-`04`). The
   onboarding questionnaire saves `profiles.profile.intakeAnswers` (`PATCH
