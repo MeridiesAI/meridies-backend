@@ -1399,7 +1399,7 @@ export default async function pipelineRoutes(app: FastifyInstance) {
       }
       const wantsLink = b.send && (to || text);
       // The links count as the family's only when the email goes to the card's address and nobody else.
-      const family = goesOnlyToFamily({ text, to, cc: b.cc, contact });
+      const family = goesOnlyToFamily({ text, to: text ? phoneOf(contact) : to, cc: b.cc, contact });
       const cardLink = wantsLink && cardOk ? await payLinkIfCards(request, invoice, draft.amountDueCents, family) : null;
       // An invoice that names its ways to pay always gets its own page: the card link when there is one, else a view-only link.
       const viewLink = wantsLink && (composer || text) && !cardLink ? await viewLinkFor(request, invoice, family) : null;

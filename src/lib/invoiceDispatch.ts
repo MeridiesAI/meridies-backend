@@ -343,7 +343,7 @@ async function sendDraft(svc: SupabaseClient, draft: Row, creator: string, claim
   }
 
   const cardOk = takesCardMethod(p.methods ?? null);
-  const family = goesOnlyToFamily({ text, to, cc: p.cc, contact });
+  const family = goesOnlyToFamily({ text, to: text ? phone : to, cc: p.cc, contact });
   const card = cardOk ? await cardLink(svc, invoice, inv.amountDueCents, creator, family, log) : null;
   const view = !card && (composer || text) ? await viewLink(svc, invoice, creator, family, log) : null;
   const withView: InvoiceExtras | null = extras && view ? { ...extras, viewUrl: view } : extras;
@@ -539,7 +539,7 @@ async function sendReminder(
   const sentTo = String(invoice.sent_to ?? "");
   const viaText = sentTo !== "" && !sentTo.includes("@");
   const to = sentTo || String(contact.parent_email || contact.student_email || "");
-  const family = goesOnlyToFamily({ text: viaText, to, cc: extras?.cc, contact });
+  const family = goesOnlyToFamily({ text: viaText, to: viaText ? sentTo : to, cc: viaText ? null : extras?.cc, contact });
   const card = takesCardMethod(extras?.acceptedKeys) ? await cardLink(svc, invoice, owedCents, creator, family, log) : null;
   if (extras && !card) {
     const view = await viewLink(svc, invoice, creator, family, log);

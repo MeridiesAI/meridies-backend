@@ -10,7 +10,17 @@ import {
   renderInvoicePageBody,
   type InvoiceDocument,
 } from "../../src/lib/invoiceDocument.js";
-import { checkInvoiceAgreement, contractFieldsMessage, invoiceAgreementInput, issueInvoiceAgreement, resolveInvoiceAgreement, withAgreementSubject } from "../../src/lib/invoiceAgreement.js";
+import {
+  checkAgreementRecipients,
+  checkInvoiceAgreement,
+  contractFieldsMessage,
+  familyAddress,
+  goesOnlyToFamily,
+  invoiceAgreementInput,
+  issueInvoiceAgreement,
+  resolveInvoiceAgreement,
+  withAgreementSubject,
+} from "../../src/lib/invoiceAgreement.js";
 import { HttpError } from "../../src/lib/errors.js";
 
 const PAY = "https://api.example.com/pay/paytok";
@@ -387,4 +397,41 @@ test("the service client (the cron) never signs a draft", async () => {
     assert.equal(await rejects(issueInvoiceAgreement(db, { contactId: "c", counselorId: "c-1", input: { draftId: DRAFT_ID }, resolved: { id: null, title: "T" } })), "409 draft_contract_send_now");
     assert.deepEqual(writes, []);
   });
+});
+
+// Bug sweep 2026-11-28, A7 follow-up (20261218000003): an agreement invoice goes only to the card's family address.
+test("familyAddress: the parent's email, else the student's, trimmed and lower-cased", () => {
+  assert.equal(familyAddress({ parent_email: " Pat@Fam.test ", student_email: "kid@fam.test" }), "pat@fam.test");
+  assert.equal(familyAddress({ parent_email: "  ", student_email: "Kid@Fam.test" }), "kid@fam.test");
+  assert.equal(familyAddress({}), "");
+});
+
+test("checkAgreementRecipients: with an agreement, a changed To or any Cc is 400 agreement_family_address_only", () => {
+  const contact = { parent_email: "pat@fam.test", student_email: "kid@fam.test" };
+  const ag = { agreementId: "00000000-0000-4000-8000-000000000001" };
+  const refused = (fn: () => void) =>
+    assert.throws(fn, (e: unknown) => e instanceof HttpError && e.statusCode === 400 && e.code === "agreement_family_address_only");
+  refused(() => checkAgreementRecipients(ag, { to: "me@self.test", contact }));
+  refused(() => checkAgreementRecipients(ag, { to: "kid@fam.test", contact })); // the student isn't the card's family address here
+  refused(() => checkAgreementRecipients(ag, { cc: ["me@self.test"], contact }));
+  refused(() => checkAgreementRecipients(ag, { to: "pat@fam.test", cc: ["pat@fam.test"], contact }));
+  assert.doesNotThrow(() => checkAgreementRecipients(ag, { contact }));
+  assert.doesNotThrow(() => checkAgreementRecipients(ag, { to: "PAT@fam.test", cc: [], contact }));
+  // Without an agreement nothing changes.
+  assert.doesNotThrow(() => checkAgreementRecipients(undefined, { to: "me@self.test", cc: ["x@y.test"], contact }));
+});
+
+test("goesOnlyToFamily: a token is the family's only for the card's address and nobody else", () => {
+  const contact = { parent_email: "pat@fam.test" };
+  assert.equal(goesOnlyToFamily({ to: "pat@fam.test", contact }), true);
+  assert.equal(goesOnlyToFamily({ to: "Pat@Fam.test", cc: [], contact }), true);
+  assert.equal(goesOnlyToFamily({ to: "pat@fam.test", cc: ["x@y.test"], contact }), false);
+  assert.equal(goesOnlyToFamily({ to: "me@self.test", contact }), false);
+  assert.equal(goesOnlyToFamily({ to: "", contact: {} }), false);
+  // A text counts only to a phone on the card (a reminder reads the number from the client-writable sent_to).
+  const phones = { parent_phone: "+1 (555) 010-2000", student_phone: "555-010-3000" };
+  assert.equal(goesOnlyToFamily({ text: true, to: "+15550102000", contact: phones }), true);
+  assert.equal(goesOnlyToFamily({ text: true, to: "5550103000", contact: phones }), true);
+  assert.equal(goesOnlyToFamily({ text: true, to: "+15559999999", contact: phones }), false);
+  assert.equal(goesOnlyToFamily({ text: true, to: "", contact: {} }), false);
 });

@@ -21,6 +21,9 @@
 --      role, right after the insert, before any token is minted).
 --   3. `pipeline_invoices_agreement_relinked` (AFTER UPDATE OF agreement_id): if an invoice's agreement ever changes,
 --      the tokens minted before it lose `sent_to_family` (a backstop: the API links before it mints).
+--   4. Once: a family token of an invoice that carries an agreement and went out with a Cc, or whose last send went to
+--      an address that isn't the card's family address, loses `sent_to_family` (paying keeps working). Only tokens
+--      minted since 20261217000001 can be the family's at all, so this is a small set.
 --
 -- Deploy order: code first, then this file (either order is safe). Code first: the new build already refuses To/Cc
 -- with an agreement, marks a token as the family's only when the email goes to the card's address alone, and links
@@ -86,3 +89,17 @@ revoke all on function private.pipeline_invoices_agreement_relinked() from publi
 drop trigger if exists pipeline_invoices_agreement_relinked on public.pipeline_invoices;
 create trigger pipeline_invoices_agreement_relinked after update of agreement_id on public.pipeline_invoices
   for each row execute function private.pipeline_invoices_agreement_relinked();
+
+-- 4. Once (re-runnable): tokens that may have reached someone other than the family lose Review ----------------------
+
+update public.pipeline_pay_tokens p set sent_to_family = false
+  from public.pipeline_invoices i
+  join public.pipeline_contacts c on c.id = i.contact_id
+ where p.invoice_id = i.id
+   and p.sent_to_family
+   and i.agreement_id is not null
+   and (
+     coalesce(cardinality(i.cc), 0) > 0
+     or (position('@' in coalesce(i.sent_to, '')) > 0
+         and lower(btrim(i.sent_to)) is distinct from lower(btrim(coalesce(nullif(btrim(c.parent_email), ''), c.student_email, ''))))
+   );

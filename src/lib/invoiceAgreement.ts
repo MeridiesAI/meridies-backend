@@ -116,13 +116,18 @@ export function checkAgreementRecipients(
   }
 }
 
+const digits = (v: unknown): string => String(v ?? "").replace(/\D/g, "");
+
 /**
  * Whether a pay token minted for this message may count as the family's (`sent_to_family`, which lets the pay page
- * open the invoice's agreement): only when the email goes to the card's family address and nobody else. A text goes to
- * the card's phone (an invoice text never carries an agreement).
+ * open the invoice's agreement): only when the email goes to the card's family address and nobody else, or the text
+ * goes to a phone on the card (`to` is the number; a reminder reads it from the client-writable `sent_to`).
  */
 export function goesOnlyToFamily(opts: { text?: boolean; to: string | null | undefined; cc?: readonly string[] | null; contact: Row }): boolean {
-  if (opts.text) return true;
+  if (opts.text) {
+    const d = digits(opts.to);
+    return d !== "" && (d === digits(opts.contact.parent_phone) || d === digits(opts.contact.student_phone));
+  }
   const fam = familyAddress(opts.contact);
   return fam !== "" && String(opts.to ?? "").trim().toLowerCase() === fam && (opts.cc?.length ?? 0) === 0;
 }
