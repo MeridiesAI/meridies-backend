@@ -83,6 +83,50 @@ export function checkInvoiceAgreement(input: InvoiceAgreementInput | undefined, 
   if (!env.PUBLIC_API_URL) throw agreementsUnavailable();
 }
 
+/**
+ * The family's address on the contact card: the parent's email, else the student's (the address
+ * `POST /agreements/:id/send` uses), trimmed and lower-cased; "" when the card has neither.
+ */
+export function familyAddress(contact: Row): string {
+  const parent = String(contact.parent_email ?? "").trim();
+  return (parent || String(contact.student_email ?? "").trim()).toLowerCase();
+}
+
+/** The code for a To or Cc change on an invoice that carries an agreement (bug sweep 2026-11-28, A7 follow-up). */
+export const AGREEMENT_FAMILY_ADDRESS_ONLY = "agreement_family_address_only";
+
+/**
+ * An invoice that carries an agreement goes only to the family's address on the card: no other To, no Cc. Its email
+ * holds the agreement's /agree link and the family's pay link (which can open Review and accept), so a To or Cc of the
+ * sender's choosing would let them accept as the family. A To equal to the card's address is the same send and is
+ * fine. Without an agreement, nothing changes. 400 `agreement_family_address_only`.
+ */
+export function checkAgreementRecipients(
+  input: InvoiceAgreementInput | undefined | null,
+  opts: { to?: string | null; cc?: readonly string[] | null; contact: Row }
+): void {
+  if (!input) return;
+  const changedTo = Boolean(opts.to) && String(opts.to).trim().toLowerCase() !== familyAddress(opts.contact);
+  if (changedTo || (opts.cc?.length ?? 0) > 0) {
+    throw new HttpError(
+      400,
+      "An invoice with an agreement goes only to the family's email on the contact card, with no Cc. Remove the To and Cc changes, or update the email on the card.",
+      AGREEMENT_FAMILY_ADDRESS_ONLY
+    );
+  }
+}
+
+/**
+ * Whether a pay token minted for this message may count as the family's (`sent_to_family`, which lets the pay page
+ * open the invoice's agreement): only when the email goes to the card's family address and nobody else. A text goes to
+ * the card's phone (an invoice text never carries an agreement).
+ */
+export function goesOnlyToFamily(opts: { text?: boolean; to: string | null | undefined; cc?: readonly string[] | null; contact: Row }): boolean {
+  if (opts.text) return true;
+  const fam = familyAddress(opts.contact);
+  return fam !== "" && String(opts.to ?? "").trim().toLowerCase() === fam && (opts.cc?.length ?? 0) === 0;
+}
+
 /** The subject when an agreement goes with the invoice. */
 export function withAgreementSubject(subject: string): string {
   return `${subject} · agreement to review`.slice(0, 200);
