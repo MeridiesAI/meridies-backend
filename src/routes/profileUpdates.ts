@@ -333,6 +333,8 @@ export default async function profileUpdateRoutes(app: FastifyInstance) {
       const missing = missingFields(draft);
       if (missing.length > 0) throw badRequest(`Fill in ${missing.join(", ")} first.`);
       if (notAnAchievement(draft)) throw badRequest(NOT_AN_ACHIEVEMENT_REPLY);
+      // The filed log row is written with the service role (fileDraft); refuse before a thread is made without it.
+      if (!serviceClient()) throw unavailable("Profile Update isn't available right now.");
       const studentId = request.auth.userId;
       const { data: thread, error } = await request.db
         .from("profile_update_threads")
