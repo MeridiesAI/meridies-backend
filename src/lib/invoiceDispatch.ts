@@ -25,7 +25,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { approvedCounselorIds } from "./access.js";
 import { todayIn } from "./crm.js";
 import { HttpError } from "./errors.js";
-import { checkInvoiceAgreement, contractAttachment, draftSendNow, issueInvoiceAgreement, resolveInvoiceAgreement } from "./invoiceAgreement.js";
+import {
+  checkAgreementRecipients,
+  checkInvoiceAgreement,
+  contractAttachment,
+  draftSendNow,
+  goesOnlyToFamily,
+  issueInvoiceAgreement,
+  resolveInvoiceAgreement,
+} from "./invoiceAgreement.js";
 import { hasComposerFields, toStoredLines } from "./invoiceComposer.js";
 import { draftPayload, payloadProblem, type DraftPayload } from "./invoiceDrafts.js";
 import { invoiceStatus, readPractice, type PracticeIdentity } from "./invoiceDocument.js";
@@ -91,21 +99,22 @@ async function senderFields(userId: string, contactId: string, party: "parent" |
 }
 
 /** A card pay link when the practice takes cards, else null; never throws. */
-async function cardLink(svc: SupabaseClient, invoice: Row, owedCents: number, userId: string, log: Log): Promise<string | null> {
+/** `family`: the message goes to the card's family address and nobody else (`goesOnlyToFamily`); only then is the token the family's. */
+async function cardLink(svc: SupabaseClient, invoice: Row, owedCents: number, userId: string, family: boolean, log: Log): Promise<string | null> {
   if (owedCents <= 0) return null;
   try {
     if (!(await stripeConfigured(svc))) return null;
     const acct = await practiceAccount(svc, String(invoice.number_scope));
-    return acct?.charges_enabled === true ? await mintPayLink(svc, String(invoice.id), userId, { sentToFamily: true, fallback: svc }) : null;
+    return acct?.charges_enabled === true ? await mintPayLink(svc, String(invoice.id), userId, { sentToFamily: family, fallback: svc }) : null;
   } catch (err) {
     log.warn({ err: serializeErr(err) }, "invoice dispatch: could not make a pay link");
     return null;
   }
 }
 
-async function viewLink(svc: SupabaseClient, invoice: Row, userId: string, log: Log): Promise<string | null> {
+async function viewLink(svc: SupabaseClient, invoice: Row, userId: string, family: boolean, log: Log): Promise<string | null> {
   try {
-    return await mintPayLink(svc, String(invoice.id), userId, { sentToFamily: true, fallback: svc });
+    return await mintPayLink(svc, String(invoice.id), userId, { sentToFamily: family, fallback: svc });
   } catch (err) {
     log.warn({ err: serializeErr(err) }, "invoice dispatch: could not make a view link");
     return null;
@@ -259,6 +268,8 @@ async function sendDraft(svc: SupabaseClient, draft: Row, creator: string, claim
     throw new Permanent("The card has no email address");
   }
   checkInvoiceAgreement(p.agreement, { to, send: true });
+  // A saved row the route didn't write (or saved before this rule): an agreement still goes only to the card's address.
+  checkAgreementRecipients(p.agreement, { to: p.to, cc: p.cc, contact });
   const resolved = p.agreement ? await resolveInvoiceAgreement(svc, contactId, p.agreement) : null;
 
   const practiceId = practiceIdOf(contact);
@@ -332,8 +343,9 @@ async function sendDraft(svc: SupabaseClient, draft: Row, creator: string, claim
   }
 
   const cardOk = takesCardMethod(p.methods ?? null);
-  const card = cardOk ? await cardLink(svc, invoice, inv.amountDueCents, creator, log) : null;
-  const view = !card && (composer || text) ? await viewLink(svc, invoice, creator, log) : null;
+  const family = goesOnlyToFamily({ text, to: text ? phone : to, cc: p.cc, contact });
+  const card = cardOk ? await cardLink(svc, invoice, inv.amountDueCents, creator, family, log) : null;
+  const view = !card && (composer || text) ? await viewLink(svc, invoice, creator, family, log) : null;
   const withView: InvoiceExtras | null = extras && view ? { ...extras, viewUrl: view } : extras;
   const practice = await practiceFor(svc, contact, sender, creator);
   const mail = invoiceEmail(contact, inv, String(invoice.number), sender.fullName, practice, draftStatus(inv), card, agreement ? { title: agreement.title, url: agreement.url } : null, withView, view);
@@ -522,16 +534,20 @@ async function sendReminder(
     plan: planLine(account, live.findIndex((i) => i.id === dto.id) + 1),
   };
   let extras = await buildExtras(svc, practiceIdOf(contact), sourceFromInvoiceRow(invoice));
-  const card = takesCardMethod(extras?.acceptedKeys) ? await cardLink(svc, invoice, owedCents, creator, log) : null;
+  // Where it goes is decided before the links: `sent_to` (client-writable) and the stored Cc can differ from the card,
+  // and then the reminder's token is not the family's (no Review on its pay page; paying works).
+  const sentTo = String(invoice.sent_to ?? "");
+  const viaText = sentTo !== "" && !sentTo.includes("@");
+  const to = sentTo || String(contact.parent_email || contact.student_email || "");
+  const family = goesOnlyToFamily({ text: viaText, to: viaText ? sentTo : to, cc: viaText ? null : extras?.cc, contact });
+  const card = takesCardMethod(extras?.acceptedKeys) ? await cardLink(svc, invoice, owedCents, creator, family, log) : null;
   if (extras && !card) {
-    const view = await viewLink(svc, invoice, creator, log);
+    const view = await viewLink(svc, invoice, creator, family, log);
     if (view) extras = { ...extras, viewUrl: view };
   }
   const practice = await practiceFor(svc, contact, sender, creator);
   const mail = invoiceEmail(contact, draft, dto.number, sender.fullName, practice, invoiceStatus(state ?? dto.state), card, null, extras);
   const words = reminderWords(offset);
-  const sentTo = String(invoice.sent_to ?? "");
-  const viaText = sentTo !== "" && !sentTo.includes("@");
 
   if (viaText) {
     const phone = sentTo;
@@ -546,7 +562,6 @@ async function sendReminder(
     });
     return sms.status === "sent";
   }
-  const to = sentTo || String(contact.parent_email || contact.student_email || "");
   if (!to) return false;
   const sent = await sendEmail({
     ...(await senderFields(creator, String(contact.id), contact.parent_email ? "parent" : "student", sender, log)),

@@ -112,10 +112,12 @@ const emailTok = /\/agree\/([A-Za-z0-9_-]{43})/.exec(m2?.Text ?? "")?.[1];
 check("...and the link in the email still works", (await pub("GET", `/agree/${emailTok}`)).status === 200);
 // A forged pointer to another family's agreement never gets a link.
 await sql(`update public.pipeline_invoices set agreement_id = '${ag.id}' where number = '${sent2.body.invoiceNumber}' and contact_id = '${contact.id}'`);
-check("(a pointer to an accepted agreement offers nothing)", (await pub("POST", `/pay/${payPath}/contract`)).status === 404);
+// Since 20261218000003 a changed agreement_id also takes Review away from the invoice's earlier tokens, so these
+// forged pointers are refused with that 403 (agreement_review_family_link_only) or, without it, 404: never a link.
+check("(a pointer to an accepted agreement offers nothing)", [403, 404].includes((await pub("POST", `/pay/${payPath}/contract`)).status));
 const otherAg = await call(O.token, "POST", "/agreements", { contactId: oc.id, title: "Theirs", bodyText: "x" });
 await sql(`update public.pipeline_invoices set agreement_id = '${otherAg.body.id}' where number = '${sent2.body.invoiceNumber}' and contact_id = '${contact.id}'`);
-check("(and one to another family's agreement is refused)", (await pub("POST", `/pay/${payPath}/contract`)).status === 404 && !(await pub("GET", `/pay/${payPath}`)).text.includes("Theirs"));
+check("(and one to another family's agreement is refused)", [403, 404].includes((await pub("POST", `/pay/${payPath}/contract`)).status) && !(await pub("GET", `/pay/${payPath}`)).text.includes("Theirs"));
 void ag2;
 
 // ---- An agreement can be removed without orphaning the invoice that points at it ------------------------------------------

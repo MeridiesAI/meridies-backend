@@ -32,8 +32,10 @@ import { brandedEmail, brandedText, sendEmail, sendSms } from "../lib/email.js";
 import { invoiceStatus, readPractice, type PracticeIdentity } from "../lib/invoiceDocument.js";
 import { draftInvoice, draftStatus, invoiceEmail, type InvoiceDraft } from "../lib/invoiceSend.js";
 import {
+  checkAgreementRecipients,
   checkInvoiceAgreement,
   type DraftSender,
+  goesOnlyToFamily,
   INVOICE_AGREEMENT_TEMPLATE,
   invoiceAgreementInput,
   issueInvoiceAgreement,
@@ -497,16 +499,18 @@ async function requireAccount(request: FastifyRequest, contactId: string): Promi
 /**
  * A pay link for an invoice when the practice takes cards, else null. Never
  * fails the caller: an invoice still goes out without one. Only for the email or
- * text going to the family: the token is marked `sentToFamily`, which lets the
- * pay page offer the invoice's agreement (never return this url to the caller).
+ * text going to the family (never return this url to the caller). `family`: the
+ * message goes to the card's family address and nobody else (`goesOnlyToFamily`);
+ * only then is the token marked `sentToFamily`, which lets the pay page offer the
+ * invoice's agreement.
  */
-async function payLinkIfCards(request: FastifyRequest, invoice: Row, owedCents: number): Promise<string | null> {
+async function payLinkIfCards(request: FastifyRequest, invoice: Row, owedCents: number, family: boolean): Promise<string | null> {
   if (owedCents <= 0) return null;
   try {
     if (!(await stripeConfigured(request.db))) return null;
     const acct = await practiceAccount(request.db, String(invoice.number_scope));
     if (acct?.charges_enabled !== true) return null;
-    return await mintPayLink(serviceClient(), String(invoice.id), request.auth.userId, { sentToFamily: true, fallback: request.db });
+    return await mintPayLink(serviceClient(), String(invoice.id), request.auth.userId, { sentToFamily: family, fallback: request.db });
   } catch (err) {
     request.log.warn({ err: serializeErr(err) }, "pipeline: could not make a pay link");
     return null;
@@ -518,9 +522,9 @@ async function payLinkIfCards(request: FastifyRequest, invoice: Row, owedCents: 
  * doesn't take cards yet): a pay token the page opens with, view only. Never fails the caller: without the card
  * migration (no tokens table) there is simply no link.
  */
-async function viewLinkFor(request: FastifyRequest, invoice: Row): Promise<string | null> {
+async function viewLinkFor(request: FastifyRequest, invoice: Row, family: boolean): Promise<string | null> {
   try {
-    return await mintPayLink(serviceClient(), String(invoice.id), request.auth.userId, { sentToFamily: true, fallback: request.db });
+    return await mintPayLink(serviceClient(), String(invoice.id), request.auth.userId, { sentToFamily: family, fallback: request.db });
   } catch (err) {
     request.log.warn({ err: serializeErr(err) }, "pipeline: could not make a view link");
     return null;
@@ -1256,6 +1260,8 @@ export default async function pipelineRoutes(app: FastifyInstance) {
       const draft = draftInvoice(account, await paymentCreditsReady(request), b, today);
       // An agreement to go with it: checked and read, nothing saved and no link minted.
       checkInvoiceAgreement(b.agreement, { to: b.to || String(contact.parent_email || contact.student_email || ""), send: true });
+      // With an agreement: the card's address only, no Cc (the composer learns it here, before Send).
+      checkAgreementRecipients(b.agreement, { to: b.to, cc: b.cc, contact });
       const agreement = b.agreement ? await resolveInvoiceAgreement(request.db, id, b.agreement, await draftSender(request, contact, b.agreement)) : null;
       const practiceId = String(contact.firm_id ?? contact.counselor_id);
       const [practice, cards, extras] = await Promise.all([practiceOf(request, contact), takesCards(request, practiceId), composeExtras(request, contact, b, b.style)]);
@@ -1328,6 +1334,8 @@ export default async function pipelineRoutes(app: FastifyInstance) {
       const to = b.to || String(contact.parent_email || contact.student_email || "");
       // An agreement to send with it is checked before the invoice is numbered, so a refusal leaves nothing behind.
       checkInvoiceAgreement(b.agreement, { to, send: b.send });
+      // An agreement goes only to the family's address on the card: a changed To or any Cc is refused (bug sweep A7).
+      checkAgreementRecipients(b.agreement, { to: b.to, cc: b.cc, contact });
       if (text) {
         if (b.agreement) throw new HttpError(400, "An agreement goes with the invoice email, so it can't go in a text", "text_no_agreement");
         phoneOf(contact);
@@ -1374,7 +1382,9 @@ export default async function pipelineRoutes(app: FastifyInstance) {
         try {
           agreement = await issueInvoiceAgreement(request.db, { contactId: id, counselorId: request.auth.userId, input: b.agreement, resolved, logger: request.log });
           // Which agreement came with this invoice, so the pay page can offer it (a failure here costs only that link).
-          const linked = await request.db.from("pipeline_invoices").update({ agreement_id: agreement.id }).eq("id", String(invoice.id));
+          // Only the API links an agreement to an invoice (20261218000003 took the client grant away), right after the
+          // insert and before any pay token is minted. Without the service key, the caller's client as before.
+          const linked = await (serviceClient() ?? request.db).from("pipeline_invoices").update({ agreement_id: agreement.id }).eq("id", String(invoice.id));
           if (linked.error) request.log.warn({ code: linked.error.code }, "pipeline: could not link the agreement to the invoice");
         } catch (err) {
           // Rare (the agreement was read a moment ago): the invoice is on file, unsent. Say so.
@@ -1388,9 +1398,11 @@ export default async function pipelineRoutes(app: FastifyInstance) {
         }
       }
       const wantsLink = b.send && (to || text);
-      const cardLink = wantsLink && cardOk ? await payLinkIfCards(request, invoice, draft.amountDueCents) : null;
+      // The links count as the family's only when the email goes to the card's address and nobody else.
+      const family = goesOnlyToFamily({ text, to: text ? phoneOf(contact) : to, cc: b.cc, contact });
+      const cardLink = wantsLink && cardOk ? await payLinkIfCards(request, invoice, draft.amountDueCents, family) : null;
       // An invoice that names its ways to pay always gets its own page: the card link when there is one, else a view-only link.
-      const viewLink = wantsLink && (composer || text) && !cardLink ? await viewLinkFor(request, invoice) : null;
+      const viewLink = wantsLink && (composer || text) && !cardLink ? await viewLinkFor(request, invoice, family) : null;
       if (extras && viewLink) extras = { ...extras, viewUrl: viewLink };
       const payLink = cardLink;
       const practice = await practiceOf(request, contact);
@@ -1562,9 +1574,13 @@ export default async function pipelineRoutes(app: FastifyInstance) {
         : null;
       // An invoice the composer made resends with the look, ways to pay, lines and note it went out with.
       let extras = await buildExtras(request.db, practiceIdOf(contact), sourceFromInvoiceRow(invoice));
-      const payLink = takesCardMethod(extras?.acceptedKeys) ? await payLinkIfCards(request, invoice, owedCents) : null;
+      // An invoice that carries an agreement (sent with this one, or linked when it was made) goes only to the card's
+      // address: its stored Cc is left off (bug sweep A7). Without one, Send again is what it always was.
+      if (extras && extras.cc.length > 0 && (b.agreement || typeof invoice.agreement_id === "string")) extras = { ...extras, cc: [] };
+      const family = goesOnlyToFamily({ to, cc: extras?.cc, contact });
+      const payLink = takesCardMethod(extras?.acceptedKeys) ? await payLinkIfCards(request, invoice, owedCents, family) : null;
       if (extras && !payLink) {
-        const view = await viewLinkFor(request, invoice);
+        const view = await viewLinkFor(request, invoice, family);
         if (view) extras = { ...extras, viewUrl: view };
       }
       // Which payment of the package this invoice is: its place among the live invoices, oldest first.
