@@ -69,6 +69,7 @@ import { dispatchParentAlerts } from "../lib/parentAlertDispatch.js";
 import { cronErrorHandler, cronGate } from "../lib/cronGuard.js";
 import { sendStudentReminders } from "../lib/studentReminders.js";
 import { runWeeklyDigest } from "../lib/weeklyDigest.js";
+import { sendFamilyAddressNotices } from "../lib/familyAddressNotice.js";
 import { serviceClient } from "../lib/supabase.js";
 
 type Row = Record<string, unknown>;
@@ -761,7 +762,9 @@ export default async function communicationRoutes(app: FastifyInstance) {
           request.log.error({ err }, "weekly digest failed");
           return { ran: false, reason: "error" };
         });
-        return { ran: true, ...tally, parentAlerts, reminders, translations, weeklyDigest };
+        // Notices to a family's old address after a card edit cancelled agreement links (20261218000004). Never throws.
+        const familyAddressNotices = await sendFamilyAddressNotices(svc, request.log);
+        return { ran: true, ...tally, parentAlerts, reminders, translations, weeklyDigest, familyAddressNotices };
       } catch (err) {
         await beat("message-dispatch", false, err instanceof Error ? err.message : "failed", request.log);
         throw err;

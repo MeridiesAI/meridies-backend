@@ -288,6 +288,12 @@ const REVIEWED = [
   // isCounselorApproved for that invitation's counselor (fail closed), reads that invitation's staged file names, the
   // counselor's email and the caller's own auth user, and sends one email to that counselor. Writes nothing else.
   "lib/stagedHoldNotice.ts",
+  // lib/familyAddressNotice.ts: sends the rows the database queued in family_address_notices (20261218000004) after a
+  // card edit cancelled agreement links; called after an approved counselor's own PATCH /pipeline/contacts/:id (that
+  // card's rows only) and by the dispatch cron. It reads the card's student name and a profile's full name, and emails
+  // only the OLD address the trigger recorded, which the card held a moment before. Acts for no counselor: no approval
+  // check needed (the edit that queued it already passed the gate, or was a direct edit through it). It is handed the
+  // service client by routes/pipeline.ts and routes/communication.ts, so it isn't listed itself.
   "lib/accountability.ts", "lib/aiBudget.ts", "lib/anthropic.ts", "lib/axis/attachments.ts", "lib/axis/drafts/state.ts", "lib/axis/llm.ts", "lib/caseloadTransfer.ts", "lib/documentClaim.ts", "lib/documentExtraction.ts", "lib/email.ts", "lib/eventsDiscovery.ts", "lib/heartbeat.ts", "lib/highSchoolProfile.ts", "lib/profileUpdateDocument.ts", "lib/imports/jobs.ts",
   "lib/imports/files.ts", "lib/imports/heldAddresses.ts", "lib/imports/invitations.ts", "lib/imports/mapping.ts", "lib/imports/retention.ts", "lib/imports/stage.ts",
   "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/listLearning.ts", "lib/listMatchLoad.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",
