@@ -20,7 +20,7 @@ import { DISCOVERY_MODEL } from "../eventsDiscovery.js";
 import { priceTableFrom, spendUsd } from "../aiPricing.js";
 import { embed } from "../embeddings.js";
 import { fetchCrawlFile, fetchSitePage } from "../links.js";
-import { topRosterColleges } from "../rosterColleges.js";
+import { topRosterColleges, wellKnownColleges } from "../rosterColleges.js";
 import { serviceClient } from "../supabase.js";
 import {
   addCosts,
@@ -355,10 +355,14 @@ export async function runCollegeFeaturesJob(
     if (opts.collegeIds?.length) {
       ({ found: colleges, missing } = await collegesByIds(svc, opts.collegeIds));
     } else {
-      colleges = await topRosterColleges(svc, opts.limit ?? 20);
+      const limit = opts.limit ?? 20;
+      const listed = await topRosterColleges(svc, limit);
+      const added = listed.length < limit ? await wellKnownColleges(svc, limit - listed.length, new Set(listed.map((c) => c.id))) : [];
+      colleges = [...listed, ...added];
+      log.info({ onStudentLists: listed.length, addedFromCatalog: added.length }, "Colleges picked:");
     }
     if (!colleges.length) {
-      return { ok: false, reason: "no-colleges", message: opts.collegeIds?.length ? "None of those ids is in the catalog." : "No college is on any student's list yet." };
+      return { ok: false, reason: "no-colleges", message: opts.collegeIds?.length ? "None of those ids is in the catalog." : "No college is on a student's list, and the catalog has no Scorecard data to pick from." };
     }
 
     const throttle = new HostThrottle();
