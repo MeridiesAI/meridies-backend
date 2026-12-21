@@ -231,6 +231,12 @@ const REVIEWED = [
   // thread the caller's own RLS client just read or created (threadFor: id and student_id = the caller), with
   // student_id = request.auth.userId. No counselor acts, so no approval check.
   "routes/profileUpdates.ts",
+  // lib/profileUpdates.ts: fileDraft, inside a student's own POST /profile-updates/chat or /profile-updates/file
+  // (requireRole("student")); refuses any studentId but request.auth.userId. The service role writes only the one
+  // profile_updates log row (clients have no INSERT, sweep R2-1 follow-up / 20261218000002) for the caller's own id,
+  // the thread their RLS client just read or created, and the sheet row their RLS client just inserted, after the
+  // route's completeness and not-an-achievement checks. No counselor acts, so no approval check.
+  "lib/profileUpdates.ts",
   // lib/catalogProposalsRun.ts: the catalog proposer acts for no counselor (POST /internal/catalog/propose behind
   // CRON_SECRET, or the local-only script). It reads one school's public catalog row, its curated policies and
   // supplements, and inserts only PENDING catalog_change_proposals rows (proposed_by null), which clients can't

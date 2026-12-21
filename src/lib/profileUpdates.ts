@@ -18,7 +18,8 @@
 
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
-import { badRequest, fromPostgrest } from "./errors.js";
+import { badRequest, forbidden, fromPostgrest, unavailable } from "./errors.js";
+import { serviceClient } from "./supabase.js";
 import { GRADES, RECOGNITION } from "./studentApplication.js";
 
 type Row = Record<string, unknown>;
@@ -402,9 +403,14 @@ export const toProfileUpdate = (r: Row): FiledUpdate => ({
 });
 
 /**
- * File a complete record into the student's sheet and log it. Runs on the
- * student's own RLS-bound client: the sheets are student-scoped tables the
- * student may write, and the log's insert policy is "my own row".
+ * File a complete record into the student's sheet and log it. The sheet row is
+ * written on the student's own RLS-bound client (the sheets are student-scoped
+ * tables the student may write). The log row (`profile_updates`, what the
+ * counselor reads) is written with the service role: since 20261218000002
+ * clients have no INSERT on it (sweep R2-1 follow-up), so a filed update only
+ * ever comes from here, after the chat's or /file's checks. It is only ever
+ * for the caller's own id, the thread their own client read or created, and
+ * the sheet row their own client just inserted.
  */
 export async function fileDraft(
   request: FastifyRequest,
@@ -412,6 +418,10 @@ export async function fileDraft(
   threadId: string | null,
   d: Draft
 ): Promise<FiledUpdate> {
+  if (studentId !== request.auth.userId) throw forbidden("You can only file your own updates.");
+  // Refuse before the sheet row goes in, so a missing key never leaves a row with no log behind it.
+  const svc = serviceClient();
+  if (!svc) throw unavailable("Profile Update isn't available right now.");
   const table = d.kind === "honor" ? "awards" : "activities";
   const { count, error: countError } = await request.db
     .from(table)
@@ -463,7 +473,7 @@ export async function fileDraft(
           weeksPerYear: d.weeksPerYear,
         };
 
-  const { data: logged, error: logError } = await request.db
+  const { data: logged, error: logError } = await svc
     .from("profile_updates")
     .insert({
       student_id: studentId,
