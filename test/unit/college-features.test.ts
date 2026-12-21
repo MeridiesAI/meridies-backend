@@ -28,6 +28,7 @@ import {
   processCollege,
   quoteIsHeading,
   quoteIsOnlyName,
+  quoteIsOnTopic,
   quoteNamesOpportunity,
   runCollegeFeatures,
   shownPages,
@@ -1634,4 +1635,41 @@ test("robots.txt answered with a 4xx other than 401/403/429 counts as missing (A
     assert.equal(r.robots, "unreadable", String(status));
     assert.equal(r.stop, "robots", String(status));
   }
+});
+
+// ---- After the 12/21 run (38 colleges) --------------------------------------------------------------------------
+
+test("a program's quote can't be joined from different parts of its page; a feature's still can", () => {
+  const text =
+    "Summer Undergraduate Research Fellowship Program at Example\nApplications for this program closed in 2019.\n" +
+    "Humanities Scholars Award\nStudents receive a paid ten-week summer stipend and present their work at a national conference.";
+  const quote =
+    "Summer Undergraduate Research Fellowship Program at Example. Students receive a paid ten-week summer stipend and present their work at a national conference.";
+  const g = groundExtraction(
+    {
+      core_features: [{ key: "undergrad_research", value: 0.8, quote, source_url: RESEARCH }],
+      opportunities: [
+        { name: "Summer Undergraduate Research Fellowship Program", category: "research", audience: "undergraduates", description: "A summer program.", quote, source_url: RESEARCH },
+      ],
+    },
+    shownPages([{ url: RESEARCH, text }])
+  );
+  assert.equal(g.opportunities.length, 0);
+  assert.equal(g.dropped.noQuote, 1);
+  assert.equal(g.features.length, 1);
+});
+
+test("a co-op program's quote names it however either writes co-op", () => {
+  // Georgia Tech, Purdue and Case Western, dropped as quoteNotAbout.
+  assert.ok(quoteNamesOpportunity("The Co-op program is an academic program in which students gain valuable work experience in their major.", "Undergraduate Co-Op Program"));
+  assert.ok(quoteNamesOpportunity("In our co-op programs, you can gain anywhere from 12-22 months of practical experience.", "Cooperative Education Programs"));
+  assert.ok(quoteNamesOpportunity("The co-op program is a full-time, two-semester, paid work experience for engineering students.", "Cooperative Education Program"));
+  assert.ok(!quoteNamesOpportunity("The food cooperative sells local produce to students.", "Cooperative Education Program"));
+  assert.ok(!quoteNamesOpportunity("Students gain valuable work experience in their major.", "Undergraduate Co-Op Program"));
+});
+
+test("UROP is research, and living on our campus is residential", () => {
+  assert.ok(quoteIsOnTopic("undergrad_research", "UROP began in 1969 and today the program supports nearly six thousand projects yearly with 93% of MIT undergraduates."));
+  assert.ok(quoteIsOnTopic("residential", "To build a strong sense of community, all undergraduates are required to live on our Homewood campus for two years."));
+  assert.ok(!quoteIsOnTopic("residential", "The university was founded on our Homewood campus."));
 });

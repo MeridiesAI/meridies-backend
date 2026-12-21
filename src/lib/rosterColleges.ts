@@ -58,6 +58,43 @@ export async function listRowsFor(db: SupabaseClient, studentIds: string[]): Pro
   return rows;
 }
 
+/** Below this many undergraduates a college isn't added by `wellKnownColleges` (it is still read when a student lists it). */
+export const TOP_UP_MIN_UNDERGRADS = 800;
+const TOP_UP_PAGE = 500;
+
+/**
+ * Colleges to read when students' lists name fewer than a job asks for: bachelor's colleges, public or nonprofit,
+ * that publish an admit rate (a health sciences center doesn't), highest graduation rate first (College Scorecard's,
+ * `college_stats`), ties by id. A stand-in for "well known": no ranking is licensed. `skip` are ids already picked.
+ */
+export async function wellKnownColleges(svc: SupabaseClient, max: number, skip: ReadonlySet<string> = new Set()): Promise<RosterCollege[]> {
+  const out: RosterCollege[] = [];
+  for (let from = 0; out.length < max; from += TOP_UP_PAGE) {
+    const { data, error } = await svc
+      .from("college_stats")
+      .select("college_id, colleges!inner(id, name, website)")
+      .eq("predominant_degree", 3)
+      .in("control", ["public", "private"])
+      .gte("undergrad_enrollment", TOP_UP_MIN_UNDERGRADS)
+      .not("admit_rate", "is", null)
+      .not("grad_rate", "is", null)
+      .not("colleges.website", "is", null)
+      .order("grad_rate", { ascending: false })
+      .order("college_id")
+      .range(from, from + TOP_UP_PAGE - 1);
+    if (error) throw new Error(`college_stats: ${error.message}`);
+    const rows = (data ?? []) as Row[];
+    for (const r of rows) {
+      const c = r.colleges as Row;
+      const id = String(c.id);
+      if (skip.has(id) || out.length >= max) continue;
+      out.push({ id, name: String(c.name), website: (c.website as string | null) ?? null });
+    }
+    if (rows.length < TOP_UP_PAGE) break;
+  }
+  return out;
+}
+
 export type RosterCollege = { id: string; name: string; website: string | null };
 
 /**

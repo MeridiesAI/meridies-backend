@@ -3009,7 +3009,9 @@ there).
 
 Reads colleges' own websites once and fills `college_core_features` and `college_opportunities`. A script, not a
 route or a cron: `npm run ingest:features -- --limit 20` (the most-listed colleges across every roster,
-`topRosterColleges` in `lib/rosterColleges.ts`) or `-- --college <id,...>`; `--dry-run` crawls and extracts and writes
+`topRosterColleges` in `lib/rosterColleges.ts`; when lists name fewer than N, `wellKnownColleges` there fills the rest from
+`college_stats`: bachelor's, public or nonprofit, 800+ undergraduates, a published admit rate, highest graduation rate
+first; the run prints how many came from each) or `-- --college <id,...>`; `--dry-run` crawls and extracts and writes
 nothing to the catalog; `--force` re-reads pages whose text hasn't changed; `--concurrency N` (default 3, at most 8);
 `--rediscover` researches every college's pages again; `--no-research` makes no research call. Needs the service role
 key, `ANTHROPIC_API_KEY`, and `20261119000001`, `20261124000007` and `20261215000001` (it refuses to start without
@@ -3075,7 +3077,8 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   from pieces of the page, split at sentence ends and ellipses, is kept as its pieces in the page's words joined by
   " … " when every piece is on the page, `joinedQuote` (BC's "50% of BC undergraduates go abroad. AY 2025-26. With
   over 200 program options..." joins a number tile to a sentence far below it; a piece under six words must be on
-  the page verbatim and is left out; one piece that isn't on the page rejects the quote); every check
+  the page verbatim and is left out; one piece that isn't on the page rejects the quote; **core features only**: for a
+  program it could pair one program's name with another's facts, so an opportunity's joined quote is `noQuote`); every check
   after it reads the page's words), a quote that is only a heading (`quoteIsHeading`, `headingOnly`: under three words, or up to eight
   capitalised words with no figure, like CMU's study_abroad 0.5 on "Study Abroad"), a feature quote without that
   feature's topic words (`quoteIsOnTopic`, `offTopic`: a double-major sentence isn't about required courses; both

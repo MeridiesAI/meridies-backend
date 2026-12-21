@@ -2,7 +2,8 @@
  * Read colleges' own websites once and fill college_core_features and college_opportunities
  * (src/lib/ingest/collegeFeatures.ts):
  *
- *   npm run ingest:features -- --limit 20            the 20 colleges most listed across every roster (default 20)
+ *   npm run ingest:features -- --limit 20            20 colleges (the default): the most listed across every roster,
+ *                                                    then, when lists name fewer, the catalog's highest graduation rates
  *   npm run ingest:features -- --college <id,id,...> these catalog ids, in this order
  *   add --dry-run   crawl and extract, print the yield report, write nothing to the catalog
  *   add --force     read every page again, even those whose text hasn't changed since the last run
@@ -88,7 +89,7 @@ const log = {
 };
 
 console.log(
-  `${dryRun ? "Dry run: " : ""}reading ${collegeIds ? `${collegeIds.length} college(s)` : `the ${limit} most-listed colleges`}` +
+  `${dryRun ? "Dry run: " : ""}reading ${collegeIds ? `${collegeIds.length} college(s)` : `up to ${limit} colleges (students' lists first, then the catalog)`}` +
     `${force ? ", every page" : ""}${rediscover ? ", researching every college's pages again" : noResearch ? ", no page research" : ""}, ${concurrency} at a time.`
 );
 const outcome = await runCollegeFeaturesJob({ collegeIds, limit, dryRun, force, concurrency, rediscover, noResearch }, log, (r) => {

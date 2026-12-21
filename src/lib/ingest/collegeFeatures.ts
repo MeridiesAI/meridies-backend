@@ -296,7 +296,7 @@ const FEATURE_TOPICS: Record<CoreFeatureKey, RegExp> = {
   small_classes: topic(
     "class size|class(?:es)? (?:are|is|stay|average) (?:small|capped|limited)|small(?:er)? (?:class|seminar|section|course)|(?:average|median) class|seminar|lecture|ratio|students per (?:class|section|course)|(?:fewer|less|no more) than \\d+ students|taught by (?:faculty|professors)"
   ),
-  undergrad_research: topic("research|laborator|labs?(?![a-z])|thesis|independent stud|faculty mentor"),
+  undergrad_research: topic("research|urops?(?![a-z])|laborator|labs?(?![a-z])|thesis|independent stud|faculty mentor"),
   coop_internships: topic("co-?ops?(?![a-z])|cooperative education|internships?(?![a-z])|interns?(?![a-z])|practicum|work experience|experiential learning|field placement"),
   honors_program: topic("honou?rs"),
   study_abroad: topic(
@@ -313,7 +313,7 @@ const FEATURE_TOPICS: Record<CoreFeatureKey, RegExp> = {
     "career|recruit|employ|jobs?(?![a-z])|internships?(?![a-z])|pre-?(?:med|law|health|professional)|professional (?:development|school|program|experience)|industry|outcomes?(?![a-z])|salar|first destination"
   ),
   residential: topic(
-    "housing|residence|residential|resident (?:hall|advis|assistant)|dorm|lives? on[- ]campus|living on[- ]campus|on-campus (?:housing|living|residence)|house system|room and board"
+    "housing|residence|residential|resident (?:hall|advis|assistant)|dorm|lives? on[- ]campus|living on[- ]campus|(?:live|living) on (?:our|the) (?:[a-z]+ )?campus|on-campus (?:housing|living|residence)|house system|room and board"
   ),
 };
 
@@ -374,6 +374,12 @@ function collegeWords(collegeName: string | undefined): Set<string> {
 }
 
 /**
+ * "Co-op", "co op" and "cooperative education" as one word, on folded text: split at its hyphen, "co-op" is two words
+ * too short to count, and a co-op office's name and its sentences use either form.
+ */
+const foldCoop = (key: string) => key.replace(/(?<![a-z0-9])(?:co ops?|coops?|cooperative education)(?![a-z0-9])/g, "coop");
+
+/**
  * Whether a quote names the opportunity it is cited for: it holds a word of the name that isn't generic (not
  * GENERIC_NAME_WORDS, not the college's own name: every page of the site says "Berkeley"), or the name's acronym. A
  * name of generic words only ("Center for Undergraduate Research") must be in the quote whole. "Located here:
@@ -381,8 +387,8 @@ function collegeWords(collegeName: string | undefined): Set<string> {
  * Summer Undergraduate Research Fellowship (SURF).
  */
 export function quoteNamesOpportunity(quote: string, name: string, collegeName?: string): boolean {
-  const n = opportunityKey(name);
-  const q = opportunityKey(quote);
+  const n = foldCoop(opportunityKey(name));
+  const q = foldCoop(opportunityKey(quote));
   if (!n) return false;
   const quoteWords = q.split(" ");
   // Raw and folded: "programs" meets "program", and an acronym ending in s ("BIDS") is still itself.
@@ -741,9 +747,11 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
   }
   /**
    * The page an item cites, with its quote as the page has it: verbatim, or the page's own words for a near-verbatim
-   * quote (`nearQuote`). Counts the drop otherwise.
+   * quote (`nearQuote`). `join` also takes sentences from different parts of the page (`joinedQuote`): fine for a
+   * feature, which is about the whole college; for a program it could pair one program's name with another's facts.
+   * Counts the drop otherwise.
    */
-  const cited = (item: Record<string, unknown>, label: unknown): { url: string; hay: string; quote: string } | null => {
+  const cited = (item: Record<string, unknown>, label: unknown, join: boolean): { url: string; hay: string; quote: string } | null => {
     let page = typeof item.source_url === "string" ? byKey.get(pageKey(item.source_url.trim()) ?? "") : undefined;
     if (!page) {
       // A page id the model got wrong: when exactly one page read this run holds the quote verbatim, that is its page.
@@ -757,7 +765,7 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
     }
     if (quoteIsOn(item.quote, page.hay)) return { url: page.url, hay: page.hay, quote: clean(item.quote).slice(0, MAX_QUOTE_CHARS) };
     const near =
-      typeof item.quote === "string" ? (nearQuote(item.quote, page.text) ?? joinedQuote(item.quote, page.text, page.hay)) : null;
+      typeof item.quote === "string" ? (nearQuote(item.quote, page.text) ?? (join ? joinedQuote(item.quote, page.text, page.hay) : null)) : null;
     if (!near) {
       drop("noQuote", label, item.quote);
       return null;
@@ -781,7 +789,7 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
         drop("invalid", f.key, f.quote);
         continue;
       }
-      const page = cited(f, f.key);
+      const page = cited(f, f.key, true);
       if (!page) continue;
       // Like the topic check, before the duplicate check: a heading first doesn't shut out a sentence second.
       if (quoteIsHeading(page.quote)) {
@@ -820,7 +828,7 @@ export function groundExtraction(raw: unknown, pages: ShownPage[], opts: { colle
         drop("invalid", o.name, o.quote);
         continue;
       }
-      const page = cited(o, name);
+      const page = cited(o, name, false);
       if (!page) continue;
       if (!nameIsOnPage(name, page.hay)) {
         drop("nameNotOnPage", name, page.quote);
