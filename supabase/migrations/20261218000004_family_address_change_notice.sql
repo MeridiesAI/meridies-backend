@@ -43,6 +43,21 @@ revoke all on public.family_address_notices from public, anon, authenticated;
 grant select, insert, update, delete on public.family_address_notices to service_role;
 select private.attach_approval_gate('public.family_address_notices');
 
+-- AxIS trash (20261108000003): the rows cascade from the contact, so an AxIS-deleted contact's notices are captured with
+-- it and come back on Restore (test/integration/axis-trash-db.test.mjs, "every child row a covered delete reaches is
+-- kept"). Skipped when the trash migration isn't in.
+do $$
+begin
+  if to_regclass('private.axis_trash_rules') is not null
+     and to_regprocedure('private.attach_axis_trash(regclass, text[], boolean)') is not null then
+    insert into private.axis_trash_rules (table_name, rule, columns, student_col) values
+      ('family_address_notices', 'parent', '{contact_id}', null)
+    on conflict (table_name) do update set rule = excluded.rule, columns = excluded.columns, student_col = excluded.student_col;
+    perform private.attach_axis_trash('public.family_address_notices');
+  end if;
+end;
+$$;
+
 create or replace function private.pipeline_contacts_family_address_changed()
 returns trigger
 language plpgsql
