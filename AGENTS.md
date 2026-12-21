@@ -605,6 +605,16 @@ forget it.
   agreement_review_family_link_only` and mints nothing. Paying works on every
   token. Before the migration the API records tokens the old way and offers no
   Review. Test: `test/integration/pay-token-family-review.test.mjs`.
+  **An agreement invoice goes only to the family's address on file** (A7 second half, `20261218000003`): with an
+  agreement attached, a To other than the card's family address (parent email, else student email) or any Cc is 400
+  `agreement_family_address_only` on send, preview, a saved draft and the scheduled dispatch (`checkAgreementRecipients`
+  in `lib/invoiceAgreement.ts`); Send again leaves a stored Cc off when the invoice carries one. A token is minted as the
+  family's only when the message goes to the card's address and nobody else, or a text to a phone on the card
+  (`goesOnlyToFamily`; reminders read the client-writable `sent_to`). Only the API links `agreement_id` (the client
+  grant is gone), and re-linking takes Review from earlier tokens. Changing the card's family address (any writer,
+  trigger `pipeline_contacts_family_address_changed`) expires the live /agree links of the family's open agreements and
+  takes Review from every family token of its invoices (paying works); a fresh send reaches the new address. Without an
+  agreement, To and Cc work as before. Test: `test/integration/agreement-invoice-recipients.test.mjs`.
   `GET /pay/:token` shows the invoice and what it owes now with a button (so a
   mail scanner's prefetch starts nothing); `POST` creates a fresh Checkout for
   exactly what is owed and redirects, so a link never expires and never asks
