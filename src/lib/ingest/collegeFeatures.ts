@@ -1286,7 +1286,7 @@ export async function finishCollege(
 }
 
 /** A refusal from the AI budget gate (429: the job's month or the company's day is spent) ends the run. */
-const isBudgetStop = (err: unknown) => err instanceof HttpError && err.statusCode === 429;
+export const isBudgetStop = (err: unknown) => err instanceof HttpError && err.statusCode === 429;
 
 /** One college, end to end. A budget refusal is re-thrown so the run can stop; anything else is a failed report. */
 export async function processCollege(college: CollegeInput, deps: FeatureDeps, opts: FeatureOptions): Promise<CollegeReport> {

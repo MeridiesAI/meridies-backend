@@ -358,6 +358,11 @@ export type SiteInfoOutcome = {
   model: string | null;
   /** Why the facts are missing, in words for a toast. */
   note: string | null;
+  /**
+   * The pages as the model saw them (the text every quote was checked against). The college
+   * features ingest uses it to find the page a deadline was quoted from (lib/ingest/siteFactsStep.ts).
+   */
+  readPages?: Array<{ url: string; text: string }>;
 };
 
 const statementSchema = {
@@ -462,7 +467,7 @@ export async function buildSiteInfo(
 
   const about = facts?.about ?? description;
   const usable = Boolean(about || facts?.deadlines.length || facts?.testPolicy || facts?.essaysRecs || facts?.programs.length);
-  if (!usable) return { info: null, model: null, note: note ?? "Nothing usable was found on the school's pages." };
+  if (!usable) return { info: null, model: null, note: note ?? "Nothing usable was found on the school's pages.", readPages: readable };
 
   return {
     info: {
@@ -478,6 +483,7 @@ export async function buildSiteInfo(
     },
     model,
     note,
+    readPages: readable,
   };
 }
 
