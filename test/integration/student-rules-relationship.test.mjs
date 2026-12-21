@@ -12,7 +12,7 @@ const sid = student.id;
 const one = (o) => o.split("\n")[0];
 
 // Rows the student must never see: a hidden task (and a stage on it), a FERPA-waived letter, an IEP file.
-const hiddenTask = one(await sql(`insert into public.deliverables (student_id, kind, title, visible_to_student) values ('${sid}', 'custom', 'Counselor-only task', false) returning id`));
+const hiddenTask = one(await sql(`insert into public.deliverables (student_id, kind, title, visible_to_student) values ('${sid}', 'custom', 'HIDDEN-relrule counselor-only task', false) returning id`));
 await sql(`insert into public.deliverable_stages (deliverable_id, student_id, name, sequence) values ('${hiddenTask}', '${sid}', 'Hidden stage', 0)`);
 const shownTask = one(await sql(`insert into public.deliverables (student_id, kind, title, visible_to_student) values ('${sid}', 'custom', 'Shared task', true) returning id`));
 const letter = one(await sql(`insert into public.documents (owner_id, student_id, storage_path, filename, kind, ferpa_waived) values ('${counselor.id}', '${sid}', 'x/relrule-letter-${sid}', 'letter.pdf', 'recommendation-letter', true) returning id`));
