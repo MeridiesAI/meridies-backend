@@ -66,6 +66,7 @@ import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { invoiceOwed, payLinkBlock, stripeUnavailable } from "../lib/stripeConnect.js";
 import { mintPayLink, practiceAccount, stripeConfigured } from "../lib/stripePractice.js";
 import { serviceClient } from "../lib/supabase.js";
+import { sendFamilyAddressNotices } from "../lib/familyAddressNotice.js";
 import { buildExtras, composerUnavailable, practiceIdOf, readStyle, settingsError, sourceFromInvoiceRow, type InvoiceExtras } from "../lib/invoiceSettings.js";
 import { composerFields, composerProblem, hasComposerFields, toStoredLines } from "../lib/invoiceComposer.js";
 import { snapshotOf, styleFields } from "../lib/invoiceStyle.js";
@@ -874,6 +875,12 @@ export default async function pipelineRoutes(app: FastifyInstance) {
       .maybeSingle();
     if (error) throw crmError(error);
     if (!data) throw notFound("That contact isn't in your pipeline");
+    // A changed family address may have cancelled agreement links sent to the old one: the database queued a notice to
+    // that address (20261218000004). Send it now, after the response is decided; the dispatch cron sends what's left.
+    if (update.parent_email !== undefined || update.student_email !== undefined) {
+      const svc = serviceClient();
+      if (svc) void sendFamilyAddressNotices(svc, request.log, { contactId: id });
+    }
     return serializeOne(request, ws, data as unknown as Row);
   });
 

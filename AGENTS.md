@@ -615,6 +615,13 @@ forget it.
   trigger `pipeline_contacts_family_address_changed`) expires the live /agree links of the family's open agreements and
   takes Review from every family token of its invoices (paying works); a fresh send reaches the new address. Without an
   agreement, To and Cc work as before. Test: `test/integration/agreement-invoice-recipients.test.mjs`.
+  **The old address is told** (`20261218000004`, `lib/familyAddressNotice.ts`): when that change actually cancelled
+  something (a live /agree link expired or a family token lost Review), the same trigger queues a
+  `family_address_notices` row (service role only) with the old address and `auth.uid()`; the API emails it right after
+  `PATCH /pipeline/contacts/:id` and the message dispatch cron sends the rest (a direct PostgREST edit, a failed send;
+  claimed first, 5 tries, 7 days, Resend idempotency key per row). The email names who changed it and the student, says
+  the old links stopped, asks the family to reach the counselor through details they already have, and never names the
+  new address. A change that cancelled nothing emails nobody. Test: `test/integration/family-address-notice.test.mjs`.
   `GET /pay/:token` shows the invoice and what it owes now with a button (so a
   mail scanner's prefetch starts nothing); `POST` creates a fresh Checkout for
   exactly what is owed and redirects, so a link never expires and never asks
