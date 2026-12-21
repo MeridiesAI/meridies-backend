@@ -381,7 +381,12 @@ Two things the database enforces that the API must not be trusted to:
   invitation (the API answers 403 `role_locked_student`), `accept_invitation` sets `role_confirmed`, and the trigger
   `profiles_guard_counselor_link` refuses any write, service role included, that leaves a non-student with a
   `counselor_id`. Otherwise a rostered student turned counselor passed every "hide from students" policy on their
-  own record (those test the role). Test: `test/integration/student-role-lock.test.mjs`.
+  own record (those test the role). Test: `test/integration/student-role-lock.test.mjs`. **And the "hide from
+  students" rules no longer trust the role alone** (`20261219000001`): the viewer counts as the student when the row
+  is theirs (`student_id = auth.uid()`) OR their role is student, in every restrictive `*_student_visible*`,
+  `*_student_restricted_select`, `*_student_scope_*` and `folders_student_no_create` policy and in
+  `documents_guard_student_restricted`. A new rule that hides something from a student must test both. Test:
+  `test/integration/student-rules-relationship.test.mjs`.
 - **Only `accept_invitation()` marks an invitation accepted**
   (`20261024000023`). The client UPDATE grant on `invitations` covers what
   the app edits (status, the New student card's fields, intake requests,
