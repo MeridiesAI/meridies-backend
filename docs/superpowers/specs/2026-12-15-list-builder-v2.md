@@ -1,0 +1,332 @@
+# College list builder v2 spec
+
+2026-12-15 · Quandale Dinho
+
+> Copied from the Claude Doc "College list builder v2 spec" (https://claude.ai/artifact/RBYpwbKmqznBLgvjaKvkGg) on 2026-12-21. **The section "Changes after review (2026-12-21)" overrides anything it contradicts** in the original text that follows it.
+
+## Changes after review (2026-12-21)
+
+One review round (2026-12-21) checked this spec against the code. These rules are now part of the spec, and they override the original text below wherever the two disagree.
+
+### Must-fix items
+
+1. **Counselor notes stay inside the practice.** They never go in `college_core_features`, which every approved counselor and student can read. They go in their own table, `college_counselor_notes`, with one row per practice (the firm, else the solo counselor) per college. Only that practice's approved counselors can read or write them; students, parents and other practices see 0 rows. They follow the `college_accessibility_overrides` pattern. A test proves another practice can't read them.
+2. **One stored value per source.** Attribute values live in `college_feature_values`, keyed by (college, feature, source type). Code picks the value to use, in this order: official (`ipeds`, `scorecard`, `clery`, `cds`), then the practice's counselor note, then licensed reviews, then `scraped`. Within a tier the newest `source_year` wins. A website scrape can never overwrite or outrank official data. A test proves it. `college_core_features` stays in place for the current build and is dropped in a later PR.
+3. **Thin data can't win.** The parameter score is pulled toward 0.5 when few parameters are known: `score = (Σ wᵢ·vᵢ + k·0.5) / (Σ wᵢ + k)`, with `k = 2` in the contract file. A test proves that one perfect parameter (1.0) scores below ten good ones (0.8 each). This also fixes today's `coreScore`.
+4. **Learning gets its inputs from day one.** Every logged list stores, per school, the attribute values the score used; for the run, the student's non-sensitive weights and a `scoring_version`. These can't be rebuilt later.
+5. **The flag is per counselor, not per firm.** Every production counselor is solo, so `profiles.list_match_v2` (set by hand, like `exclude_from_learning`) turns v2 on. The flag is read from the student's counselor. `LIST_MATCH_ENABLED` stays as the global kill switch.
+6. **Sensitive answers have a privacy rule.**
+   - Sensitive means the household income range and the support-services answers (first-gen, disability, tutoring, mental health, career coaching).
+   - They are stored in `student_list_private_answers`, separate from the other form answers.
+   - Only the student and their primary counselor (`profiles.counselor_id`, approved) can read or write them. Collaborators, firm colleagues, parents and AxIS's context layer can't. This is the `student_learning_support` rule.
+   - They never go into a model prompt (the Sonnet payload, AxIS), a log (impressions, `ai_runs`, request logs) or a written reason. Code is the only thing that uses them: it applies the income range to net price and the support answers to the support score.
+   - The logs keep only the importance level (weight) of Net cost and Support services, never the range or the services picked.
+   - A code check refuses any prompt or log row that contains a sensitive key. A filter drops any written reason that mentions income, disability or mental health.
+   - The student's own data export includes them.
+7. **Net cost and GPA aren't guessed.**
+   - Federal net price at a public college covers in-state students only. Confirmed in the NCES Average Institutional Net Price FAQ: "For public institutions, average net price is calculated only for students who paid the in-state or in-district tuition rate."
+   - So for a public college outside the student's home state, Net cost is unknown and skipped. The form asks for the home state, in Location.
+   - The Common Data Set doesn't say whether a GPA is weighted. The GPA term is used only when the school's middle GPA is 4.0 or lower and the source marks it unweighted. Otherwise the GPA term is 0 and only the SAT term counts.
+8. **Odds handle the edges.**
+   - The admit rate is clamped to 1–99% before the odds ratio, so 0% and 100% work.
+   - A school with no admit rate gets no odds. It is placed as a reach and labelled "no admit data", which is today's behavior.
+   - The under-25% rule and the 90% cap stay.
+
+### Smaller fixes
+
+- **Odds side effect, accepted.** At an 80% school, a student two steps below on both SAT and GPA now comes out at about 50% (target), where today's formula gave about 20% (reach). The odds ratio is the more honest model. The golden personas check it before launch.
+- **Same scale for both halves.** The parameter score and the opportunity score are each percentile-ranked across the candidates before the 50/50 blend, so programs don't dominate.
+- **Majors.** Only a match on the same 4-digit CIP group passes a major dealbreaker; a 2-digit family match only earns credit. `college_fields_of_study` stores 4-digit codes, so v2 starts at 4 digits (exact group 1.0, family 0.4). The 6-digit level comes with IPEDS completions data.
+- **Program quality** uses the major's share of the school's degrees, not the raw count.
+- **Major earnings are often hidden** for small programs. Unknown is skipped, never 0.
+- **Form changes.**
+  - Arts scene and outdoors leave the culture grid; the "ideal college" sentence covers them, through embeddings.
+  - Work-study and capstone/thesis are removed: there is no data source for them.
+  - Honors (existing `honors_program`), test-optional and diversity (existing list criteria) are back.
+- **Dealbreakers with unknown data.**
+  - A school whose data is unknown for a dealbreaker stays on the list, marked "not verified". It is never removed for unknown data.
+  - In the relax order, region is relaxed just before budget, and budget is relaxed last.
+- **Crawl budget.**
+  - The first pass extracts at most 60 pages per college: about 1,200 Haiku calls for 200 colleges at 10 pages per call, inside the 1,500-a-month cap.
+  - Colleges counselors use get more pages in later months.
+- **Inactive programs.** A program counts a miss only when its page was actually fetched again (as today).
+- **Final list.**
+  - Code picks the 12–15 schools from the ranked bands, using fixed band quotas: 4 reach, 5 target, 4 likely, topped up from the nearest band when one runs short.
+  - Sonnet only writes one cited reason per school. Lists stay balanced and repeatable.
+- **Learning gate.** The gate is 10 counselors with at least 50 choices each (`minFirms` is dropped: there are no firms), and shrinkage `k = 50`, as the original text says. `LEARNING_CONFIG` is updated to match when learning is built.
+
+### Open decisions, defaults taken
+
+| Decision | Default (change any time) |
+|---|---|
+| Composite internal weights | Equal, until the test personas show a problem |
+| Default weights | Universal parameters 0.5, taste parameters 0 |
+| Review data (Niche or similar) | Skip for now |
+| Counselor notes format | A short note (≤ 500 characters) plus one tag, private to the practice |
+| Per-counselor learning threshold | 50 choices |
+| Embedding model | Keep gte-small until the personas say otherwise |
+| Whether students see reach/target/likely | **Still Elvin's call**; counselors see the labels either way |
+
+### Build order (replaces the original order)
+
+1. Privacy, storage and logging (plan: `docs/superpowers/plans/2026-12-21-list-builder-v2-phase1-privacy-storage.md`).
+2. Odds and scoring on data we already have (`college_stats`, `college_fields_of_study`): the odds fixes, thin-data shrink, same-scale blend, 4-digit majors, out-of-state net price, code-picked list.
+3. The student form (with home state, the private answers table's routes, counselor notes routes and UI).
+4. CDS data for 50–100 colleges.
+5. Crawl v2, last (60 pages per college first pass).
+6. Testing with personas, then learning once its gate is met.
+
+
+## Overview
+
+V2 matches each student to colleges on 17 parameters the student weights, using verified college data instead of college marketing, and surfaces niche programs counselors would otherwise dig for by hand.
+
+The system has three parts:
+- **Offline data pipeline.** Builds college knowledge once per college and refreshes it on a schedule: official data, the Common Data Set (CDS), and a deep but filtered crawl of each college's site.
+- **Per-request matching.** When a counselor clicks Build, the student's form answers become targets and weights. Odds pick each school's band (reach, target, likely). A match score ranks schools inside each band. Sonnet picks 12 to 15 and writes cited reasons.
+- **Learning.** Every keep, remove and add is logged. Weights move slowly toward what counselors actually choose, with strong guards against small samples.
+
+**Principles**
+- Slow, costly work happens offline. Per-request work is SQL plus one model call.
+- Every fact has a source and, for scraped facts, a verbatim quote. No quote, no fact.
+- Unknown is never treated as zero.
+- Odds decide the band only. No school is removed for low odds; only the student's own dealbreakers remove schools.
+- Official data beats counselor notes, which beat licensed reviews, which beat college websites. Websites are trusted for what exists, not for how good it is.
+
+## Parameters and attributes
+
+Students weight 17 parameters; each parameter is scored from at most 2 measurable attributes, and most attributes come from official data.
+
+**Three levels**
+- **Parameter:** what the student weights ("Campus culture"). Its value for a school is the average of its attributes.
+- **Attribute:** a measurable trait under a parameter (greek_life), 0 to 1, stored with its source.
+- **Preference:** the student's target and weight for a parameter, from the form.
+
+**Rules for an attribute.** It must be measurable, have an honest source, vary across colleges, be something a student can prefer, and not overlap another attribute. Maximum 2 per parameter.
+
+**Attribute types**
+
+| Type | Scoring | Examples |
+|---|---|---|
+| More is better | Higher value scores higher | Grad rate, % need met |
+| Lower is better | Lower value scores higher | Net price, crime rate |
+| Closer to target | Score falls with distance from the student's target; multi-select = distance to nearest selected option | Size, setting, class size |
+| Existence + strength | No = 0 (hard filter if dealbreaker), unknown = skipped, yes = strength (neutral 0.5 if strength unknown) | Co-op, research, honors, Greek life |
+
+**The 17 parameters**
+
+| # | Parameter | Attributes | Type | Source |
+|---|---|---|---|---|
+| 1 | Net cost | Avg net price for the student's income range | Lower | Scorecard |
+| 2 | Financial aid | % need met; % receiving merit; avg merit award (composite) | More | CDS H2, H2A |
+| 3 | Program availability | Offers one of the student's majors | Hard filter | IPEDS + aliases |
+| 4 | Program quality | Degrees awarded in the major; earnings for the major (composite) | More | IPEDS, Scorecard |
+| 5 | Academic environment | % classes under 20; student-faculty ratio | Closer | CDS I-3, IPEDS |
+| 6 | Academic flexibility | Size of required core; major-switch limits | Closer | Scraped |
+| 7 | Experiential learning | Research (composite); study abroad | Existence + strength | Scraped, catalog |
+| 8 | Internships and co-op | % participating; co-op required or optional; paid share (composite) | Existence + strength | Career reports, scraped |
+| 9 | Career outcomes and networking | Earnings for the major; employment rate | More | Scorecard, career reports |
+| 10 | Graduation and success | 4-year grad rate; retention | More | IPEDS |
+| 11 | Location and transportation | Region; distance from home and nearest airport | Closer | Catalog, computed |
+| 12 | Setting | City, suburb, college town, rural | Closer | IPEDS |
+| 13 | Size | Undergrad enrollment | Closer | IPEDS |
+| 14 | Culture | % in Greek life; athletics division | Closer, existence + strength | CDS F1, IPEDS |
+| 15 | Safety | Crimes per 1,000 students | Lower | Clery Act data |
+| 16 | Housing and dining | % living on campus; housing guarantee years | Closer | CDS F1, scraped |
+| 17 | Support services | First-gen, disability, tutoring, mental health programs | Existence + strength | Scraped, counselor notes |
+
+Extracurriculars are not a fixed parameter. They are matched through the opportunity catalog (embeddings).
+
+**Composites.** An attribute with several strength factors blends at most 3, each normalized to 0 to 1 by percentile rank across colleges, with fixed internal weights set by the team in the contract file. Unknown factors are skipped and the rest rescaled. Each factor is stored separately so weights can change without re-scraping. Example: research = 0.6 × % participating + 0.25 × programs per 1,000 undergrads (log scale) + 0.15 × first-year access.
+
+**Known limits**
+- Program quality and career outcomes use the student's major, so they are computed at request time.
+- Culture is only partly measurable; vibe comes from free-text embeddings and, later, counselor notes.
+- Clery counts reported crimes, so good reporting can look less safe. Low confidence, low default weight.
+- Universal parameters (safety, support, graduation) get lower default weights than taste parameters, so lists stay personal instead of drifting toward a hidden prestige score.
+
+## Majors
+
+Majors match on federal CIP codes, display each college's own name, and send one-of-a-kind programs to the opportunity catalog.
+
+**CIP hierarchy.** The Classification of Instructional Programs (NCES) lists every program in 3 levels: family (26, Biological Sciences), group (26.13), specific major (26.1302, Marine Biology and Biological Oceanography). The form's major search covers the full 6-digit list.
+
+| Match level | Credit |
+|---|---|
+| Same 6-digit code | 1.0 |
+| Same 4-digit group | 0.7 |
+| Same 2-digit family | 0.4 |
+
+**Three layers**
+
+| Layer | What | Source | Used for |
+|---|---|---|---|
+| 1. Standard majors | CIP codes a college offers | IPEDS completions (degrees awarded per 6-digit CIP) | Availability, quality |
+| 2. College's own names | Local name mapped to a CIP code, e.g. a renamed computing major | Crawled majors list; Haiku maps to nearest CIP with a quote | Display the college's name on the list |
+| 3. Unique programs | Tracks, interdisciplinary and one-of-a-kind programs with no good CIP fit | Opportunity catalog | Opportunity score, plus the form's optional "programs you'd love" question |
+
+**Ranked majors.** Students give up to 3 ranked majors (#2 and #3 optional). Availability passes if the school offers any of them. Quality = best of the three, weighted #1 × 1.0, #2 × 0.7, #3 × 0.4. Career outcomes use #1. "Undecided" asks for broad interest areas instead and raises the flexibility weight.
+
+**Gaps and safeguards**
+- IPEDS lists only majors with graduates; brand-new majors come from the crawl.
+- Search needs a synonym list ("CS", "bio", "poli sci"). Pre-med and pre-law are tracks, not majors: they map to Layer 3 plus related majors, and the UI says so.
+- Layer 2 mappings will have errors. Counselors fix a mapping in one click, and the correction is kept, following the catalog change proposal pattern.
+
+## Data pipeline
+
+The pipeline crawls wide, filters for free, and pays for AI only on pages that look like programs; official data and the CDS fill the numbers.
+
+**Sources, in priority order.** Official data (IPEDS, Scorecard, CDS, Clery) → counselor notes → licensed reviews → college websites (for what exists only). Review and ranking sites (Niche, RateMyProfessors, rankings) are used only under a license or partnership; most forbid scraping.
+
+**Crawl: three stages**
+- **Crawl wide (no AI).** Collect every page URL and title from sitemaps and internal links. Own domain only, respects robots.txt, 1 request per second per host.
+- **Filter (free, local).** Keep URLs like /programs/, /centers/, /institutes/, /research/, /fellowships/, /scholars/; drop /news/, /events/, scores, directories. Then compare each page's title and first paragraph to "an academic program or opportunity students can join" with gte-small.
+- **Extract (Haiku).** Up to 200 surviving pages per college. Grounded: every item needs a verbatim quote from its page or it is dropped. Duplicates across pages are merged. Fetch is tiered: plain fetch first, headless browser only for pages that return little text.
+
+**Common Data Set**
+- Scope: 50 to 100 colleges first, chosen by counselor use (rosterColleges), then top-ranked schools.
+- CDS links collected by hand into a CSV keyed by IPEDS unitid (never by name).
+- Excel files read directly; PDFs go through text extraction and a fixed Haiku template where every number must appear in the text.
+- Sections: C1 (applicants, admits), C9 (SAT/ACT 25th to 75th), C11 to C12 (GPA), C21 to C22 (ED/EA), F1 (housing, Greek life), H2 and H2A (aid), I-3 (class sizes).
+- Output goes to a review file first; a person checks it; an idempotent import script upserts it.
+
+**Storage**
+
+| Table | Holds |
+|---|---|
+| college_cds | Raw CDS numbers by college and year |
+| college_core_features | Attribute values (0 to 1) with source_type (ipeds, cds, scraped, counselor), source_year, quote, source_url |
+| college_opportunities | Programs: name, category, short description, quote, URL, embedding (384), first_seen_at, last_seen_at, active |
+| college_major_aliases | college_id, local name, CIP code, quote |
+| college_source_pages | URL, content hash, text size, fetched_at |
+
+Raw numbers stay separate from 0 to 1 values, so scoring anchors can change by recomputing instead of re-extracting.
+
+**Refresh**
+- Weekly in spring and summer, monthly otherwise.
+- Check Last-Modified or ETag first, then a hash of the clean text; re-extract only changed pages.
+- New programs are added, seen ones updated, programs missing two runs in a row marked inactive, never deleted.
+- A college a counselor adds with no data joins the queue automatically.
+- Each run reports yield per college (pages, programs, features found) and flags low-yield sites.
+
+## Student form
+
+One optional 5 to 8 minute form replaces the 26-card sort and turns each parameter into a target and a weight.
+
+**Importance (single-select, every parameter)**
+
+| Answer | Becomes |
+|---|---|
+| Dealbreaker | Hard filter (only where allowed below) |
+| Very important | Weight 1.0 |
+| Somewhat | Weight 0.5 |
+| Don't care | Weight 0; follow-up skipped |
+
+Follow-ups use concrete options, mostly multi-select. A school matching any selected option scores 1.0; otherwise credit falls with distance to the nearest selected option. Selecting every option counts as Don't care.
+
+**Questions**
+
+| Section | Parameter | Follow-up | Options | Dealbreaker |
+|---|---|---|---|---|
+| Academics | Majors (3, 4) | Up to 3 ranked majors | Searchable CIP list with nicknames; Undecided → interest areas | Yes |
+| Academics | Academic environment | Class size | Mostly under 20 · 20 to 50 · Mix · Big lectures fine | No |
+| Academics | Flexibility | Structure | Set core · Some requirements · Open curriculum · Easy to switch majors | No |
+| Academics | Experiential learning | What you want | Research in year 1 · Research later · Study abroad · Hands-on/lab projects · Capstone/thesis | No |
+| Money | Net cost | Household income range | 5 ranges + Prefer not to say (single) | Yes (max budget) |
+| Money | Financial aid | Aid types | Need-based · Merit · Athletic · Work-study | No |
+| Career | Internships and co-op | Work experience | Required co-op · Optional co-op · Summer internships · Not needed | No |
+| Career | Career outcomes | Importance only (uses major #1) |  | No |
+| Career | Graduation and success | Importance only |  | No |
+| Place | Location | Where | Regions/states map + max distance from home | Yes |
+| Place | Setting | Surroundings | Big city · Small city · Suburb · College town · Rural | Yes |
+| Place | Size | Undergrads | Under 2k · 2 to 5k · 5 to 15k · 15 to 30k · 30k+ | No |
+| Campus life | Culture | Greek life, big sports, arts scene, outdoors | Want · Neutral · Avoid (single per row) | No |
+| Campus life | Safety | Importance only |  | No |
+| Campus life | Housing and dining | Housing | 4-year guarantee · First year only · Off-campus fine · Apartment-style | No |
+| Campus life | Support services | Which | First-gen · Disability · Tutoring · Mental health · Career coaching | No |
+
+**Finish section (all optional)**
+- **Pick your top 3 priorities** from everything above. Those 3 get a weight boost, which breaks ties when a student marks everything Very important.
+- **Are there any programs, majors or opportunities not listed that you'd love to be part of?** Free text ("marine mammal research", "music tech", "semester at sea"). Embedded and matched directly against the opportunity catalog (Layer 3).
+- **Describe your ideal college in a sentence.** Free text for vibe ("artsy, quirky, near the ocean"), embedded into the interest vector.
+
+**Rules**
+- No form → neutral defaults: universal parameters at equal weight, taste parameters at 0.
+- Answers are used as given, with 25% slack toward the student's average. Uniform answers (nearly everything the same) are flagged to the counselor, not auto-corrected.
+- Income is optional and can be filled privately by the counselor; ranges only, never an exact figure.
+- Counselors can fill or edit the form with the student.
+- When dealbreakers empty the list, the existing relax order applies and the counselor sees which dealbreaker was relaxed.
+
+## Scoring and ranking
+
+Odds place each school in a band; a match score of 50% parameters and 50% opportunities orders schools inside each band.
+
+**1. Odds and band.** Odds use the odds ratio so they never pass 100%:
+
+```
+ratio = a / (1 - a) × e^(0.35·s + 0.35·g)        odds = ratio / (1 + ratio)
+```
+
+Here a is the admit rate, s = (student SAT − school SAT middle) ÷ 80, and g = (student GPA − school GPA middle) ÷ 0.2. GPA middles come from CDS C11 to C12. Odds are capped at 90%.
+- Admit rate under 25%, or odds under 35% → reach. 35 to 70% → target. Over 70% → likely.
+- Labels are estimates, shown to counselors; student-facing wording is softer.
+- The 0.35, 80 and 0.2 constants are hand-set and get fitted later from the outcomes table.
+
+**2. Parameter score.** For each parameter: its value for the school (average of its attributes, by type), times the student's weight. Sum over known parameters, divide by the sum of weights over those parameters. Unknown parameters are skipped, never scored as 0.
+
+**3. Opportunity score.** Cosine similarity between the student's interest vector (majors, "programs you'd love", ideal-college sentence) and the school's active programs, times category weight (academic program 1.0, research 0.9, career 0.8, global 0.6, community and arts/athletics 0.4). Average of the top 3 only, so big websites don't win by volume. Converted to a percentile rank across candidates.
+
+**4. Final score and ranking.** Final = 0.5 × parameter score + 0.5 × opportunity score; if one is missing, the other is used alone. Schools are sorted by final score inside each band. Schools with no data yet keep odds order after scored schools.
+
+**5. Sonnet writes.** The top 40 schools go to Sonnet with their best programs and quotes. It picks 12 to 15 and writes one reason each. Code checks that every cited program is in the payload; anything else is dropped.
+
+Matching runs behind a per-counselor flag (review fix 5), on for our test counselor first.
+
+## Learning
+
+Weights start neutral and move only slowly toward what counselors choose; global learning waits for 10 counselors.
+
+**Logging (live since slice a).** Every list shown is logged with each school's position, band and scores. Every add and remove is logged with its source (list builder, manual, AxIS) and linked to the list that showed it within 30 days. Team, demo and test firms (exclude_from_learning) are not logged.
+
+**Levels**
+
+| Level | Starts when | Affects |
+|---|---|---|
+| Prior (hand-set) | Now | Everyone |
+| Per-counselor | Enough of that counselor's own choices | Only their lists |
+| Global learned | At least 10 counselors, each with at least 50 choices | Everyone, gradually |
+
+**Guards**
+- **Shrinkage.** Learned share = n ÷ (n + k), k = 50: 17% at 10 counselors, 50% at 50, 67% at 100.
+- **One counselor, one vote.** Each counselor's data counts equally, whatever their volume.
+- **Per-feature evidence.** A weight moves only on its own evidence; rarely seen features stay near the prior.
+- **Cap.** Early on, no learned weight moves more than ±0.2 from the prior.
+- **Time decay.** Older choices count less, so early habits fade.
+- **Position bias.** Position is logged so keeps at the top of a list can be discounted.
+- **Student first.** Learned counselor habits never override a student's own stated preferences.
+
+The model is logistic regression on kept versus removed, with each school's attribute values as inputs. All thresholds live in one config file.
+
+## Open decisions and build order
+
+Build the cheap-to-change-later pieces last: schema and odds first, then data, then the form and matching.
+
+**Build order**
+- Schema: source_type and source_year on college_core_features; college_cds and college_major_aliases tables.
+- Odds fix: odds-ratio formula, under-25% rule, 90% cap.
+- Contract update: 17 parameters, attribute types, composite weights, CIP match credits.
+- CDS: hand-collected links for 50 to 100 colleges → extract → review file → import.
+- Crawl v2: wide crawl, free filter, up to 200 extracted pages per college, major aliases.
+- Student form, replacing the card sort.
+- Matching v2 on the new parameters, behind the per-counselor flag; test counselor first.
+- Testing: test firm with 5 to 10 fake students, a golden set of 10 to 15 personas, blind old-versus-new comparisons with a counselor.
+- Learning, once the gate is met.
+
+**Open decisions**
+- Composite internal weights for research, internships, program quality, aid and career outcomes
+- Default weights for universal versus taste parameters
+- Licensing or partnership for review data (Niche or similar)
+- Counselor school notes: format and where counselors enter them
+- Whether students see reach, target, likely labels or softer wording
+- Per-counselor learning threshold (number of choices)
+- Embedding model upgrade, decided by golden-set results
