@@ -114,3 +114,10 @@ test("a v1 pick's DTO has no v2 keys", () => {
   assert.equal("oddsLabel" in dto, false);
   assert.equal("notVerified" in dto, false);
 });
+
+test("a mix of mapped and unmapped majors: either test passing keeps the school", () => {
+  const schools = [school("cs"), school("arts", { fields: ["Arts"] }), school("neither", { fields: ["Business"] })];
+  const c = { cips: ["1107"], unmapped: ["Studio Art"], schoolCips: new Map([["cs", new Set(["1107"])], ["arts", new Set(["5007"])], ["neither", new Set(["5202"])]]) };
+  const { picks } = buildListV2(student, schools, criteria({ majors: ["Computer Science", "Studio Art"] }), c, noScores);
+  assert.deepEqual(ids(picks), ["arts", "cs"]);
+});

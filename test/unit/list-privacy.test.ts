@@ -58,5 +58,7 @@ test("reasonMentionsSensitive catches income and support talk, and leaves progra
     "Strong marine biology program with first-year research",
     "Co-op program places most engineers with paid employers",
     "Small classes and an open curriculum",
+    "Strong physical therapy and occupational therapy programs",
   ]) assert.ok(!reasonMentionsSensitive(t), t);
+  assert.ok(reasonMentionsSensitive("Free therapy sessions on campus"));
 });

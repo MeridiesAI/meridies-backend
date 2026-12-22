@@ -54,7 +54,7 @@ export function assertNoSensitive(value: unknown, where: string): void {
 }
 
 const SENSITIVE_TEXT =
-  /\b(income|salary|household earn\w*|can(?:'|’|no)t afford|low[- ]income|first[- ]gen\w*|disab\w*|mental[- ]health|anxiety|depress\w*|adhd|autis\w*|therap\w*|counseling services|learning (?:support|difference)s?|accommodations?)\b/i;
+  /\b(income|salary|household earn\w*|can(?:'|’|no)t afford|low[- ]income|first[- ]gen\w*|disab\w*|mental[- ]health|anxiety|depress\w*|adhd|autis\w*|(?<!(?:physical|occupational|speech|respiratory|recreational|music|art|massage|radiation) )therap\w*|counseling services|learning (?:support|difference)s?|accommodations?)\b/i;
 
 export function reasonMentionsSensitive(text: string): boolean {
   return SENSITIVE_TEXT.test(text);

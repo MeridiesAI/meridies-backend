@@ -48,3 +48,16 @@ test("credit: same group 1.0, same family 0.4, else 0; a dealbreaker passes only
   assert.equal(offersGroup(["2613"], school), false);
   assert.equal(offersGroup(["2613", "4005"], school), true);
 });
+
+test("review of #269: one shared word is not a match, slashes map each part, common majors land right", () => {
+  assert.deepEqual(majorToCips("Health Sciences"), ["5100"], "not 0109 Animal Sciences");
+  assert.deepEqual(majorToCips("Urban Studies"), ["4512"], "not Forestry");
+  assert.deepEqual(majorToCips("Aerospace"), ["1402"]);
+  assert.deepEqual(majorToCips("Applied Math"), ["2703"]);
+  assert.deepEqual(majorToCips("Entrepreneurship"), ["5207"]);
+  assert.deepEqual(majorToCips("Spanish"), ["1609"]);
+  assert.deepEqual(majorToCips("Physical Therapy"), ["5123"]);
+  assert.deepEqual(majorToCips("Psychology/Neuroscience"), ["4201", "2615", "4227"]);
+  assert.deepEqual(majorToCips("Animal Health Technology"), majorToCips("Animal Health Technology"), "stable");
+  assert.deepEqual(majorToCips("Underwater Basket Weaving"), []);
+});

@@ -41,11 +41,11 @@ import { PHOTO_COLUMNS, isMissingPhotoSchema, loadCollegePhotos, toCollegePhoto,
 import { requireRole, requireRoleIn, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoices, logImpressions } from "../lib/listLearning.js";
-import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainProgram } from "../lib/listMatch.js";
+import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainProgram, type MatchScore } from "../lib/listMatch.js";
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { loadListV2 } from "../lib/listV2Load.js";
-import { loggedAttributes, SCORING_VERSION_V2, scoreV2, v2Values, v2Weights } from "../lib/listV2Score.js";
+import { loggedAttributes, SCORING_VERSION_V2, scoreV2, UNLOGGED_ATTRIBUTES, v2Values, v2Weights } from "../lib/listV2Score.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
@@ -398,7 +398,9 @@ async function explainPicks(
   request: FastifyRequest,
   studentId: string,
   student: Awaited<ReturnType<typeof studentNumbers>>,
-  picks: ListPick[]
+  picks: ListPick[],
+  /** List builder v2: drop a reason that talks about income or a support need (v1 has no such answers to leak). */
+  dropSensitive = false
 ): Promise<Map<string, string>> {
   if (!picks.length) return new Map();
   const matching = picks.some((p) => p.match);
@@ -464,7 +466,7 @@ async function explainPicks(
     const [ok] = enforceNoProse([String(r.reason ?? "")]);
     if (!ok || !ids.has(id)) continue;
     // A reason that talks about income or a support need is dropped (lib/listPrivacy.ts, list builder v2 must-fix 6).
-    if (reasonMentionsSensitive(ok)) continue;
+    if (dropSensitive && reasonMentionsSensitive(ok)) continue;
     if (matching) {
       const own = programs.get(id) ?? [];
       const cites = Array.isArray(r.cites) ? r.cites.map(String) : [];
@@ -1226,19 +1228,24 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     let relaxed: string[];
     let scoring: { version: string; weights: Record<string, number>; attributes: Map<string, Record<string, number>> } | null = null;
     let counts: Record<"reach" | "target" | "likely", number> | null = null;
+    let loggedMatch: ReadonlyMap<string, MatchScore> | null = null;
     if (v2) {
       const deps = await defaultMatchDeps(request.db, request.log);
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
       const weights = v2Weights(load.match?.weights ?? studentWeights([]), load.student);
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
       let values = new Map<string, Record<string, number | undefined>>();
+      // What is logged is scored WITHOUT the unlogged parameters (net cost), so a logged score, the logged weights and
+      // the other logged attributes can't be solved for the net cost and so the student's income range (review of #269).
+      const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));
       const built = buildListV2(student.numbers, candidates, b.criteria as ListCriteria, load.ctx, (ids) => {
         values = v2Values(load.student, ids.map((id) => load.schools.get(id)!).filter(Boolean));
+        loggedMatch = scoreV2(loggedWeights, values, opps, ids);
         return scoreV2(weights, values, opps, ids);
       });
       picks = built.picks;
       relaxed = built.relaxed;
-      scoring = { version: SCORING_VERSION_V2, weights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
+      scoring = { version: SCORING_VERSION_V2, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
       if (b.perTier === undefined) {
         const available = { reach: 0, target: 0, likely: 0 };
         for (const p of picks) available[p.fit]++;
@@ -1273,7 +1280,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     // The one-line AxIS reasons are the counselor's; a student's run is the deterministic list alone (and spends no model call).
     if (b.explain && request.profile.role !== "student") {
       const shown = picks.filter((p) => tiers.some((t) => t.schools.some((x) => x.collegeId === p.school.collegeId)));
-      why = await explainPicks(request, b.studentId, student, shown);
+      why = await explainPicks(request, b.studentId, student, shown, v2);
     }
 
     // What this answer shows, for list-builder learning (lib/listLearning.ts). Never awaited, never throws.
@@ -1286,7 +1293,10 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       bands: bands.map(({ fit, all, start, shown }) => ({
         fit,
         total: all.length,
-        shown: shown.map((pick, i) => ({ pick, bandRank: ((start + i) % all.length) + 1 })),
+        shown: shown.map((pick, i) => ({
+          pick: loggedMatch ? { ...pick, match: loggedMatch.get(pick.school.collegeId) ?? undefined } : pick,
+          bandRank: ((start + i) % all.length) + 1,
+        })),
       })),
       ...(scoring ? { scoring } : {}),
     });

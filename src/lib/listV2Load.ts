@@ -27,8 +27,12 @@ type Row = Record<string, unknown>;
 type Db = Pick<SupabaseClient, "from" | "rpc">;
 type Log = { warn(obj: unknown, msg?: string): void };
 
-/** Colleges per fields-of-study read: up to ~100 bachelor's programs each, under PostgREST's 1,000-row cap. */
-const PROGRAM_CHUNK = 8;
+/**
+ * Colleges per fields-of-study read. A large university has up to ~200 bachelor's CIP groups, so 4 stay under
+ * PostgREST's 1,000-row cap; a read that still returns the cap is treated as cut off and its schools as unknown.
+ */
+const PROGRAM_CHUNK = 4;
+const ROW_CAP = 1000;
 const STATS_CHUNK = 200;
 export const MAX_RANKED_MAJORS = 3;
 
@@ -77,14 +81,26 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       )
     ),
     Promise.all(
-      chunks(ids, PROGRAM_CHUNK).map((part) =>
-        soft(
+      chunks(ids, PROGRAM_CHUNK).map(async (part) => {
+        const rows = await soft(
           log,
           "college_fields_of_study",
-          db.from("college_fields_of_study").select("college_id, cip_code, awards, earnings_4yr").eq("credential_level", 3).in("college_id", part).limit(1000),
+          db
+            .from("college_fields_of_study")
+            .select("college_id, cip_code, awards, earnings_4yr")
+            .eq("credential_level", 3)
+            .in("college_id", part)
+            .order("college_id")
+            .order("cip_code")
+            .limit(ROW_CAP),
           []
-        )
-      )
+        );
+        if (Array.isArray(rows) && rows.length >= ROW_CAP) {
+          log.warn({ part: "college_fields_of_study", colleges: part.length }, "List builder v2: a program read hit the row cap; those schools are unknown");
+          return [];
+        }
+        return rows;
+      })
     ),
     ids.length ? loadListMatchRun(deps, studentId, ids) : Promise.resolve(null),
   ]);
@@ -127,6 +143,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
   }
 
   const cips = [...new Set(majors.flat())];
-  const ctx: V2Context = { cips, schoolCips: new Map([...programsBy].map(([id, m]) => [id, new Set(m.keys())])) };
+  const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((_, i) => majors[i]!.length === 0);
+  const ctx: V2Context = { cips, unmapped, schoolCips: new Map([...programsBy].map(([id, m]) => [id, new Set(m.keys())])) };
   return { student, ctx, schools, match };
 }

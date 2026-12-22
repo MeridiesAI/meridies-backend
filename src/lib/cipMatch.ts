@@ -78,6 +78,45 @@ const NICKNAMES: Readonly<Record<string, readonly string[]>> = {
   journalism: ["0904"],
   communications: ["0901"],
   "comms": ["0901"],
+  // Majors word overlap got wrong (review of #269): each checked against the CIP 2020 titles.
+  "health science": ["5100"],
+  "health sciences": ["5100"],
+  "urban studies": ["4512"],
+  aerospace: ["1402"],
+  "applied math": ["2703"],
+  "applied mathematics": ["2703"],
+  entrepreneurship: ["5207"],
+  spanish: ["1609"],
+  french: ["1609"],
+  italian: ["1609"],
+  "physical therapy": ["5123"],
+  "occupational therapy": ["5123"],
+  management: ["5202"],
+  "business administration": ["5202"],
+  cybersecurity: ["1110"],
+  "cyber security": ["1110"],
+  classics: ["1612"],
+  "gender studies": ["0502"],
+  "womens studies": ["0502"],
+  "global studies": ["3020"],
+  mechatronics: ["1442"],
+  robotics: ["1442"],
+  nutrition: ["3019", "5131"],
+  pharmacy: ["5120"],
+  theatre: ["5005"],
+  theater: ["5005"],
+  drama: ["5005"],
+  "exercise science": ["3105"],
+  "sports management": ["3105"],
+  "sport management": ["3105"],
+  geology: ["4006"],
+  "earth science": ["4006"],
+  "biological sciences": ["2601"],
+  "biological science": ["2601"],
+  zoology: ["2607"],
+  "religious studies": ["3802"],
+  religion: ["3802"],
+  "media studies": ["0901"],
 };
 
 const STOP = new Set(["and", "of", "the", "in", "for", "general", "studies", "science", "sciences", "a", "an", "to", "or", "other", "related", "major", "majors", "program", "programs", "degree", "ba", "bs"]);
@@ -104,7 +143,14 @@ const INDEX: Indexed[] = CIP_GROUPS.map(([code, title, aliases]) => {
 const MIN_OVERLAP = 0.5;
 
 /** The 4-digit groups a typed major points at (at most 3; empty when nothing fits well enough). */
+/** A typed major's groups; "Psychology/Neuroscience" (a slash) is each part's groups together. */
 export function majorToCips(text: string): string[] {
+  const whole = oneMajorToCips(text);
+  if (whole.length || !text.includes("/")) return whole;
+  return [...new Set(text.split("/").flatMap(oneMajorToCips))];
+}
+
+function oneMajorToCips(text: string): string[] {
   const n = norm(text);
   if (!n) return [];
   const nick = NICKNAMES[n];
@@ -123,6 +169,9 @@ export function majorToCips(text: string): string[] {
       if (ws.size === 0) continue;
       let shared = 0;
       for (const w of want) if (ws.has(w)) shared++;
+      // One shared word is a match only when both sides are that one word: "Health Science" must not become
+      // "Animal Health", nor "Urban Studies" "Urban Forestry" (review of #269).
+      if (shared < 2 && !(shared === 1 && want.size === 1 && ws.size === 1)) continue;
       const score = (2 * shared) / (want.size + ws.size);
       if (score > (best?.score ?? 0)) best = { code: g.code, score };
     }

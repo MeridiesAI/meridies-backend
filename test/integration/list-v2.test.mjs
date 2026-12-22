@@ -52,8 +52,25 @@ if (enabled) {
   }
   const rows = JSON.parse(row || "[]");
   check("impressions are logged as v2", rows.length > 0 && rows.every((x) => x.v === "v2-official-2026-12"), `${rows.length}`);
-  check("logged weights carry the official parameters", rows.length > 0 && "graduation" in rows[0].w && "net_cost" in rows[0].w);
+  check("logged weights carry the official parameters but not net cost", rows.length > 0 && "graduation" in rows[0].w && !("net_cost" in rows[0].w));
   check("logged attributes never carry net cost or an answer", rows.every((x) => !("net_cost" in x.a)) && !row.includes("0-30k") && !row.includes("income"));
+
+  // The logged scores don't move with the income range (they are scored without net cost), so they can't reveal it.
+  const loggedScores = async () =>
+    JSON.parse(await sql(`select coalesce(json_object_agg(college_id, features->>'coreScore'), '{}') from (select distinct on (college_id) college_id, features
+       from public.list_builder_impressions where student_id = '${kid.id}' and scoring_version like 'v2-%' order by college_id, created_at desc) x`));
+  const before = await loggedScores();
+  await sql(`update public.student_list_private_answers set income_band = '110k+' where student_id = '${kid.id}'`);
+  const r2 = await call(owner.token, "POST", "/colleges/list-builder", { studentId: kid.id, criteria: CRITERIA });
+  let after = {};
+  for (let i = 0; i < 50; i++) {
+    await pause(100);
+    after = await loggedScores();
+    const n = Number(await sql(`select count(distinct run_id) from public.list_builder_impressions where student_id = '${kid.id}' and scoring_version like 'v2-%'`));
+    if (n >= 2) break;
+  }
+  const shared = Object.keys(before).filter((id) => id in after);
+  check("logged scores are the same whatever the income range", r2.status === 200 && shared.length > 0 && shared.every((id) => before[id] === after[id]), `${shared.length}`);
 
   // Leave the counselor on v1 for the suites that follow (list-learning tests that a client cannot set the flag).
   await sql(`update public.profiles set list_match_v2 = false where id = '${owner.id}'`);

@@ -3650,9 +3650,11 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   4-point one, the GPA distance (per 0.2), times 0.35; capped at 90%. Reach under 25% admit or under 35% odds, target
   under 70, else likely. No admit rate: a reach labelled "no admit data", never a guess.
 - **Majors** (`lib/cipCodes.ts`, generated from NCES CIP 2020, 4-digit groups; `lib/cipMatch.ts`): a typed major maps
-  to CIP groups (nickname, code, exact title, then word overlap >= 0.5; residency and basic-skills families left out).
-  A school passes the Majors dealbreaker only on the same 4-digit group (bachelor's `college_fields_of_study`); no
-  program data is "not verified"; a major that maps to nothing keeps v1's field test.
+  to CIP groups (nickname, code, exact title, then word overlap >= 0.5 with at least two shared words unless both
+  sides are one word; "A/B" maps each part; residency and basic-skills families left out). A school passes the Majors
+  dealbreaker on the same 4-digit group (bachelor's `college_fields_of_study`, read 4 colleges at a time; a read that
+  hits the 1,000-row cap makes those schools unknown) or, for a major that maps to nothing, v1's field test; no data
+  is "not verified".
 - **Dealbreakers** (`lib/listV2.ts`): pass, fail or unknown, and unknown keeps the school (`notVerified`). Relaxed in
   `RELAX_ORDER_V2`, v1's order then Majors, then **Region** (v1 never relaxed the miles limit).
 - **Scores** (`lib/listV2Score.ts`): the ten core features (card weights, per-source values) plus `net_cost` (the
