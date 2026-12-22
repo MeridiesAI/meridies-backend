@@ -35,6 +35,9 @@ alter table public.match_links enable row level security;
 alter table public.match_leads enable row level security;
 -- No policies: only the service role reads or writes either table.
 
+select private.attach_approval_gate('public.match_links');
+select private.attach_approval_gate('public.match_leads');
+
 -- Start a link: remember the hash of a fresh code for this counselor.
 create or replace function public.match_link_start(p_profile uuid, p_code_hash text)
 returns void
