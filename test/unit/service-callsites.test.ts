@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 // one means deciding whether it acts for a counselor outside their own request
 // and, if so, checking approval when it runs (src/lib/access.ts). Then add it here.
 const REVIEWED = [
+  // routes/matchSync.ts: Meridies Match pushes a consultant's Connects. Every route but /link-code is a bearer
+  // MATCH_SYNC_SECRET machine call (constant-time compare, 503 unset) that acts for the linked counselor only through
+  // the match_* SQL functions (service_role only); /link-code is the counselor's own request (authenticate + requireRole).
   // lib/invoiceDispatch.ts: the scheduled-invoice and reminder crons act for the counselor who composed the draft,
   // outside any request: they run only for a counselor still approved (approvedCounselorIds, fail closed) who can
   // still bill that family (userCanBill, the service-role form of private.crm_can_bill), and plan every amount again.
@@ -300,7 +303,7 @@ const REVIEWED = [
   "lib/replyRouting.ts", "lib/research/accept.ts", "lib/research/run.ts", "lib/submissionReview.ts", "lib/supabase.ts",
   "lib/sweepSchedule.ts", "routes/accessReview.ts", "routes/account.ts", "routes/auth.ts",
   "routes/collegeIntel.ts", "routes/collegesV10.ts", "routes/communication.ts", "routes/events.ts", "routes/health.ts", "routes/integrations.ts",
-  "routes/internal.ts", "lib/invoiceTexting.ts", "lib/invoiceAgreement.ts", "routes/contracts.ts", "routes/kpi.ts", "routes/messaging.ts", "routes/kpiUnsubscribe.ts", "routes/pay.ts", "routes/resume.ts", "routes/familyConsent.ts", "routes/platformTerms.ts", "routes/collegeAccessibility.ts", "routes/pipelineStripe.ts", "routes/pipeline.ts", "routes/preferences.ts", "routes/pipelineUnsubscribe.ts", "routes/stripeWebhook.ts", "routes/webhooks.ts",
+  "routes/internal.ts", "lib/invoiceTexting.ts", "lib/invoiceAgreement.ts", "routes/contracts.ts", "routes/kpi.ts", "routes/matchSync.ts", "routes/messaging.ts", "routes/kpiUnsubscribe.ts", "routes/pay.ts", "routes/resume.ts", "routes/familyConsent.ts", "routes/platformTerms.ts", "routes/collegeAccessibility.ts", "routes/pipelineStripe.ts", "routes/pipeline.ts", "routes/preferences.ts", "routes/pipelineUnsubscribe.ts", "routes/stripeWebhook.ts", "routes/webhooks.ts",
 ];
 
 function tsFiles(dir: string): string[] {

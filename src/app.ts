@@ -49,6 +49,7 @@ import resourceRoutes from "./routes/resources.js";
 import searchRoutes from "./routes/search.js";
 import settingsRoutes from "./routes/settings.js";
 import internalRoutes from "./routes/internal.js";
+import matchSyncRoutes from "./routes/matchSync.js";
 import integrationRoutes from "./routes/integrations.js";
 import inviteRoutes from "./routes/invites.js";
 import meetingRoutes from "./routes/meetings.js";
@@ -308,6 +309,7 @@ export function buildApp() {
   app.register(webhookRoutes, { prefix: "/webhooks" });
   app.register(stripeWebhookRoutes, { prefix: "/webhooks" });
   app.register(internalRoutes, { prefix: "/internal" });
+  app.register(matchSyncRoutes, { prefix: "/match" });
   // A student messaging their counselor, and their own calendar events (QA round 10).
   app.register(studentOwnRoutes, { prefix: "/me" });
   // QA round 10: a high school's published profile, found on request.

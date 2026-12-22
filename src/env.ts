@@ -147,6 +147,9 @@ const envSchema = z.object({
   // route returns 503. SWEEP_INTERVAL_MINUTES additionally runs the sweep
   // in-process on every replica — a lease row keeps runs from overlapping.
   CRON_SECRET: blankIsUnset(z.string().min(32, "CRON_SECRET must be at least 32 characters").optional()),
+  // Meridies Match lead sync (routes/matchSync.ts). Match presents this as a
+  // bearer token; unset, the /match routes return 503.
+  MATCH_SYNC_SECRET: blankIsUnset(z.string().min(32, "MATCH_SYNC_SECRET must be at least 32 characters").optional()),
   SWEEP_INTERVAL_MINUTES: blankIsUnset(z.coerce.number().int().min(5).max(1440).optional()),
 
   // Delivery webhooks (routes/webhooks.ts). RESEND_WEBHOOK_SECRET is the
