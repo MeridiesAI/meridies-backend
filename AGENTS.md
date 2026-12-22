@@ -158,7 +158,9 @@ src/
 │   ├── listLearning.ts    # list-builder learning: what Build College Lists showed and what was added/removed/recommended (service role, never awaited)
 │   ├── listContract.ts    # the list-match contract: core features, opportunity categories, card -> feature map, match and learning numbers (definitions only)
 │   ├── listMatch.ts       # list matching (LIST_MATCH_ENABLED): student weights, core/opportunity/final scores, order inside a band, the explain check (pure)
-│   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC
+│   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC; the per-counselor v2 switch
+│   ├── featurePrecedence.ts # list builder v2: which source's value a college attribute takes (official > counselor note > licensed > scraped) (pure)
+│   ├── listPrivacy.ts     # list builder v2: keeps the income range and support services out of log rows, prompts and written reasons (pure)
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -3584,6 +3586,48 @@ tables every school has no score and the list stays in odds order.
 - **Deploy order:** either; not in `REQUIRED_SCHEMA`. Turning it on: apply `20261119000001` and `20261124000006`, set
   `LIST_MATCH_ENABLED=true` on Railway (each deploy downloads the model again at boot, about 130 MB). Tests:
   `test/unit/list-match.test.ts` (fixtures only: centering, defaults, unknown features, top K, band order, flag off).
+
+## List builder v2: privacy and storage (phase 1; `20261222000001`-`05`)
+
+Spec: `docs/superpowers/specs/2026-12-15-list-builder-v2.md` (its "Changes after review" section overrides the rest);
+plan: `docs/superpowers/plans/2026-12-21-list-builder-v2-phase1-privacy-storage.md`. Nothing a counselor sees changes in
+this phase; it lays what the later phases (odds and scoring, the form, CDS, crawl v2) build on.
+
+- **One value per source** (`college_feature_values`, `20261222000001`): one row per (college, attribute,
+  `source_type` in ipeds | scorecard | clery | cds | licensed | scraped), with `source_year`, the 0-1 `value`, the
+  `raw` number and a quote/URL. Which one counts is decided in code on every read (`lib/featurePrecedence.ts`
+  `pickFeature` / `pickAll`): official > the practice's counselor note > licensed > scraped; inside a tier the newer
+  year, then the newer extraction; null is skipped, never 0. The crawl still writes `college_core_features`; a
+  trigger (`private.mirror_core_feature`) mirrors each insert, update and delete into the `scraped` row, so a scrape
+  can never touch an official row. Catalog data: any signed-in user reads, the service role writes. The list builder
+  reads it (`readFeatures`) and falls back to `college_core_features` until the migration is applied.
+- **Counselor notes** (`college_counselor_notes`, `20261222000002`): a note (1-500 characters) and one tag per
+  practice, college and tag, optionally a 0-1 value for one attribute. Practice-private exactly like
+  `college_accessibility_overrides` (`crm_can_access` / `crm_is_own_workspace`): no student, parent, collaborator from
+  another practice or pending counselor reads one. No route yet (phase 3); scoring reads it as the caller (phase 2).
+- **The form's answers** (`20261222000003`): `student_list_preferences` (the ordinary answers as jsonb <= 16,000 bytes,
+  `home_state`; the standard student policies) and **`student_list_private_answers`** (`income_band`,
+  `support_services`): **only the student and their primary counselor** (`profiles.counselor_id`, approved), the
+  `student_learning_support` rule plus the student. No collaborator, firm colleague, parent or other student. Not on
+  the AI allowlist (`context-allowlist.test.ts` checks). No route yet (phase 3, which also adds them to the student's
+  export).
+- **The privacy guard** (`lib/listPrivacy.ts`): `assertNoSensitive` refuses any value carrying `incomeBand`,
+  `income_band`, `supportServices` or `support_services` at any depth (`SensitiveDataError`, code `sensitive_data`,
+  the value never in the message); `reasonMentionsSensitive` flags a written reason that talks about income or a
+  support need, to be dropped. `logImpressions` runs the guard on every row: a hit skips the whole run with a warning.
+  Weights are keyed by parameter (`net_cost`, `support`), never by an answer name.
+- **What learning will need** (`20261222000004`): with list matching on, every impression row also carries
+  `scoring_version` (`SCORING_VERSION_V1`, `"v1-cards-2026-12"`), the run's `weights` and that school's `attributes`
+  (`ImpressionRun.scoring`, from `loadListMatchRun`). Without the migration the insert is retried without them and
+  they aren't tried for 5 minutes. With matching off the rows are exactly as before.
+- **Who gets v2** (`profiles.list_match_v2`, `20261222000005`): set by hand, no client grant
+  (`update public.profiles set list_match_v2 = true where id = '<counselor id>';`). `listMatchV2For(svc, studentId,
+  log)` is true only with `LIST_MATCH_ENABLED` on, the student's own counselor flagged and approved; false on any error
+  or a missing column. Nothing branches on it yet (phase 2).
+- **Deploy order:** every file either order with the code; none in `REQUIRED_SCHEMA`. Tests:
+  `test/unit/feature-precedence.test.ts`, `list-privacy.test.ts`, `list-match-flag.test.ts`, `list-learning.test.ts`,
+  `list-match.test.ts`; `test/integration/college-feature-values.test.mjs`, `college-counselor-notes.test.mjs`,
+  `student-list-answers.test.mjs`, `list-learning.test.mjs`.
 
 ## Anthropic / AI rules
 

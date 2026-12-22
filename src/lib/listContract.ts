@@ -4,6 +4,10 @@
  * will later tune its weights from `list_builder_choices`). Definitions only: nothing here ranks anything yet.
  *
  * Changing a key here changes what stored rows mean. Add keys; don't rename or reuse one.
+ *
+ * List builder v2 (20261222000001): the list builder reads feature values from `college_feature_values` (one row per
+ * source, the winner picked by lib/featurePrecedence.ts), not `college_core_features`, which the crawl still writes
+ * and a trigger mirrors as the `scraped` row.
  */
 
 /**
