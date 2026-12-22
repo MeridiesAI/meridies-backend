@@ -24,6 +24,7 @@ import { topRosterColleges, wellKnownColleges } from "../rosterColleges.js";
 import { serviceClient } from "../supabase.js";
 import {
   addCosts,
+  isBudgetStop,
   MAX_PAGES,
   runCollegeFeatures,
   type PriceOf,
@@ -44,6 +45,9 @@ import {
   type DiscoveryRow,
 } from "./pageDiscovery.js";
 import { crawlCollege, HostThrottle } from "./siteCrawl.js";
+import { buildSiteInfo, SITE_INFO_COLUMNS, type SiteInfoRow } from "../collegeSiteInfo.js";
+import { isMissingPhotoSchema } from "../collegePhotos.js";
+import { runSiteFacts, type SiteFactsDeps, type SiteFactsResult } from "./siteFactsStep.js";
 
 type Row = Record<string, unknown>;
 type Log = { info(o: object, m?: string): void; warn(o: object, m?: string): void; error(o: object, m?: string): void };
@@ -267,8 +271,9 @@ async function writeSummary(
   svc: SupabaseClient,
   report: RunReport,
   selection: "roster" | "ids",
-  opts: Pick<FeaturesJobOptions, "rediscover" | "noResearch">,
-  log: Log
+  opts: Pick<FeaturesJobOptions, "rediscover" | "noResearch" | "noFacts">,
+  log: Log,
+  siteFacts: SiteFactsResult[] = []
 ): Promise<void> {
   const compact = (c: CollegeReport) => ({
     collegeId: c.collegeId,
@@ -303,8 +308,14 @@ async function writeSummary(
     module: "college-features",
     model: report.model,
     status: report.stoppedBy ? "failed" : "succeeded",
-    input: { kind: "run-summary", selection, dryRun: report.dryRun, force: report.force, colleges: report.colleges.length, rediscover: Boolean(opts.rediscover), noResearch: Boolean(opts.noResearch) },
-    output: { totals: report.totals, lowYield: report.lowYield, stoppedBy: report.stoppedBy, colleges: report.colleges.map(compact) },
+    input: { kind: "run-summary", selection, dryRun: report.dryRun, force: report.force, colleges: report.colleges.length, rediscover: Boolean(opts.rediscover), noResearch: Boolean(opts.noResearch), noFacts: Boolean(opts.noFacts) },
+    output: {
+      totals: report.totals,
+      lowYield: report.lowYield,
+      stoppedBy: report.stoppedBy,
+      colleges: report.colleges.map(compact),
+      siteFacts: siteFacts.map((f) => ({ collegeId: f.collegeId, status: f.status, deadlines: f.deadlines, official: f.official, note: f.note, usage: f.usage })),
+    },
     input_tokens: report.totals.inputTokens,
     output_tokens: report.totals.outputTokens,
     latency_ms: Math.max(0, Date.parse(report.finishedAt) - Date.parse(report.startedAt)),
@@ -312,6 +323,78 @@ async function writeSummary(
     completed_at: report.finishedAt,
   });
   if (error) log.warn({ code: error.code }, "college features: the summary row wasn't written");
+}
+
+/**
+ * The admissions-facts step's I/O (lib/ingest/siteFactsStep.ts): `college_site_info` and `college_round_deadlines`
+ * on the service role, the pages through lib/links.ts, and buildSiteInfo's one Haiku call on the job's own system
+ * budget (module "college-features", an ai_runs row per call).
+ */
+function siteFactsDeps(svc: SupabaseClient, log: Log): SiteFactsDeps {
+  return {
+    readRow: async (collegeId) => {
+      const { data, error } = await svc.from("college_site_info").select(SITE_INFO_COLUMNS).eq("college_id", collegeId).maybeSingle();
+      if (error) {
+        if (isMissingPhotoSchema(error.code)) return { row: null, missing: true };
+        throw new Error(`college_site_info read failed: ${error.code ?? "error"}`);
+      }
+      return { row: (data as SiteInfoRow | null) ?? null, missing: false };
+    },
+    writeRow: async (row) => {
+      const { error } = await svc.from("college_site_info").upsert(row, { onConflict: "college_id" });
+      if (!error) return "ok";
+      if (isMissingPhotoSchema(error.code)) return "missing";
+      throw new Error(`college_site_info save failed: ${error.code ?? "error"}`);
+    },
+    hasOfficial: async (collegeId, cycle) => {
+      const { data, error } = await svc.from("college_round_deadlines").select("round").eq("college_id", collegeId).eq("admission_cycle", cycle).limit(1);
+      if (error) return isMissingPhotoSchema(error.code) ? null : true;
+      return (data ?? []).length > 0;
+    },
+    writeOfficial: async (rows) => {
+      const { error } = await svc
+        .from("college_round_deadlines")
+        .upsert(rows.map((r) => ({ ...r, updated_at: new Date().toISOString() })), { onConflict: "college_id,admission_cycle,round" });
+      if (!error) return "ok";
+      if (isMissingPhotoSchema(error.code)) return "missing";
+      throw new Error(`college_round_deadlines save failed: ${error.code ?? "error"}`);
+    },
+    fetchHome: (url) => fetchSitePage(url),
+    buildInfo: async (college, home) => {
+      let usage: { inputTokens: number; outputTokens: number } | null = null;
+      let aiError: unknown;
+      const outcome = await buildSiteInfo({ name: college.name, website: college.website }, home, {
+        fetchPage: (url) => fetchSitePage(url),
+        model: FAST_MODEL,
+        log,
+        ai: async (o) => {
+          try {
+            return await runSystemStructured({
+              job: "college-features",
+              module: "college-features",
+              model: FAST_MODEL,
+              system: o.system,
+              prompt: o.prompt,
+              schema: o.schema,
+              toolName: o.toolName,
+              maxTokens: o.maxTokens,
+              validate: o.validate,
+              onUsage: (u) => {
+                usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens };
+              },
+              log,
+            });
+          } catch (err) {
+            aiError = err;
+            throw err;
+          }
+        },
+      });
+      return { outcome, usage, aiError };
+    },
+    isBudgetError: isBudgetStop,
+    log,
+  };
 }
 
 export type FeaturesJobOptions = {
@@ -324,16 +407,19 @@ export type FeaturesJobOptions = {
   rediscover?: boolean;
   /** No research call: only the saved pages and the sitemap guesses. */
   noResearch?: boolean;
+  /** Skip the admissions-facts step (lib/ingest/siteFactsStep.ts). */
+  noFacts?: boolean;
 };
 
 export type FeaturesJobOutcome =
-  | { ok: true; report: RunReport; missing: string[] }
+  | { ok: true; report: RunReport; missing: string[]; siteFacts: SiteFactsResult[]; siteFactsUsd: number | null }
   | { ok: false; reason: "no-service-role" | "no-key" | "migration-missing" | "locked" | "lease-error" | "no-colleges"; message: string };
 
 export async function runCollegeFeaturesJob(
   opts: FeaturesJobOptions,
   log: Log,
-  onCollege?: (r: CollegeReport) => void
+  onCollege?: (r: CollegeReport) => void,
+  onSiteFacts?: (r: SiteFactsResult) => void
 ): Promise<FeaturesJobOutcome> {
   const svc = serviceClient();
   if (!svc) return { ok: false, reason: "no-service-role", message: "SUPABASE_SERVICE_ROLE_KEY is required." };
@@ -410,10 +496,21 @@ export async function runCollegeFeaturesJob(
       },
       { dryRun: opts.dryRun, force: opts.force, concurrency: opts.concurrency, onCollege }
     );
+    // The admissions facts, once the features pass is done (skipped after a budget stop: it spends the same budget).
+    const siteFacts =
+      opts.noFacts || ran.stoppedBy
+        ? []
+        : await runSiteFacts(colleges, { force: Boolean(opts.force), dryRun: Boolean(opts.dryRun), concurrency: opts.concurrency }, siteFactsDeps(svc, log), onSiteFacts);
     const price = await loadPrices(svc, log);
     const report = price ? addCosts(ran, price) : ran;
-    await writeSummary(svc, report, opts.collegeIds?.length ? "ids" : "roster", opts, log);
-    return { ok: true, report, missing };
+    let siteFactsUsd: number | null = 0;
+    for (const f of siteFacts) {
+      if (!f.usage) continue;
+      const usd = price ? price(FAST_MODEL, { input: f.usage.inputTokens, output: f.usage.outputTokens, cacheRead: 0, cacheWrite: 0 }) : null;
+      siteFactsUsd = usd === null || siteFactsUsd === null ? null : siteFactsUsd + usd;
+    }
+    await writeSummary(svc, report, opts.collegeIds?.length ? "ids" : "roster", opts, log, siteFacts);
+    return { ok: true, report, missing, siteFacts, siteFactsUsd };
   } finally {
     if (!opts.dryRun) await svc.rpc("release_job_lease", { p_name: LEASE, p_holder: holder });
   }

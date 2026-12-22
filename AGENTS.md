@@ -2436,7 +2436,9 @@ counselor's own earlier date and is not the round's.
   as this year's. Every signed-in user reads it (the auto-fill runs as the caller); the approval gate is attached.
 - **Where a date comes from** (`knownDate`): the official row for this cycle, else the catalog's curated summary
   (`colleges.deadlines`, "Regular Decision": "Jan 5", `catalogDeadline`), else nothing. `college_site_info.deadlines`
-  ("Look up info & photo", model-read) is never used for it.
+  ("Look up info & photo", model-read) is never used for it. The official rows themselves are written by the college features
+  ingest's admissions-facts step (`lib/ingest/siteFactsStep.ts`, `officialRows`: first-year rounds, plain dates in
+  the cycle, the quote on the school's own page, one date per round; see "College features ingest").
 - **Adding a school** (`addToList`: POST /application/college-list, the list builder, accepted recommendations)
   fills the round's date. **Changing the round** (PATCH /application/college-list/:id, AxIS's `college_list.update`,
   whose undo puts the old date back) without a date in the same body follows `deadlineAfterRoundChange`: the new
@@ -3174,6 +3176,23 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
   research runs, what is kept, saving, stale pages, failures and the budget stop). `20261215000001`
   (`college_page_discovery`, service role only, RLS and the approval gate) is either deploy order too: the previous
   build never touches it. The 12/15 cleanup needs no migration.
+- **Admissions facts and official deadlines** (`lib/ingest/siteFactsStep.ts`; no migration). After the features pass
+  (skipped with `--no-facts`, or when that pass stopped on the budget), every college the run picked gets the same
+  read as "Look up info & photo" (`buildSiteInfo`: home page, up to three apply/admissions/academics pages, one Haiku
+  call on the **college-features** budget, every fact quote-checked by `groundFacts`), saved in `college_site_info`
+  with that route's rules (fresh 30 days unless `--force`, a no-model read never replaces a model read). A fresh row
+  whose deadlines never reached the official table is read again. **Then the strictest deadlines are filed in
+  `college_round_deadlines`** (`officialRows`), the table a student's college list fills "Due" from: ED, ED2, EA, REA
+  or RD only; a plain calendar date (`parseDeadlineDate`: "November 1", "Nov. 1st, 2026", "11/1/2026"; no ranges or
+  "early November") placed in the current cycle (July-December its first year, January-June its second; a written
+  year must be one of the two); a quote naming no other kind of date (financial aid, scholarships, notification,
+  release, deposits, reply, housing, interviews, portfolios, auditions, transfer, international, graduate, visits,
+  enrollment, orientation) and no year before the cycle; the quote found on one of the pages read (that page is
+  `source_url`, the quote `evidence`); and one date per round (two different dates for a round file none). Upserted on
+  the primary key, so the latest run wins. Everything else stays only in `college_site_info`. A missing table is a note,
+  never a failure; a budget refusal stops the step. A dry run reads and counts, writes nothing. The script prints a
+  line per college and a total (deadlines, test policies, essay requirements, official dates, tokens, estimated cost);
+  the run's `ai_runs` summary carries `output.siteFacts`. Tests: `test/unit/site-facts-step.test.ts`.
 
 ### Catalog data: yearly refresh
 

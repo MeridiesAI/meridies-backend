@@ -10,6 +10,12 @@
  *   add --concurrency N   colleges at a time (default 3, at most 8); each site still gets one request a second
  *   add --rediscover      research every college's pages again (normally once, then yearly or when they go missing)
  *   add --no-research     no research call: read only the pages already saved, plus the sitemap guesses
+ *   add --no-facts        skip the admissions facts (below)
+ *
+ * Then the admissions facts (src/lib/ingest/siteFactsStep.ts): for each college, the same read as College Search's
+ * "Look up info & photo" (one Haiku call, every fact quote-checked), saved in college_site_info, and the strictest
+ * deadlines filed as official dates in college_round_deadlines, which fill a student's college list. A college read in
+ * the last 30 days is skipped (unless --force). A dry run reads and counts but saves nothing.
  *
  * The first time a college is read, one research call (Sonnet 5.5, web search on its own domain, the same
  * "college-features" budget) finds its pages for undergraduates; they are saved in college_page_discovery and read
@@ -29,8 +35,8 @@ const value = (name: string) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const usage =
-  "Usage: npm run ingest:features -- [--limit N | --college <id,...>] [--dry-run] [--force] [--concurrency N] [--rediscover | --no-research]";
-const known = new Set(["--limit", "--college", "--dry-run", "--force", "--concurrency", "--rediscover", "--no-research"]);
+  "Usage: npm run ingest:features -- [--limit N | --college <id,...>] [--dry-run] [--force] [--concurrency N] [--rediscover | --no-research] [--no-facts]";
+const known = new Set(["--limit", "--college", "--dry-run", "--force", "--concurrency", "--rediscover", "--no-research", "--no-facts"]);
 for (let i = 0; i < args.length; i++) {
   const a = args[i]!;
   if (!known.has(a)) {
@@ -67,6 +73,7 @@ const dryRun = flag("dry-run");
 const force = flag("force");
 const rediscover = flag("rediscover");
 const noResearch = flag("no-research");
+const noFacts = flag("no-facts");
 if (rediscover && noResearch) {
   console.error(`Use --rediscover or --no-research, not both.\n${usage}`);
   process.exit(1);
@@ -75,6 +82,7 @@ if (rediscover && noResearch) {
 // After the arguments: importing the job reads the environment (src/env.ts), which fails loudly when it's incomplete.
 const { runCollegeFeaturesJob } = await import("../../src/lib/ingest/collegeFeaturesRun.js");
 const { formatReport, researchCostText } = await import("../../src/lib/ingest/collegeFeatures.js");
+const { formatSiteFacts } = await import("../../src/lib/ingest/siteFactsStep.js");
 
 /** Why saved research pages weren't read: ", not read: crawl-delay 4, robots 1". */
 const skipText = (skipped: Record<string, number> | undefined) => {
@@ -92,7 +100,8 @@ console.log(
   `${dryRun ? "Dry run: " : ""}reading ${collegeIds ? `${collegeIds.length} college(s)` : `up to ${limit} colleges (students' lists first, then the catalog)`}` +
     `${force ? ", every page" : ""}${rediscover ? ", researching every college's pages again" : noResearch ? ", no page research" : ""}, ${concurrency} at a time.`
 );
-const outcome = await runCollegeFeaturesJob({ collegeIds, limit, dryRun, force, concurrency, rediscover, noResearch }, log, (r) => {
+let factsHeader = false;
+const outcome = await runCollegeFeaturesJob({ collegeIds, limit, dryRun, force, concurrency, rediscover, noResearch, noFacts }, log, (r) => {
   const drops = r.dropped ? Object.entries(r.dropped).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`).join(", ") : "";
   const rs = r.research;
   const research = rs
@@ -108,6 +117,14 @@ const outcome = await runCollegeFeaturesJob({ collegeIds, limit, dryRun, force, 
       `${r.quotesRepaired ? `, ${r.quotesRepaired} quotes kept as the page has them` : ""}${r.note ? ` (${r.note})` : ""}${research}${cleanup}${drops ? ` [dropped: ${drops}]` : ""}`
   );
   for (const x of r.samples) console.log(`      ${x.reason}: ${x.item || "-"}${x.quote ? ` "${x.quote}"` : ""}`);
+}, (f) => {
+  if (!factsHeader) {
+    factsHeader = true;
+    console.log("\nAdmissions facts:");
+  }
+  console.log(
+    `  ${f.status.padEnd(13)} ${f.name}: ${f.deadlines} deadlines, ${f.official} official, test policy ${f.testPolicy ? "yes" : "no"}, essays/recs ${f.essaysRecs ? "yes" : "no"}${f.note ? ` (${f.note})` : ""}`
+  );
 });
 if (!outcome.ok) {
   console.error(outcome.message);
@@ -116,4 +133,8 @@ if (!outcome.ok) {
 if (outcome.missing.length) console.warn(`Not in the catalog: ${outcome.missing.join(", ")}`);
 console.log("");
 console.log(formatReport(outcome.report));
-process.exit(outcome.report.stoppedBy ? 2 : 0);
+if (!noFacts) {
+  console.log("");
+  console.log(outcome.report.stoppedBy ? "Admissions facts: not run (the features pass stopped)." : formatSiteFacts(outcome.siteFacts, outcome.siteFactsUsd));
+}
+process.exit(outcome.report.stoppedBy || outcome.siteFacts.some((f) => f.status === "stopped") ? 2 : 0);
