@@ -26,7 +26,7 @@ create table if not exists public.match_links (
 create table if not exists public.match_leads (
   match_student_id     uuid not null,
   match_consultant_id  uuid not null,
-  contact_id           uuid references public.pipeline_contacts(id) on delete set null,
+  contact_id           uuid,  -- no foreign key: the Axis trash test forbids set-null children of pipeline_contacts
   created_at           timestamptz not null default now(),
   primary key (match_student_id, match_consultant_id)
 );
@@ -128,7 +128,7 @@ begin
    where match_student_id = p_match_student and match_consultant_id = p_match_consultant;
 
   if found then
-    if v_map.contact_id is null then return null; end if;
+    if not exists (select 1 from public.pipeline_contacts where id = v_map.contact_id) then return null; end if;
     update public.pipeline_contacts
        set parent_email = lower(left(coalesce(p_parent_email, ''), 320)),
            next_step    = left(coalesce(p_next_step, ''), 300),
