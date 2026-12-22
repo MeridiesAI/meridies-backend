@@ -37,6 +37,25 @@ create table if not exists public.college_counselor_notes (
 
 create index if not exists college_counselor_notes_college_idx on public.college_counselor_notes (college_id);
 
+-- Who last wrote it is the writer's own id, never a client value (shared with 20261222000003).
+create or replace function private.stamp_updated_by()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  if (select auth.uid()) is not null then
+    new.updated_by := (select auth.uid());
+  end if;
+  return new;
+end;
+$$;
+revoke all on function private.stamp_updated_by() from public;
+
+drop trigger if exists college_counselor_notes_stamp_updated_by on public.college_counselor_notes;
+create trigger college_counselor_notes_stamp_updated_by before insert or update on public.college_counselor_notes
+  for each row execute function private.stamp_updated_by();
+
 drop trigger if exists college_counselor_notes_set_updated_at on public.college_counselor_notes;
 create trigger college_counselor_notes_set_updated_at before update on public.college_counselor_notes
   for each row execute function public.set_updated_at();
@@ -44,8 +63,8 @@ create trigger college_counselor_notes_set_updated_at before update on public.co
 alter table public.college_counselor_notes enable row level security;
 revoke all on public.college_counselor_notes from public, anon, authenticated;
 grant select, delete on public.college_counselor_notes to authenticated;
-grant insert (firm_id, counselor_id, college_id, tag, note, feature_key, value, updated_by) on public.college_counselor_notes to authenticated;
-grant update (tag, note, feature_key, value, updated_by) on public.college_counselor_notes to authenticated;
+grant insert (firm_id, counselor_id, college_id, tag, note, feature_key, value) on public.college_counselor_notes to authenticated;
+grant update (tag, note, feature_key, value) on public.college_counselor_notes to authenticated;
 grant all on public.college_counselor_notes to service_role;
 
 drop policy if exists college_counselor_notes_select on public.college_counselor_notes;

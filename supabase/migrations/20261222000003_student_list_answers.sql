@@ -16,7 +16,7 @@
 --                                 the learning logs keep only the weights these answers produced. After a caseload
 --                                 transfer the new primary counselor reads them and the old one doesn't.
 --
--- Deploy order: either. Nothing writes these until phase 3 (the form and its routes). Additive only; not in
+-- Deploy order: after 20261222000002 (its private.stamp_updated_by). Either order with the code. Nothing writes these until phase 3 (the form and its routes). Additive only; not in
 -- REQUIRED_SCHEMA.
 
 -- ---------------------------------------------------------------------------
@@ -33,12 +33,20 @@ create table if not exists public.student_list_preferences (
   updated_at timestamptz not null default now()
 );
 
+-- updated_by is the writer's own id (private.stamp_updated_by, 20261222000002), never a client value.
+drop trigger if exists student_list_preferences_stamp_updated_by on public.student_list_preferences;
+create trigger student_list_preferences_stamp_updated_by before insert or update on public.student_list_preferences
+  for each row execute function private.stamp_updated_by();
+
 drop trigger if exists student_list_preferences_set_updated_at on public.student_list_preferences;
 create trigger student_list_preferences_set_updated_at before update on public.student_list_preferences
   for each row execute function public.set_updated_at();
 
 revoke all on public.student_list_preferences from public, anon, authenticated;
-grant select, insert, update, delete on public.student_list_preferences to authenticated;
+grant select, delete on public.student_list_preferences to authenticated;
+grant insert (student_id, answers, home_state) on public.student_list_preferences to authenticated;
+-- No student_id: a row can't be moved to another student.
+grant update (answers, home_state) on public.student_list_preferences to authenticated;
 grant all on public.student_list_preferences to service_role;
 
 select private.attach_student_policies('student_list_preferences');
@@ -58,14 +66,20 @@ create table if not exists public.student_list_private_answers (
   updated_at       timestamptz not null default now()
 );
 
+-- updated_by is the writer's own id (private.stamp_updated_by, 20261222000002), never a client value.
+drop trigger if exists student_list_private_answers_stamp_updated_by on public.student_list_private_answers;
+create trigger student_list_private_answers_stamp_updated_by before insert or update on public.student_list_private_answers
+  for each row execute function private.stamp_updated_by();
+
 drop trigger if exists student_list_private_answers_set_updated_at on public.student_list_private_answers;
 create trigger student_list_private_answers_set_updated_at before update on public.student_list_private_answers
   for each row execute function public.set_updated_at();
 
 alter table public.student_list_private_answers enable row level security;
 revoke all on public.student_list_private_answers from public, anon, authenticated;
-grant select, insert, delete on public.student_list_private_answers to authenticated;
-grant update (income_band, support_services, updated_by) on public.student_list_private_answers to authenticated;
+grant select, delete on public.student_list_private_answers to authenticated;
+grant insert (student_id, income_band, support_services) on public.student_list_private_answers to authenticated;
+grant update (income_band, support_services) on public.student_list_private_answers to authenticated;
 grant all on public.student_list_private_answers to service_role;
 
 drop policy if exists student_list_private_answers_owner on public.student_list_private_answers;

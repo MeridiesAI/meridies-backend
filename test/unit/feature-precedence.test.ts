@@ -27,6 +27,13 @@ test("newest year wins inside the official tier", () => {
   assert.equal(pickFeature([row("ipeds", 0.1, 2024, "2026-01-01T00:00:00Z"), row("cds", 0.7, 2024, "2026-06-01T00:00:00Z")])?.value, 0.7);
 });
 
+test("a full tie is broken the same way whatever the read order", () => {
+  const a = row("ipeds", 0.2, 2024, "2026-06-01T00:00:00Z");
+  const b = row("scorecard", 0.8, 2024, "2026-06-01T00:00:00Z");
+  assert.deepEqual(pickFeature([a, b]), pickFeature([b, a]));
+  assert.equal(pickFeature([b, a])?.sourceType, "ipeds");
+});
+
 test("counselor note beats licensed and scraped but not official", () => {
   assert.deepEqual(pickFeature([row("scraped", 0.9), row("licensed", 0.8)], 0.2), { value: 0.2, sourceType: "counselor" });
   assert.deepEqual(pickFeature([row("scraped", 0.9), row("licensed", 0.8), row("scorecard", 0.5)], 0.2), { value: 0.5, sourceType: "scorecard" });

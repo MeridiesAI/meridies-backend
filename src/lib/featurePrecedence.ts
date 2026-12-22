@@ -40,12 +40,18 @@ export const isSourceType = (v: unknown): v is SourceType => typeof v === "strin
 
 const usable = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
 
-/** True when `a` should win over `b` (both same tier). */
+/**
+ * True when `a` should win over `b` (both same tier): newer year, then newer extraction, then a fixed order (the
+ * position in SOURCE_TYPES), so equal rows never flip between reads.
+ */
 function newer(a: FeatureRow, b: FeatureRow): boolean {
   const ay = a.sourceYear ?? -Infinity;
   const by = b.sourceYear ?? -Infinity;
   if (ay !== by) return ay > by;
-  return Date.parse(a.extractedAt) > Date.parse(b.extractedAt);
+  const at = Date.parse(a.extractedAt) || 0;
+  const bt = Date.parse(b.extractedAt) || 0;
+  if (at !== bt) return at > bt;
+  return SOURCE_TYPES.indexOf(a.sourceType) < SOURCE_TYPES.indexOf(b.sourceType);
 }
 
 /**

@@ -77,3 +77,17 @@ const big = await rest(S.token, "PATCH", `${PREFS}?student_id=eq.${S.id}`, { ans
 check("answers over 16,000 bytes are refused", big.status >= 400, `${big.status}`);
 
 await sql(`delete from public.guardians where student_id = '${S.id}'`);
+
+// ---- Review fixes: a row can't move to another student; updated_by is always the writer ----
+{
+  const T = await studentOf(P, "la-move-target");
+  await sql(`insert into public.student_collaborators (student_id, counselor_id, access) values ('${T.id}', '${C2.id}', 'write')`);
+  const move = await rest(C2.token, "PATCH", `/rest/v1/student_list_preferences?student_id=eq.${S.id}`, { student_id: T.id });
+  check("a write collaborator of two students can't move one's answers to the other", move.status >= 400 && (await sql(`select count(*) from public.student_list_preferences where student_id = '${T.id}'`)) === "0", `${move.status}`);
+  const forged = await rest(P.token, "PATCH", `${PRIVATE}?student_id=eq.${S.id}`, { income_band: "75-110k", updated_by: C1.id });
+  check("updated_by can't be written by a client", forged.status >= 400, `${forged.status}`);
+  await rest(P.token, "PATCH", `${PRIVATE}?student_id=eq.${S.id}`, { income_band: "75-110k" });
+  check("updated_by is the writer's own id", (await sql(`select updated_by from public.student_list_private_answers where student_id = '${S.id}'`)) === P.id);
+  await rest(C2.token, "PATCH", `/rest/v1/student_list_preferences?student_id=eq.${S.id}`, { home_state: "WA" });
+  check("...on the ordinary answers too", (await sql(`select updated_by from public.student_list_preferences where student_id = '${S.id}'`)) === C2.id);
+}
