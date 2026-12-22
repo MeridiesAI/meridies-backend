@@ -368,7 +368,13 @@ const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 /** A student with a headline, one activity and two rated cards; colleges A and B with features and opportunities. */
-function world(opts: { headline?: string; featuresError?: unknown; rpcError?: unknown } = {}) {
+function world(opts: { headline?: string; featuresError?: unknown; rpcError?: unknown; perSource?: "rows" | "missing"; extraRows?: Record<string, unknown>[] } = {}) {
+  const coreRows = [
+    { college_id: A, feature_key: "undergrad_research", value: 1 },
+    { college_id: A, feature_key: "greek_life", value: 0 },
+    { college_id: B, feature_key: "undergrad_research", value: 0.2 },
+    { college_id: B, feature_key: "greek_life", value: null },
+  ];
   const db = fakeClient(
     (q) => {
       const first = q.filters[0]?.[1];
@@ -381,18 +387,18 @@ function world(opts: { headline?: string; featuresError?: unknown; rpcError?: un
           return { data: { intended_majors: ["Mechanical Engineering"] }, error: null };
         case "activities":
           return { data: [{ name: "Robotics", position: "Captain", category: "Robotics", description: null }], error: null };
+        case "college_feature_values":
+          if (opts.featuresError) return { data: null, error: opts.featuresError };
+          if (opts.perSource === "missing") return { data: null, error: { code: "42P01" } };
+          assert.deepEqual(first, [A, B]);
+          return {
+            data: [...coreRows.map((r) => ({ ...r, source_type: "scraped", source_year: null, extracted_at: "2026-12-01T00:00:00Z" })), ...(opts.extraRows ?? [])],
+            error: null,
+          };
         case "college_core_features":
           if (opts.featuresError) return { data: null, error: opts.featuresError };
           assert.deepEqual(first, [A, B]);
-          return {
-            data: [
-              { college_id: A, feature_key: "undergrad_research", value: 1 },
-              { college_id: A, feature_key: "greek_life", value: 0 },
-              { college_id: B, feature_key: "undergrad_research", value: 0.2 },
-              { college_id: B, feature_key: "greek_life", value: null },
-            ],
-            error: null,
-          };
+          return { data: coreRows, error: null };
         default:
           throw new Error(`unexpected table ${q.table}`);
       }
@@ -510,6 +516,29 @@ test("loading: a missing migration warns once and that part isn't asked again fo
   assert.equal(warnings.length, 1);
   await loadListMatch(deps(missing, svc, { log }).d, STUDENT_ID, [A, B]);
   assert.equal(missing.calls.rpc, 1, "paused");
+});
+
+test("loading: an official value outranks the scraped one for the same feature", async () => {
+  const svc = fakeClient(() => ({ data: null, error: null }));
+  const plain = (await loadListMatch(deps(world(), svc).d, STUDENT_ID, [A, B]))!;
+  const official = (await loadListMatch(
+    deps(world({ extraRows: [{ college_id: B, feature_key: "undergrad_research", value: 1, source_type: "ipeds", source_year: 2019, extracted_at: "2020-01-01T00:00:00Z" }] }), svc).d,
+    STUDENT_ID,
+    [A, B]
+  ))!;
+  assert.ok(official.get(B)!.core! > plain.get(B)!.core!, "B's research is read from the official row");
+});
+
+test("loading: without the per-source table it reads college_core_features, warns once, and pauses the probe", async () => {
+  const svc = fakeClient(() => ({ data: null, error: null }));
+  const warnings: unknown[] = [];
+  const log = { warn: (o: unknown) => void warnings.push(o) };
+  const db = world({ perSource: "missing" });
+  const m = (await loadListMatch(deps(db, svc, { log }).d, STUDENT_ID, [A, B]))!;
+  assert.ok(m.get(A)!.core! > m.get(B)!.core!, "same scores as before, from the old table");
+  assert.equal(warnings.length, 1);
+  await loadListMatch(deps(db, svc, { log }).d, STUDENT_ID, [A, B]);
+  assert.equal(warnings.length, 1, "not probed again within five minutes");
 });
 
 test("loading: nothing to score is null", async () => {

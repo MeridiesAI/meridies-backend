@@ -21,6 +21,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { env } from "../env.js";
 import { isSchemaMissing } from "./axis/failsafe.js";
 import { columns } from "./context/ai-allowlist.js";
+import { isSourceType, pickAll, SOURCE_TYPES, type FeatureRow } from "./featurePrecedence.js";
 import { CORE_FEATURE_KEYS, MATCH_CONFIG, OPPORTUNITY_CATEGORIES, type CoreFeatureKey } from "./listContract.js";
 import {
   coreScore,
@@ -80,6 +81,7 @@ function pause(part: keyof typeof pausedUntil, now: number, log: Log): void {
 export function resetListMatchForTest(): void {
   pausedUntil.features = 0;
   pausedUntil.opportunities = 0;
+  perSourceMissingUntil = 0;
 }
 
 const codeOf = (err: unknown) =>
@@ -204,8 +206,62 @@ export async function interestVector(deps: MatchLoadDeps, studentId: string, par
 
 // ---- The schools ----
 
-/** Each candidate's known core feature values (unknown values are left out). */
-async function readFeatures(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
+/**
+ * Each candidate's known core feature values (unknown values are left out). Read from college_feature_values (one row
+ * per source, 20261222000001) with the winner picked by lib/featurePrecedence.ts; until that table exists, from
+ * college_core_features as before.
+ */
+async function readFeatures(db: Db, ids: string[], now: number, log: Log): Promise<Map<string, FeatureValues>> {
+  if (now >= perSourceMissingUntil) {
+    try {
+      return await readFeatureValues(db, ids);
+    } catch (err) {
+      if (!isSchemaMissing(err)) throw err;
+      perSourceMissingUntil = now + PAUSE_MS;
+      log.warn({ migration: FEATURE_VALUES_MIGRATION }, "List match: per-source feature values aren't there yet; reading college_core_features. Trying again in 5 minutes.");
+    }
+  }
+  return readCoreFeatures(db, ids);
+}
+
+export const FEATURE_VALUES_MIGRATION = "20261222000001_college_feature_values";
+let perSourceMissingUntil = 0;
+
+async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
+  const rows: FeatureRow[] = [];
+  // Up to 6 sources per feature: 50 colleges x 10 features x 6 is over PostgREST's cap, so read in smaller parts.
+  for (const part of chunks(ids, Math.max(1, Math.floor(FEATURE_CHUNK / SOURCE_TYPES.length)))) {
+    const { data, error } = await db
+      .from("college_feature_values")
+      .select("college_id, feature_key, source_type, source_year, value, extracted_at")
+      .in("college_id", part)
+      .in("feature_key", CORE_FEATURE_KEYS)
+      .limit(1000);
+    if (error) throw error;
+    for (const r of (data ?? []) as Row[]) {
+      if (!isSourceType(r.source_type)) continue;
+      const value = r.value == null ? null : Number(r.value);
+      rows.push({
+        collegeId: String(r.college_id),
+        featureKey: String(r.feature_key),
+        sourceType: r.source_type,
+        sourceYear: r.source_year == null ? null : Number(r.source_year),
+        value: value != null && Number.isFinite(value) ? value : null,
+        extractedAt: String(r.extracted_at ?? ""),
+      });
+    }
+  }
+  const keys = new Set<string>(CORE_FEATURE_KEYS);
+  const out = new Map<string, FeatureValues>();
+  for (const [id, values] of pickAll(rows)) {
+    const known: FeatureValues = {};
+    for (const [k, v] of Object.entries(values)) if (keys.has(k)) known[k as CoreFeatureKey] = v;
+    out.set(id, known);
+  }
+  return out;
+}
+
+async function readCoreFeatures(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
   const out = new Map<string, FeatureValues>();
   const keys = new Set<string>(CORE_FEATURE_KEYS);
   for (const part of chunks(ids, FEATURE_CHUNK)) {
@@ -275,7 +331,7 @@ export async function loadListMatch(deps: MatchLoadDeps, studentId: string, coll
     // The schools' features don't depend on the student: read them while the student's record is read.
     const features = now < pausedUntil.features
       ? null
-      : readFeatures(db, ids).catch((err: unknown) => {
+      : readFeatures(db, ids, now, log).catch((err: unknown) => {
           if (isSchemaMissing(err)) pause("features", now, log);
           else log.warn({ code: codeOf(err) }, "List match: core features couldn't be read");
           return null;
