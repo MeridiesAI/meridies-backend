@@ -392,3 +392,43 @@ export async function defaultMatchDeps(db: Db, log: Log): Promise<MatchLoadDeps>
     return { ...base, embed: () => Promise.reject(new Error("embedding library unavailable")), model: "unavailable", dim: 384 };
   }
 }
+
+// ---- Who gets v2 ----
+
+export const LIST_MATCH_V2_MIGRATION = "20261222000005_profiles_list_match_v2";
+let v2MissingUntil = 0;
+
+/** Tests only. */
+export function resetListMatchV2ForTest(): void {
+  v2MissingUntil = 0;
+}
+
+/**
+ * Whether this student's lists use list builder v2 (spec must-fix 5: a per-counselor switch, since every production
+ * counselor is solo). True only when LIST_MATCH_ENABLED is on (the kill switch for all matching), AND the student's
+ * own counselor (profiles.counselor_id) has `list_match_v2` set by hand, AND that counselor is approved (role
+ * counselor with counselor_approved_at, the rule of lib/access.ts). False on any read error, and while the column is
+ * missing (one warning, then not asked for 5 minutes). Never throws. Read with the service client: the flag is ours,
+ * not the caller's, and a collaborator's run follows the student's own counselor.
+ */
+export async function listMatchV2For(svc: Pick<SupabaseClient, "from"> | null, studentId: string, log: Log, now: number = Date.now()): Promise<boolean> {
+  if (!listMatchEnabled() || !svc || now < v2MissingUntil) return false;
+  try {
+    const student = await svc.from("profiles").select("counselor_id").eq("id", studentId).maybeSingle();
+    if (student.error) throw student.error;
+    const counselorId = nstr((student.data as Row | null)?.counselor_id);
+    if (!counselorId) return false;
+    const c = await svc.from("profiles").select("role, counselor_approved_at, list_match_v2").eq("id", counselorId).maybeSingle();
+    if (c.error) throw c.error;
+    const row = c.data as Row | null;
+    return !!row && row.list_match_v2 === true && row.role === "counselor" && row.counselor_approved_at != null;
+  } catch (err) {
+    if (codeOf(err) === "42703" || codeOf(err) === "PGRST204" || isSchemaMissing(err)) {
+      v2MissingUntil = now + PAUSE_MS;
+      log.warn({ migration: LIST_MATCH_V2_MIGRATION }, "List match v2 is off for everyone: its database update isn't applied. Trying again in 5 minutes.");
+    } else {
+      log.warn({ code: codeOf(err) }, "List match v2: the switch couldn't be read; using v1");
+    }
+    return false;
+  }
+}

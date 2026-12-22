@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { env } from "../../src/env.js";
+import { listMatchV2For, resetListMatchV2ForTest } from "../../src/lib/listMatchLoad.js";
+
+// The per-counselor v2 switch (lib/listMatchLoad.ts listMatchV2For; spec must-fix 5). Fake service client only.
+
+const STUDENT = "11111111-1111-4111-8111-111111111111";
+const COUNSELOR = "22222222-2222-4222-8222-222222222222";
+type Answer = { data: unknown; error: unknown };
+
+function fakeSvc(rows: { student?: Answer; counselor?: Answer }) {
+  let reads = 0;
+  const client = {
+    from: () => ({
+      select: () => ({
+        eq: (_c: string, id: string) => ({
+          maybeSingle: () => {
+            reads++;
+            return Promise.resolve(id === STUDENT ? rows.student ?? { data: { counselor_id: COUNSELOR }, error: null } : rows.counselor ?? { data: null, error: null });
+          },
+        }),
+      }),
+    }),
+  };
+  return { client: client as never, reads: () => reads };
+}
+
+const counselor = (over: Record<string, unknown> = {}): Answer => ({ data: { role: "counselor", counselor_approved_at: "2026-10-01T00:00:00Z", list_match_v2: true, ...over }, error: null });
+const setFlag = (v: "true" | "false") => ((env as Record<string, unknown>).LIST_MATCH_ENABLED = v);
+
+beforeEach(() => {
+  resetListMatchV2ForTest();
+  setFlag("true");
+});
+
+test("on only with the env switch on, the counselor's flag on, and the counselor approved", async () => {
+  const log = { warn: () => {} };
+  assert.equal(await listMatchV2For(fakeSvc({ counselor: counselor() }).client, STUDENT, log), true);
+  assert.equal(await listMatchV2For(fakeSvc({ counselor: counselor({ list_match_v2: false }) }).client, STUDENT, log), false, "flag off");
+  assert.equal(await listMatchV2For(fakeSvc({ counselor: counselor({ counselor_approved_at: null }) }).client, STUDENT, log), false, "not approved");
+  assert.equal(await listMatchV2For(fakeSvc({ counselor: counselor({ role: "student" }) }).client, STUDENT, log), false, "not a counselor");
+  setFlag("false");
+  assert.equal(await listMatchV2For(fakeSvc({ counselor: counselor() }).client, STUDENT, log), false, "kill switch");
+});
+
+test("a student with no counselor, or no service client, is v1", async () => {
+  const log = { warn: () => {} };
+  assert.equal(await listMatchV2For(fakeSvc({ student: { data: { counselor_id: null }, error: null }, counselor: counselor() }).client, STUDENT, log), false);
+  assert.equal(await listMatchV2For(null, STUDENT, log), false);
+});
+
+test("a missing column is v1, warns once, and isn't asked again for a while", async () => {
+  const warnings: unknown[] = [];
+  const log = { warn: (o: unknown) => void warnings.push(o) };
+  const svc = fakeSvc({ counselor: { data: null, error: { code: "42703" } } });
+  assert.equal(await listMatchV2For(svc.client, STUDENT, log, 1_000), false);
+  assert.equal(warnings.length, 1);
+  const before = svc.reads();
+  assert.equal(await listMatchV2For(svc.client, STUDENT, log, 2_000), false);
+  assert.equal(svc.reads(), before, "not asked again");
+  assert.equal(warnings.length, 1);
+});
+
+test("any other read error is v1 and never throws", async () => {
+  const log = { warn: () => {} };
+  assert.equal(await listMatchV2For(fakeSvc({ student: { data: null, error: { code: "57014" } } }).client, STUDENT, log), false);
+  const throwing = { from: () => { throw new Error("socket hang up"); } } as never;
+  assert.equal(await listMatchV2For(throwing, STUDENT, log), false);
+});

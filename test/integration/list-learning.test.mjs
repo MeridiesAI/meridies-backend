@@ -248,3 +248,14 @@ let runId;
   }
   check("scoring: the previous build's row shape (no scoring columns) still inserts", ok);
 }
+
+// ---- The per-counselor v2 switch (20261222000005): ours to set, never the counselor's ----
+{
+  const c = await user("ll-v2-flag");
+  const self = await rest(c.token, "PATCH", `/rest/v1/profiles?id=eq.${c.id}`, { list_match_v2: true });
+  check(
+    "a counselor can't set list_match_v2 on themselves",
+    (await sql(`select list_match_v2 from public.profiles where id = '${c.id}'`)) === "f",
+    `${self.status}`
+  );
+}
