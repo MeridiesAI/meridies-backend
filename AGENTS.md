@@ -3597,7 +3597,8 @@ this phase; it lays what the later phases (odds and scoring, the form, CDS, craw
   `source_type` in ipeds | scorecard | clery | cds | licensed | scraped), with `source_year`, the 0-1 `value`, the
   `raw` number and a quote/URL. Which one counts is decided in code on every read (`lib/featurePrecedence.ts`
   `pickFeature` / `pickAll`): official > the practice's counselor note > licensed > scraped; inside a tier the newer
-  year, then the newer extraction; null is skipped, never 0. The crawl still writes `college_core_features`; a
+  year, then the newer extraction, then the order of `SOURCE_TYPES` (so equal rows never flip between reads); null is
+  skipped, never 0. The crawl still writes `college_core_features`; a
   trigger (`private.mirror_core_feature`) mirrors each insert, update and delete into the `scraped` row, so a scrape
   can never touch an official row. Catalog data: any signed-in user reads, the service role writes. The list builder
   reads it (`readFeatures`) and falls back to `college_core_features` until the migration is applied.
@@ -3611,6 +3612,9 @@ this phase; it lays what the later phases (odds and scoring, the form, CDS, craw
   `student_learning_support` rule plus the student. No collaborator, firm colleague, parent or other student. Not on
   the AI allowlist (`context-allowlist.test.ts` checks). No route yet (phase 3, which also adds them to the student's
   export).
+- **Who wrote it** (`updated_by` on all three tables): stamped by `private.stamp_updated_by()` from `auth.uid()`;
+  clients have no grant on it. A preferences row's `student_id` has no UPDATE grant, so it can't be moved to another
+  student.
 - **The privacy guard** (`lib/listPrivacy.ts`): `assertNoSensitive` refuses any value carrying `incomeBand`,
   `income_band`, `supportServices` or `support_services` at any depth (`SensitiveDataError`, code `sensitive_data`,
   the value never in the message); `reasonMentionsSensitive` flags a written reason that talks about income or a
