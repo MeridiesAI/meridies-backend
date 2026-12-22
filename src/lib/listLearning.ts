@@ -136,7 +136,8 @@ export type ShownBand = { fit: Band; total: number; shown: { pick: ListPick; ban
 export type ImpressionRun = {
   studentId: string;
   criteria: ListCriteria;
-  relaxed: Constraint[];
+  /** v1's constraints, or v2's (lib/listV2.ts V2Constraint, which adds Region). */
+  relaxed: readonly string[];
   view: { offset: number; perTier: number; excluded: string[] };
   /** Schools with a curated list profile, as opposed to the rest of the catalog. */
   curatedIds: ReadonlySet<string>;
@@ -160,7 +161,7 @@ let scoringMissingUntil = 0;
  * row's `features.miles`), plus what else shaped the answer: the constraints loosened, the paging, and the schools
  * the list-builder chat dropped (ids).
  */
-export function learningCriteria(c: ListCriteria, relaxed: Constraint[], view: ImpressionRun["view"]): Row {
+export function learningCriteria(c: ListCriteria, relaxed: readonly string[], view: ImpressionRun["view"]): Row {
   const fields = [...new Set(c.majors.map(fieldFor).filter((f): f is NonNullable<typeof f> => f !== null))].sort();
   return {
     majorFields: fields,
