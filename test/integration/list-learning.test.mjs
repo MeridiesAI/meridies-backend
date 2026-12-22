@@ -220,3 +220,42 @@ let runId;
     (await count("list_builder_impressions", `student_id = '${kid.id}'`)) === 0 && (await count("list_builder_choices", `student_id = '${kid.id}'`)) === 0
   );
 }
+
+// ---- Scoring details (20261222000004): written when list matching ran, null otherwise; the old row shape still inserts ----
+{
+  const c = await user("ll-scoring");
+  const s = await studentOf(c, "ll-scoring-s");
+  const r = await call(c.token, "POST", "/colleges/list-builder", { studentId: s.id, criteria: CRITERIA, perTier: 2 });
+  check("scoring: the list builder answers", r.status === 200, `${r.status}`);
+  await eventually(`select count(*) from public.list_builder_impressions where student_id = '${s.id}'`, (v) => Number(v) > 0);
+  const rows = JSON.parse(await sql(`select json_agg(json_build_object('v', scoring_version, 'w', weights, 'a', attributes)) from public.list_builder_impressions where student_id = '${s.id}'`));
+  const ran = rows.some((x) => x.v !== null);
+  // CI runs without LIST_MATCH_ENABLED (every column null); a local run with it on checks the full shape.
+  check(
+    `scoring: rows are ${ran ? "v1 with the 10 core weights and an attributes object" : "unscored (list matching off): all three columns null"}`,
+    ran
+      ? rows.every((x) => x.v === "v1-cards-2026-12" && Object.keys(x.w ?? {}).length === 10 && x.a && typeof x.a === "object")
+      : rows.every((x) => x.v === null && x.w === null && x.a === null),
+    JSON.stringify(rows[0])
+  );
+  const college = await sql(`select id from public.colleges limit 1`);
+  let ok = true;
+  try {
+    await sql(`insert into public.list_builder_impressions (run_id, actor_role, student_id, college_id, position, band, criteria, features)
+               values (gen_random_uuid(), 'counselor', '${s.id}', '${college}', 1, 'reach', '{}', '{}')`);
+  } catch {
+    ok = false;
+  }
+  check("scoring: the previous build's row shape (no scoring columns) still inserts", ok);
+}
+
+// ---- The per-counselor v2 switch (20261222000005): ours to set, never the counselor's ----
+{
+  const c = await user("ll-v2-flag");
+  const self = await rest(c.token, "PATCH", `/rest/v1/profiles?id=eq.${c.id}`, { list_match_v2: true });
+  check(
+    "a counselor can't set list_match_v2 on themselves",
+    (await sql(`select list_match_v2 from public.profiles where id = '${c.id}'`)) === "f",
+    `${self.status}`
+  );
+}

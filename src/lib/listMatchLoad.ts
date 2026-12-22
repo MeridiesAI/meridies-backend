@@ -21,6 +21,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { env } from "../env.js";
 import { isSchemaMissing } from "./axis/failsafe.js";
 import { columns } from "./context/ai-allowlist.js";
+import { isSourceType, pickAll, SOURCE_TYPES, type FeatureRow } from "./featurePrecedence.js";
 import { CORE_FEATURE_KEYS, MATCH_CONFIG, OPPORTUNITY_CATEGORIES, type CoreFeatureKey } from "./listContract.js";
 import {
   coreScore,
@@ -31,6 +32,7 @@ import {
   vectorText,
   type CardRating,
   type FeatureValues,
+  type FeatureWeights,
   type MatchInput,
   type OpportunityHit,
 } from "./listMatch.js";
@@ -80,6 +82,7 @@ function pause(part: keyof typeof pausedUntil, now: number, log: Log): void {
 export function resetListMatchForTest(): void {
   pausedUntil.features = 0;
   pausedUntil.opportunities = 0;
+  perSourceMissingUntil = 0;
 }
 
 const codeOf = (err: unknown) =>
@@ -204,8 +207,62 @@ export async function interestVector(deps: MatchLoadDeps, studentId: string, par
 
 // ---- The schools ----
 
-/** Each candidate's known core feature values (unknown values are left out). */
-async function readFeatures(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
+/**
+ * Each candidate's known core feature values (unknown values are left out). Read from college_feature_values (one row
+ * per source, 20261222000001) with the winner picked by lib/featurePrecedence.ts; until that table exists, from
+ * college_core_features as before.
+ */
+async function readFeatures(db: Db, ids: string[], now: number, log: Log): Promise<Map<string, FeatureValues>> {
+  if (now >= perSourceMissingUntil) {
+    try {
+      return await readFeatureValues(db, ids);
+    } catch (err) {
+      if (!isSchemaMissing(err)) throw err;
+      perSourceMissingUntil = now + PAUSE_MS;
+      log.warn({ migration: FEATURE_VALUES_MIGRATION }, "List match: per-source feature values aren't there yet; reading college_core_features. Trying again in 5 minutes.");
+    }
+  }
+  return readCoreFeatures(db, ids);
+}
+
+export const FEATURE_VALUES_MIGRATION = "20261222000001_college_feature_values";
+let perSourceMissingUntil = 0;
+
+async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
+  const rows: FeatureRow[] = [];
+  // Up to 6 sources per feature: 50 colleges x 10 features x 6 is over PostgREST's cap, so read in smaller parts.
+  for (const part of chunks(ids, Math.max(1, Math.floor(FEATURE_CHUNK / SOURCE_TYPES.length)))) {
+    const { data, error } = await db
+      .from("college_feature_values")
+      .select("college_id, feature_key, source_type, source_year, value, extracted_at")
+      .in("college_id", part)
+      .in("feature_key", CORE_FEATURE_KEYS)
+      .limit(1000);
+    if (error) throw error;
+    for (const r of (data ?? []) as Row[]) {
+      if (!isSourceType(r.source_type)) continue;
+      const value = r.value == null ? null : Number(r.value);
+      rows.push({
+        collegeId: String(r.college_id),
+        featureKey: String(r.feature_key),
+        sourceType: r.source_type,
+        sourceYear: r.source_year == null ? null : Number(r.source_year),
+        value: value != null && Number.isFinite(value) ? value : null,
+        extractedAt: String(r.extracted_at ?? ""),
+      });
+    }
+  }
+  const keys = new Set<string>(CORE_FEATURE_KEYS);
+  const out = new Map<string, FeatureValues>();
+  for (const [id, values] of pickAll(rows)) {
+    const known: FeatureValues = {};
+    for (const [k, v] of Object.entries(values)) if (keys.has(k)) known[k as CoreFeatureKey] = v;
+    out.set(id, known);
+  }
+  return out;
+}
+
+async function readCoreFeatures(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
   const out = new Map<string, FeatureValues>();
   const keys = new Set<string>(CORE_FEATURE_KEYS);
   for (const part of chunks(ids, FEATURE_CHUNK)) {
@@ -267,6 +324,16 @@ async function readOpportunities(db: Db, ids: string[], vector: number[]): Promi
  * the list), or null when nothing could be read. Never throws.
  */
 export async function loadListMatch(deps: MatchLoadDeps, studentId: string, collegeIds: string[]): Promise<Map<string, MatchInput> | null> {
+  return (await loadListMatchRun(deps, studentId, collegeIds))?.inputs ?? null;
+}
+
+/**
+ * One run's match data plus what produced it, for the learning log (lib/listLearning.ts `ImpressionRun.scoring`): the
+ * student's weights, and each candidate's known feature values. Null when nothing could be read. Never throws.
+ */
+export type MatchRun = { inputs: Map<string, MatchInput>; weights: FeatureWeights; values: ReadonlyMap<string, FeatureValues> };
+
+export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, collegeIds: string[]): Promise<MatchRun | null> {
   const { db, log } = deps;
   const now = deps.now?.() ?? Date.now();
   const ids = [...new Set(collegeIds)];
@@ -275,7 +342,7 @@ export async function loadListMatch(deps: MatchLoadDeps, studentId: string, coll
     // The schools' features don't depend on the student: read them while the student's record is read.
     const features = now < pausedUntil.features
       ? null
-      : readFeatures(db, ids).catch((err: unknown) => {
+      : readFeatures(db, ids, now, log).catch((err: unknown) => {
           if (isSchemaMissing(err)) pause("features", now, log);
           else log.warn({ code: codeOf(err) }, "List match: core features couldn't be read");
           return null;
@@ -303,7 +370,7 @@ export async function loadListMatch(deps: MatchLoadDeps, studentId: string, coll
       if (core == null && opp.raw == null) continue;
       out.set(id, { core, opportunityRaw: opp.raw, topOpportunities: opp.top });
     }
-    return out;
+    return { inputs: out, weights, values: values ?? new Map() };
   } catch (err) {
     log.warn({ code: codeOf(err) }, "List match: scores couldn't be loaded; the list is ordered by odds");
     return null;
@@ -323,5 +390,45 @@ export async function defaultMatchDeps(db: Db, log: Log): Promise<MatchLoadDeps>
   } catch (err) {
     log.warn({ code: codeOf(err) }, "List match: the embedding library couldn't be loaded; ranking by core features only");
     return { ...base, embed: () => Promise.reject(new Error("embedding library unavailable")), model: "unavailable", dim: 384 };
+  }
+}
+
+// ---- Who gets v2 ----
+
+export const LIST_MATCH_V2_MIGRATION = "20261222000005_profiles_list_match_v2";
+let v2MissingUntil = 0;
+
+/** Tests only. */
+export function resetListMatchV2ForTest(): void {
+  v2MissingUntil = 0;
+}
+
+/**
+ * Whether this student's lists use list builder v2 (spec must-fix 5: a per-counselor switch, since every production
+ * counselor is solo). True only when LIST_MATCH_ENABLED is on (the kill switch for all matching), AND the student's
+ * own counselor (profiles.counselor_id) has `list_match_v2` set by hand, AND that counselor is approved (role
+ * counselor with counselor_approved_at, the rule of lib/access.ts). False on any read error, and while the column is
+ * missing (one warning, then not asked for 5 minutes). Never throws. Read with the service client: the flag is ours,
+ * not the caller's, and a collaborator's run follows the student's own counselor.
+ */
+export async function listMatchV2For(svc: Pick<SupabaseClient, "from"> | null, studentId: string, log: Log, now: number = Date.now()): Promise<boolean> {
+  if (!listMatchEnabled() || !svc || now < v2MissingUntil) return false;
+  try {
+    const student = await svc.from("profiles").select("counselor_id").eq("id", studentId).maybeSingle();
+    if (student.error) throw student.error;
+    const counselorId = nstr((student.data as Row | null)?.counselor_id);
+    if (!counselorId) return false;
+    const c = await svc.from("profiles").select("role, counselor_approved_at, list_match_v2").eq("id", counselorId).maybeSingle();
+    if (c.error) throw c.error;
+    const row = c.data as Row | null;
+    return !!row && row.list_match_v2 === true && row.role === "counselor" && row.counselor_approved_at != null;
+  } catch (err) {
+    if (codeOf(err) === "42703" || codeOf(err) === "PGRST204" || isSchemaMissing(err)) {
+      v2MissingUntil = now + PAUSE_MS;
+      log.warn({ migration: LIST_MATCH_V2_MIGRATION }, "List match v2 is off for everyone: its database update isn't applied. Trying again in 5 minutes.");
+    } else {
+      log.warn({ code: codeOf(err) }, "List match v2: the switch couldn't be read; using v1");
+    }
+    return false;
   }
 }

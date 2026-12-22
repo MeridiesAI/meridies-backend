@@ -41,8 +41,8 @@ import { PHOTO_COLUMNS, isMissingPhotoSchema, loadCollegePhotos, toCollegePhoto,
 import { requireRole, requireRoleIn, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoices, logImpressions } from "../lib/listLearning.js";
-import { reasonCitesOnlyOwn, type ExplainProgram } from "../lib/listMatch.js";
-import { defaultMatchDeps, listMatchEnabled, loadListMatch } from "../lib/listMatchLoad.js";
+import { reasonCitesOnlyOwn, SCORING_VERSION_V1, type ExplainProgram } from "../lib/listMatch.js";
+import { defaultMatchDeps, listMatchEnabled, loadListMatchRun } from "../lib/listMatchLoad.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
 import { collegeLogoUrls, loadCollegeLogos, logoUrlOf } from "../lib/collegeLogos.js";
@@ -1212,10 +1212,10 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     }
     // List matching (LIST_MATCH_ENABLED): match data per school orders each band; null (off, or nothing could be
     // read) leaves the list exactly as before. It never throws.
-    const match = listMatchEnabled()
-      ? await loadListMatch(await defaultMatchDeps(request.db, request.log), b.studentId, candidates.map((s) => s.collegeId))
+    const matchRun = listMatchEnabled()
+      ? await loadListMatchRun(await defaultMatchDeps(request.db, request.log), b.studentId, candidates.map((s) => s.collegeId))
       : null;
-    const { picks, relaxed } = buildList(student.numbers, candidates, b.criteria as ListCriteria, match ?? undefined);
+    const { picks, relaxed } = buildList(student.numbers, candidates, b.criteria as ListCriteria, matchRun?.inputs);
 
     const perTier = b.perTier ?? 4;
     const bands = (["reach", "target", "likely"] as const).map((fit) => {
@@ -1252,6 +1252,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
         total: all.length,
         shown: shown.map((pick, i) => ({ pick, bandRank: ((start + i) % all.length) + 1 })),
       })),
+      ...(matchRun ? { scoring: { version: SCORING_VERSION_V1, weights: matchRun.weights, attributes: matchRun.values } } : {}),
     });
 
     return {

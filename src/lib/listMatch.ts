@@ -30,6 +30,12 @@ export const RATING_VALUE: Readonly<Record<Rating, number>> = Object.fromEntries
  * A universal feature's weight when the student's cards say nothing about it, and the base their card moves. Half
  * of the strongest card's weight, so a student's stated preference counts for more than the default.
  */
+/**
+ * Which scoring produced a logged list (list_builder_impressions.scoring_version, 20261222000004). Bump it whenever
+ * weights, features or formulas change meaning, so learning never mixes runs it can't compare.
+ */
+export const SCORING_VERSION_V1 = "v1-cards-2026-12";
+
 export const UNIVERSAL_DEFAULT_WEIGHT = 0.5;
 
 export type CardRating = { cardKey: string; rating: Rating };
