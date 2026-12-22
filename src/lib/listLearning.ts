@@ -29,6 +29,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FastifyRequest } from "fastify";
 import { isSchemaMissing } from "./axis/failsafe.js";
 import { fieldFor, type Constraint, type ListCriteria, type ListPick } from "./collegesV10.js";
+import { assertNoSensitive, SensitiveDataError } from "./listPrivacy.js";
 import { serviceClient } from "./supabase.js";
 
 export type Band = "reach" | "target" | "likely";
@@ -71,6 +72,7 @@ function pause(now: Date, log: Log): void {
 /** Tests only. */
 export function resetLearningForTest(): void {
   pausedUntil = 0;
+  scoringMissingUntil = 0;
 }
 
 const errText = (err: unknown) =>
@@ -139,7 +141,18 @@ export type ImpressionRun = {
   /** Schools with a curated list profile, as opposed to the rest of the catalog. */
   curatedIds: ReadonlySet<string>;
   bands: ShownBand[];
+  /**
+   * What scored the list when list matching ran (20261222000004): the scoring version, the student's weights (the same
+   * on every row of the run) and each school's own feature values, so learning can be refit later on exactly what the
+   * ranking saw. Absent: the rows are exactly as before. Weights are keyed by parameter, never by a form answer name.
+   */
+  scoring?: { version: string; weights: Readonly<Record<string, number>>; attributes: ReadonlyMap<string, Readonly<Record<string, number | null>>> };
 };
+
+/** The scoring columns of 20261222000004. Until it is applied, rows are written without them. */
+export const SCORING_MIGRATION = "20261222000004_list_impressions_scoring";
+const SCORING_COLUMNS = ["scoring_version", "weights", "attributes"] as const;
+let scoringMissingUntil = 0;
 
 /**
  * The criteria an impression keeps: the ListCriteria with its free text taken out (majors become the fields the
@@ -212,9 +225,25 @@ export function impressionRows(
       odds: roundOdds(pick.odds),
       criteria,
       features: learningFeatures(pick, bandRank, band.total, run.curatedIds.has(pick.school.collegeId)),
+      ...(run.scoring
+        ? {
+            scoring_version: run.scoring.version,
+            weights: run.scoring.weights,
+            attributes: run.scoring.attributes.get(pick.school.collegeId) ?? {},
+          }
+        : {}),
     }))
   );
 }
+
+const withoutScoring = (rows: Row[]): Row[] =>
+  rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !(SCORING_COLUMNS as readonly string[]).includes(k))));
+
+/** A missing column: 42703 from Postgres, PGRST204 from PostgREST's schema cache. */
+const isColumnMissing = (err: unknown) => {
+  const code = err && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
+  return code === "42703" || code === "PGRST204";
+};
 
 /** Logs one list-builder answer. Never throws; resolves with the rows written. */
 export async function logImpressions(request: LearnRequest, run: ImpressionRun, deps: LearnDeps = {}): Promise<number> {
@@ -235,8 +264,17 @@ export async function logImpressions(request: LearnRequest, run: ImpressionRun, 
     if (practice === "excluded") return 0;
 
     const runId = randomUUID();
-    const rows = impressionRows(run, { runId, firmId: practice.firmId, actorId: request.auth.userId, actorRole: role });
-    const { error } = await svc.from("list_builder_impressions").insert(rows);
+    let rows = impressionRows(run, { runId, firmId: practice.firmId, actorId: request.auth.userId, actorRole: role });
+    // A sensitive form answer never reaches a log row (lib/listPrivacy.ts): the whole run is skipped.
+    assertNoSensitive(rows, "list_builder_impressions");
+    if (run.scoring && now.getTime() < scoringMissingUntil) rows = withoutScoring(rows);
+    let { error } = await svc.from("list_builder_impressions").insert(rows);
+    if (error && run.scoring && isColumnMissing(error)) {
+      scoringMissingUntil = now.getTime() + PAUSE_MS;
+      log.warn({ migration: SCORING_MIGRATION }, "List-builder impressions logged without scoring details: a database update isn't applied. Trying again in 5 minutes.");
+      rows = withoutScoring(rows);
+      ({ error } = await svc.from("list_builder_impressions").insert(rows));
+    }
     if (error) {
       if (isSchemaMissing(error)) pause(now, log);
       else log.warn({ code: (error as { code?: string }).code }, "List-builder impressions not logged");
@@ -244,7 +282,8 @@ export async function logImpressions(request: LearnRequest, run: ImpressionRun, 
     }
     return rows.length;
   } catch (err) {
-    log.warn({ err: errText(err) }, "List-builder impressions not logged");
+    if (err instanceof SensitiveDataError) log.warn({ code: err.code }, "List-builder impressions not logged: a sensitive answer was in the run");
+    else log.warn({ err: errText(err) }, "List-builder impressions not logged");
     return 0;
   }
 }

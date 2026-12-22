@@ -32,6 +32,7 @@ import {
   vectorText,
   type CardRating,
   type FeatureValues,
+  type FeatureWeights,
   type MatchInput,
   type OpportunityHit,
 } from "./listMatch.js";
@@ -323,6 +324,16 @@ async function readOpportunities(db: Db, ids: string[], vector: number[]): Promi
  * the list), or null when nothing could be read. Never throws.
  */
 export async function loadListMatch(deps: MatchLoadDeps, studentId: string, collegeIds: string[]): Promise<Map<string, MatchInput> | null> {
+  return (await loadListMatchRun(deps, studentId, collegeIds))?.inputs ?? null;
+}
+
+/**
+ * One run's match data plus what produced it, for the learning log (lib/listLearning.ts `ImpressionRun.scoring`): the
+ * student's weights, and each candidate's known feature values. Null when nothing could be read. Never throws.
+ */
+export type MatchRun = { inputs: Map<string, MatchInput>; weights: FeatureWeights; values: ReadonlyMap<string, FeatureValues> };
+
+export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, collegeIds: string[]): Promise<MatchRun | null> {
   const { db, log } = deps;
   const now = deps.now?.() ?? Date.now();
   const ids = [...new Set(collegeIds)];
@@ -359,7 +370,7 @@ export async function loadListMatch(deps: MatchLoadDeps, studentId: string, coll
       if (core == null && opp.raw == null) continue;
       out.set(id, { core, opportunityRaw: opp.raw, topOpportunities: opp.top });
     }
-    return out;
+    return { inputs: out, weights, values: values ?? new Map() };
   } catch (err) {
     log.warn({ code: codeOf(err) }, "List match: scores couldn't be loaded; the list is ordered by odds");
     return null;

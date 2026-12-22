@@ -445,3 +445,70 @@ test("every direct insert or delete on student_colleges is a reviewed, logged wr
     .sort();
   assert.deepEqual(found, REVIEWED);
 });
+
+// ---- Scoring details (20261222000004; spec must-fix 4) ----
+
+const scoring = (over: Partial<NonNullable<ImpressionRun["scoring"]>> = {}): NonNullable<ImpressionRun["scoring"]> => ({
+  version: "v1-cards-2026-12",
+  weights: { small_classes: 1, greek_life: 0 },
+  attributes: new Map([
+    [COLLEGE, { small_classes: 0.9, greek_life: 0.2 }],
+    [RUN, { small_classes: 0.4 }],
+  ]),
+  ...over,
+});
+
+test("rows carry scoring version, weights and the school's own attributes", async () => {
+  const svc = fakeSvc(practiceWorld());
+  const { request } = fakeRequest();
+  assert.equal(await logImpressions(request, run({ scoring: scoring() }), { svc: svc.client, now }), 3);
+  const rows = svc.inserts()[0]!.values as Record<string, unknown>[];
+  assert.deepEqual(rows.map((r) => r.scoring_version), ["v1-cards-2026-12", "v1-cards-2026-12", "v1-cards-2026-12"]);
+  assert.ok(rows.every((r) => JSON.stringify(r.weights) === JSON.stringify({ small_classes: 1, greek_life: 0 })));
+  assert.deepEqual(rows.map((r) => r.attributes), [{ small_classes: 0.9, greek_life: 0.2 }, {}, { small_classes: 0.4 }]);
+});
+
+test("a run whose criteria or scoring holds a sensitive key writes nothing", async () => {
+  for (const bad of [
+    run({ scoring: scoring({ weights: { incomeBand: 1 } }) }),
+    run({ scoring: scoring({ attributes: new Map([[COLLEGE, { support_services: 1 }]]) }) }),
+  ]) {
+    const svc = fakeSvc(practiceWorld());
+    const { request, warnings } = fakeRequest();
+    assert.equal(await logImpressions(request, bad, { svc: svc.client, now }), 0);
+    assert.equal(svc.inserts().length, 0, "no insert");
+    assert.ok(warnings.some((w) => (w as { code?: string }).code === "sensitive_data"), JSON.stringify(warnings));
+    assert.ok(!JSON.stringify(warnings).includes("0-30k"), "the value never reaches the log");
+  }
+});
+
+test("criteria are copied field by field, so an extra answer on them never reaches a row", async () => {
+  const svc = fakeSvc(practiceWorld());
+  const { request } = fakeRequest();
+  assert.equal(await logImpressions(request, run({ criteria: { ...criteria, incomeBand: "0-30k" } as never }), { svc: svc.client, now }), 3);
+  assert.ok(!JSON.stringify(svc.inserts()[0]!.values).includes("0-30k"));
+});
+
+test("without scoring, rows are exactly as before", async () => {
+  const svc = fakeSvc(practiceWorld());
+  const { request } = fakeRequest();
+  await logImpressions(request, run(), { svc: svc.client, now });
+  const rows = svc.inserts()[0]!.values as Record<string, unknown>[];
+  assert.deepEqual(Object.keys(rows[0]!).sort(), ["actor_id", "actor_role", "band", "college_id", "criteria", "features", "firm_id", "odds", "position", "run_id", "student_id"]);
+});
+
+test("before the scoring migration the rows are retried without its columns, and the columns aren't tried again for a while", async () => {
+  let inserts = 0;
+  const svc = fakeSvc((c) => {
+    if (c.op !== "insert") return practiceWorld()(c);
+    inserts++;
+    const has = (c.values as Record<string, unknown>[]).some((r) => "scoring_version" in r);
+    return has ? { data: null, error: { code: "PGRST204", message: "column not found" } } : { data: null, error: null };
+  });
+  const { request, warnings } = fakeRequest();
+  assert.equal(await logImpressions(request, run({ scoring: scoring() }), { svc: svc.client, now }), 3);
+  assert.equal(inserts, 2);
+  assert.equal(warnings.length, 1);
+  assert.equal(await logImpressions(request, run({ scoring: scoring() }), { svc: svc.client, now }), 3);
+  assert.equal(inserts, 3, "second run goes straight to the old shape");
+});
