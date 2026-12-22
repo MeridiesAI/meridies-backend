@@ -40,6 +40,8 @@ type Verdict = boolean | null;
 export type V2Context = {
   /** The student's majors as 4-digit CIP groups (all ranked majors together); empty when none mapped. */
   cips: readonly string[];
+  /** The typed majors that mapped to no group: they keep v1's field test, beside the groups. */
+  unmapped?: readonly string[];
   /** Each school's bachelor's CIP groups; absent or empty means the school has no program data (unknown). */
   schoolCips: ReadonlyMap<string, ReadonlySet<string>>;
 };
@@ -47,16 +49,22 @@ export type V2Context = {
 type Candidate = { school: ListSchool; miles: number | null };
 
 function verdicts(c: ListCriteria, ctx: V2Context): Record<V2Constraint, { on: boolean; test: (x: Candidate) => Verdict }> {
-  const fields = c.majors.map(fieldFor).filter((f): f is NonNullable<ReturnType<typeof fieldFor>> => f !== null);
+  // A major that maps to CIP groups is checked on the groups; one that maps to none keeps v1's field test. The school
+  // passes when either test passes, fails only when every test that can be run fails, else is unknown.
+  const fieldMajors = ctx.cips.length > 0 ? (ctx.unmapped ?? []) : c.majors;
+  const fields = fieldMajors.map(fieldFor).filter((f): f is NonNullable<ReturnType<typeof fieldFor>> => f !== null);
   return {
     Majors: {
       on: ctx.cips.length > 0 || fields.length > 0,
       test: ({ school }) => {
+        const results: Verdict[] = [];
         if (ctx.cips.length > 0) {
           const own = ctx.schoolCips.get(school.collegeId);
-          return own && own.size > 0 ? offersGroup(ctx.cips, own) : null;
+          results.push(own && own.size > 0 ? offersGroup(ctx.cips, own) : null);
         }
-        return school.fields.length ? fields.some((f) => school.fields.includes(f as never)) : null;
+        if (fields.length > 0) results.push(school.fields.length ? fields.some((f) => school.fields.includes(f as never)) : null);
+        if (results.includes(true)) return true;
+        return results.includes(null) ? null : false;
       },
     },
     "School size": {
