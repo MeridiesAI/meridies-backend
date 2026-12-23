@@ -94,7 +94,7 @@ begin
 
   if p_part <> 'rest' then
     -- Stages due in the window, then the tasks they belong to and the tasks due in it themselves.
-    select coalesce(json_agg(row_to_json(x)), '[]'::json), coalesce(array_agg(distinct x.deliverable_id), '{}')
+    select coalesce(json_agg(row_to_json(x)), '[]'::json), coalesce(array_agg(x.deliverable_id), '{}')
       into v_stages, v_staged
     from (
       select s.deliverable_id, s.id, s.name, s.detail, s.due_date, s.done, s.sequence

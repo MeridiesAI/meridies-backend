@@ -69,8 +69,9 @@ begin
   ) x;
 
   select coalesce(json_agg(json_build_object('college_id', l.college_id, 'name', l.name)), '[]'::json),
-         coalesce(array_agg(distinct l.name) filter (where l.college_id is null and l.name <> ''), '{}'),
-         coalesce(array_agg(distinct l.college_id) filter (where l.college_id is not null), '{}')
+         -- (No DISTINCT here: it would sort the rows the other aggregates read, and so the list. Repeats do no harm.)
+         coalesce(array_agg(l.name) filter (where l.college_id is null and l.name <> ''), '{}'),
+         coalesce(array_agg(l.college_id) filter (where l.college_id is not null), '{}')
     into v_list, v_typed, v_mine
   from (
     select c.college_id, c.name from public.student_colleges c where c.student_id = v_me limit 5000

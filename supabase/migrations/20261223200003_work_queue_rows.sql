@@ -91,7 +91,8 @@ begin
   end if;
 
   select coalesce(json_agg(json_build_object('accepted_by', x.accepted_by, 'full_name', x.full_name)), '[]'::json),
-         coalesce(array_agg(distinct x.accepted_by) filter (where p_student is null or x.accepted_by = p_student), '{}')
+         -- (No DISTINCT here: it would sort the rows the other aggregate reads, and so the queue.)
+         coalesce(array_agg(x.accepted_by) filter (where p_student is null or x.accepted_by = p_student), '{}')
     into v_confirmed, v_confirmed_ids
   from (
     select i.accepted_by, i.full_name
@@ -114,7 +115,7 @@ begin
     'guardian', exists (select 1 from public.guardians g where g.student_id = s.id),
     'meeting', exists (select 1 from public.meetings m where m.student_id = s.id)
   )), '[]'::json) into v_facts
-  from unnest(v_confirmed_ids) as s(id);
+  from (select distinct u.id from unnest(v_confirmed_ids) as u(id)) s;
 
   -- Each person's name once, however many rows name them.
   select coalesce(json_object_agg(p.id, p.full_name), '{}'::json) into v_names
