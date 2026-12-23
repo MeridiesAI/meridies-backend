@@ -284,6 +284,15 @@ other practices grow (the speed test below caught the calendar feed and
 (`lib/guards.ts`) returns exactly what `private.can_view_student` allows (the
 roster, archived included, the students shared with them, and the caller), or
 null past 250 ids, when the query runs unscoped as before. RLS still applies on top.
+Better still, one trip: a SECURITY INVOKER function that names the students itself (`private.list_caseload_ids()`, no
+cap) and answers the page's rows as one JSON value, which PostgREST's `max_rows` can't cut. `lib/listReads.ts`
+(`listRead`) calls one and answers undefined while its migration isn't in, and the route then reads the older way;
+`guardedRead` runs a student check beside the read instead of before it. In use (`20261223300001` to `03`): `GET /tasks`,
+`/files/folders`, `/files/documents`, `/guardians/roster`, `/blasts/audiences` and every blast's audience, `/pipeline`,
+`/pipeline/payments`, `/management`, `/management/firm-roster`. Inside such a function filter with `= any (an array)`,
+never a join or `in (select ...)`: a join runs the RLS helper on the whole table first. An `.in(...)` filter over about
+200 ids is a second trap: the local gateway answers 414 past an 8 KB address, and a reader that ignores the error shows
+an empty list.
 The calendar feed does not take that fallback: `buildCalendarFeed({ db, ownerId, role, caseload }, q)` needs the
 whole caseload for a counselor's whole calendar (`fullCaseloadStudentIds(db, counselorId)`, read page by page, never
 null), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4, in flight per build), because it also runs on the service
@@ -1134,7 +1143,8 @@ forget it.
   time on purpose (see Email blasts above), so a curated "parents list" would be a second source of truth that goes
   stale and emails people who opted out. Don't add a send, a tag, a saved selection or an edit here; those belong on the
   student page, where the guardian row lives. **Read as the caller** (`request.db`, no service client), scoped by
-  `caseloadStudentIds` (past 250 ids it reads the roster from `profiles` and names its students in chunks of 200),
+  the caller's caseload (`guardian_directory_read`, one trip; before `20261223300002`, `caseloadStudentIds`, and past
+  250 ids the roster from `profiles` with its students named in chunks of 200),
   RLS underneath. Query: `q` (100 characters; matches a parent's name or email or the student's name, case and accents
   ignored, never an id or a phone), `classYear`, `includeArchived=true` (archived students are left out otherwise),
   `limit` (default 100, max 500), and `cursor` **or** `offset` (not both). Answers `{ guardians: [{ id, name,

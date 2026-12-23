@@ -27,13 +27,13 @@ import {
   MAX_RECIPIENTS,
   audienceInput,
   deliverBlast,
+  filterOptions,
+  readFilterRows,
   resolveAudience,
   scheduleReady,
   scheduleUnavailable,
   storedFilters,
   validScheduleTime,
-  AID_STATUSES,
-  NO_AID_STATUS,
 } from "../lib/blasts.js";
 import { HttpError, badRequest, conflict, fromPostgrest, notFound } from "../lib/errors.js";
 import { requireRole } from "../lib/guards.js";
@@ -48,89 +48,7 @@ export default async function blastRoutes(app: FastifyInstance) {
   app.get(
     "/audiences",
     { preHandler: [app.authenticate, requireRole("counselor"), limit("blasts:audiences", 120, 60)] },
-    async (request) => {
-      const { data: roster, error: rosterError } = await request.db
-        .from("profiles")
-        .select("id, grad_year")
-        .eq("counselor_id", request.auth.userId)
-        .is("archived_at", null);
-      if (rosterError) throw fromPostgrest(rosterError);
-      const ids = (roster ?? []).map((r) => r.id as string);
-
-      const classYears = new Map<string, number>();
-      for (const r of roster ?? []) {
-        const year = String(r.grad_year ?? "").trim();
-        if (year) classYears.set(year, (classYears.get(year) ?? 0) + 1);
-      }
-
-      const schools = new Map<string, { value: string; students: Set<string> }>();
-      const statuses = new Map<string, Set<string>>();
-      for (let i = 0; i < ids.length; i += 200) {
-        const { data, error } = await request.db
-          .from("student_colleges")
-          .select("student_id, name, status")
-          .in("student_id", ids.slice(i, i + 200))
-          .limit(5000);
-        if (error) throw fromPostgrest(error);
-
-        for (const row of data ?? []) {
-          const student = row.student_id as string;
-          const name = String(row.name ?? "").trim().replace(/\s+/g, " ");
-          const status = String(row.status ?? "").trim();
-          if (name) {
-            // One school however it was typed: the filter matches it the same way.
-            const hit = schools.get(name.toLowerCase()) ?? { value: name, students: new Set<string>() };
-            hit.students.add(student);
-            schools.set(name.toLowerCase(), hit);
-          }
-          if (status) {
-            if (!statuses.has(status)) statuses.set(status, new Set());
-            statuses.get(status)!.add(student);
-          }
-        }
-      }
-
-      // Financial aid status, FAFSA and CSS Profile, as the Financial aid page shows it. A student
-      // without an aid record is `none` (the page reads it as "Not started").
-      const aidRows: Row[] = [];
-      for (let i = 0; i < ids.length; i += 200) {
-        const { data, error } = await request.db
-          .from("student_aid_profiles")
-          .select("student_id, fafsa_status, css_status")
-          .in("student_id", ids.slice(i, i + 200))
-          .limit(5000);
-        if (error) throw fromPostgrest(error);
-        aidRows.push(...((data ?? []) as Row[]));
-      }
-      const aidCounts = (column: "fafsa_status" | "css_status", values: readonly string[]) => {
-        const counts = new Map<string, number>(values.map((v) => [v, 0]));
-        for (const r of aidRows) {
-          const v = String(r[column] ?? "");
-          if (counts.has(v)) counts.set(v, (counts.get(v) ?? 0) + 1);
-        }
-        counts.set(NO_AID_STATUS, ids.length - aidRows.length);
-        // A status the page never offers ("not-applicable") is listed only when someone has it.
-        return [...counts.entries()]
-          .filter(([v, count]) => count > 0 || v !== "not-applicable")
-          .map(([value, count]) => ({ value, count }));
-      };
-
-      const byCount = (a: { value: string; count: number }, b: { value: string; count: number }) =>
-        b.count - a.count || a.value.localeCompare(b.value);
-
-      return {
-        rosterCount: ids.length,
-        classYears: [...classYears.entries()]
-          .map(([value, count]) => ({ value, count }))
-          .sort((a, b) => a.value.localeCompare(b.value)),
-        schools: [...schools.values()].map((s) => ({ value: s.value, count: s.students.size })).sort(byCount),
-        statuses: [...statuses.entries()].map(([value, set]) => ({ value, count: set.size })).sort(byCount),
-        aidStatuses: {
-          fafsa: aidCounts("fafsa_status", AID_STATUSES.fafsa),
-          css: aidCounts("css_status", AID_STATUSES.css),
-        },
-      };
-    }
+    async (request) => filterOptions(await readFilterRows(request.db, request.auth.userId))
   );
 
   /** Who would get this, before anything is sent: the students the filters match, and the totals for the ticked ones. */

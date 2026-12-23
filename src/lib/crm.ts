@@ -24,7 +24,11 @@ export type Workspace = {
 export async function loadWorkspace(request: FastifyRequest): Promise<Workspace> {
   const { data, error } = await request.db.rpc("crm_my_workspace");
   if (error) throw crmError(error);
-  const row = (Array.isArray(data) ? data[0] : data) as Row | undefined;
+  return workspaceFrom((Array.isArray(data) ? data[0] : data) as Row | undefined);
+}
+
+/** The workspace a row names (`crm_my_workspace`, or a one-trip read that carries it); no row is refused. */
+export function workspaceFrom(row: Row | null | undefined): Workspace {
   if (!row) throw forbidden("Only counselors have a practice workspace");
   return { firmId: (row.firm_id as string | null) ?? null, isAdmin: row.is_admin === true };
 }
