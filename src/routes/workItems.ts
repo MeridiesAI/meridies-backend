@@ -13,13 +13,14 @@
  * opens their source instead of ticking them.
  */
 
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { fromPostgrest, notFound } from "../lib/errors.js";
 import { assertCanViewStudent, requireRole } from "../lib/guards.js";
+import { ifAvailable } from "../lib/ifAvailable.js";
 import { limit } from "../lib/limits.js";
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
-import { COUNSELOR_STEPS, confirmedStudents, openSteps, setupFacts, type SetupLink } from "../lib/studentSetup.js";
+import { COUNSELOR_STEPS, confirmedStudents, openSteps, setupFacts, type SetupFacts, type SetupLink } from "../lib/studentSetup.js";
 
 type Row = Record<string, unknown>;
 
@@ -137,7 +138,22 @@ export default async function workItemRoutes(app: FastifyInstance) {
   app.get("/", { preHandler: [...counselor, limit("work-items:list", 240, 60)] }, async (request) => {
     const q = listQuery.parse(request.query);
     const me = request.auth.userId;
-    if (q.studentId) await assertCanViewStudent(request, q.studentId);
+    // Whether the caller may view this student decides the answer; the queue, which RLS holds to them anyway, is
+    // read meanwhile and dropped when they may not.
+    const allowed = q.studentId ? assertCanViewStudent(request, q.studentId) : Promise.resolve();
+    const answer = readQueue(request, q, me);
+    answer.catch(() => {});
+    await allowed;
+    return answer;
+  });
+
+  async function readQueue(request: FastifyRequest, q: z.infer<typeof listQuery>, me: string): Promise<WorkItemDto[]> {
+    // Derived rows: reports to approve, meetings to prepare, follow-ups, setup steps, read with the items.
+    const now = new Date();
+    if (q.includeDerived === "true" && q.scope !== "assigned") {
+      const rows = await readQueueAtOnce(request, q, now);
+      if (rows) return queueOf(rows, me, now, q.studentId);
+    }
 
     let query = request.db.from("counselor_work_items").select(SELECT);
     query =
@@ -158,10 +174,7 @@ export default async function workItemRoutes(app: FastifyInstance) {
       return ((data ?? []) as unknown as Row[]).map((r) => toWorkItem(r, me));
     }
 
-    // Derived rows: reports to approve, meetings to prepare. Skip any a real
-    // item already points at. None of these reads depends on another, so they
-    // go out together rather than one round trip after the next.
-    const now = new Date();
+    // None of these reads depends on another, so they go out together rather than one round trip after the next.
     const week = new Date(now.getTime() + 7 * 86_400_000);
 
     let reports = request.db
@@ -212,61 +225,21 @@ export default async function workItemRoutes(app: FastifyInstance) {
     if (o.error) throw fromPostgrest(o.error);
     if (r.error) throw fromPostgrest(r.error);
     if (m.error) throw fromPostgrest(m.error);
-    const items = ((o.data ?? []) as unknown as Row[]).map((row) => toWorkItem(row, me));
-    const linkedReports = new Set(items.map((i) => i.familyReportId).filter(Boolean));
-    const linkedMeetings = new Set(items.map((i) => i.meetingId).filter(Boolean));
-
-    const derived: WorkItemDto[] = [];
-    for (const row of (r.data ?? []) as Row[]) {
-      if (linkedReports.has(String(row.id))) continue;
-      derived.push({
-        ...base(row, "family-report", "report"),
-        title: `Approve the ${String(row.title)}`,
-        source: "Family reports",
-        familyReportId: String(row.id),
-      });
-    }
-    for (const row of (m.data ?? []) as Row[]) {
-      if (linkedMeetings.has(String(row.id))) continue;
-      const starts = String(row.starts_at);
-      derived.push({
-        ...base(row, "meeting", "meeting"),
-        title: `Prepare for ${String(row.title)}`,
-        dueDate: starts.slice(0, 10),
-        dueTime: null,
-        source: "Calendar",
-        meetingId: String(row.id),
-      });
-    }
-    for (const row of due) {
-      const family = (row.contact as { student_name?: unknown } | null)?.student_name;
-      derived.push({
-        ...base(row, "pipeline-followup", "task"),
-        title: String(row.title),
-        // The family's name rides where a student's would; it is not a student.
-        studentName: typeof family === "string" && family ? family : null,
-        dueDate: String(row.due_on),
-        source: "Contact Pipeline",
-        pipelineContactId: String(row.contact_id),
-      });
-    }
-    // Setup rows: what is left on a student confirmed from New student. Each
-    // clears itself once the record has it (lib/studentSetup.ts).
     const setupIds = [...confirmed.keys()].filter((id) => !q.studentId || id === q.studentId);
-    const facts = await setupFacts(request, setupIds);
-    for (const id of setupIds) {
-      const f = facts.get(id);
-      if (!f) continue;
-      for (const step of openSteps(COUNSELOR_STEPS, f)) {
-        derived.push({
-          ...base({ id: `${id}:${step.key}`, title: step.title, student_id: id, student: { full_name: confirmed.get(id) }, created_at: now.toISOString() }, "setup", "task"),
-          source: "New student setup",
-          setupLink: step.link,
-        });
-      }
-    }
-    return [...items, ...derived];
-  });
+    return queueOf(
+      {
+        items: (o.data ?? []) as unknown as Row[],
+        reports: (r.data ?? []) as Row[],
+        meetings: (m.data ?? []) as Row[],
+        followups: due,
+        confirmed,
+        facts: await setupFacts(request, setupIds),
+      },
+      me,
+      now,
+      q.studentId
+    );
+  }
 
   app.post("/", { preHandler: [...counselor, limit("work-items:write", 240, 60)] }, async (request, reply) => {
     const body = createSchema.parse(request.body);
@@ -323,6 +296,99 @@ export default async function workItemRoutes(app: FastifyInstance) {
     if (!data) throw notFound("That item isn't on your queue");
     return { deleted: true };
   });
+}
+
+/** What the queue is built from, however it was read. A row's people ride on it as `{ full_name }`. */
+type QueueRows = {
+  items: Row[];
+  reports: Row[];
+  meetings: Row[];
+  followups: Row[];
+  /** Students confirmed from New student, by id with their name. */
+  confirmed: Map<string, string | null>;
+  facts: Map<string, SetupFacts>;
+};
+
+/**
+ * `public.work_queue_rows` (20261223200003): everything in one round trip. Null when it can't be used here
+ * (lib/ifAvailable.ts), and the queue is then read list by list.
+ */
+async function readQueueAtOnce(request: FastifyRequest, q: z.infer<typeof listQuery>, now: Date): Promise<QueueRows | null> {
+  type Answer = Record<"items" | "reports" | "meetings" | "followups" | "confirmed" | "facts", Row[]> & { names: Record<string, string | null> };
+  const rows = await ifAvailable<Answer>("work_queue_rows", () =>
+    request.db.rpc("work_queue_rows", { p_student: q.studentId ?? null, p_include_done: q.includeDone === "true", p_now: now.toISOString() })
+  );
+  if (!rows) return null;
+  const person = (id: unknown) => (typeof id === "string" && id in rows.names ? { full_name: rows.names[id] } : null);
+  const withStudent = (r: Row): Row => ({ ...r, student: person(r.student_id) });
+  return {
+    items: rows.items.map((r) => ({ ...withStudent(r), assignee: person(r.counselor_id), assigner: person(r.assigned_by) })),
+    reports: rows.reports.map(withStudent),
+    meetings: rows.meetings.map(withStudent),
+    followups: rows.followups,
+    confirmed: new Map(rows.confirmed.map((r) => [String(r.accepted_by), (r.full_name as string | null) ?? null])),
+    // The counselor's steps ask only the first six; the rest are the student's own.
+    facts: new Map(
+      rows.facts.map((f) => [String(f.student_id), { ...(f as unknown as SetupFacts), colleges: true, details: true, profile: true }])
+    ),
+  };
+}
+
+/** The queue: the counselor's own items, then the derived rows. A report or meeting a real item points at is skipped. */
+export function queueOf(rows: QueueRows, me: string, now: Date, studentId?: string): WorkItemDto[] {
+  const items = rows.items.map((row) => toWorkItem(row, me));
+  const linkedReports = new Set(items.map((i) => i.familyReportId).filter(Boolean));
+  const linkedMeetings = new Set(items.map((i) => i.meetingId).filter(Boolean));
+
+  const derived: WorkItemDto[] = [];
+  for (const row of rows.reports) {
+    if (linkedReports.has(String(row.id))) continue;
+    derived.push({
+      ...base(row, "family-report", "report"),
+      title: `Approve the ${String(row.title)}`,
+      source: "Family reports",
+      familyReportId: String(row.id),
+    });
+  }
+  for (const row of rows.meetings) {
+    if (linkedMeetings.has(String(row.id))) continue;
+    const starts = String(row.starts_at);
+    derived.push({
+      ...base(row, "meeting", "meeting"),
+      title: `Prepare for ${String(row.title)}`,
+      dueDate: starts.slice(0, 10),
+      dueTime: null,
+      source: "Calendar",
+      meetingId: String(row.id),
+    });
+  }
+  for (const row of rows.followups) {
+    const family = (row.contact as { student_name?: unknown } | null)?.student_name;
+    derived.push({
+      ...base(row, "pipeline-followup", "task"),
+      title: String(row.title),
+      // The family's name rides where a student's would; it is not a student.
+      studentName: typeof family === "string" && family ? family : null,
+      dueDate: String(row.due_on),
+      source: "Contact Pipeline",
+      pipelineContactId: String(row.contact_id),
+    });
+  }
+  // Setup rows: what is left on a student confirmed from New student. Each
+  // clears itself once the record has it (lib/studentSetup.ts).
+  const setupIds = [...rows.confirmed.keys()].filter((id) => !studentId || id === studentId);
+  for (const id of setupIds) {
+    const f = rows.facts.get(id);
+    if (!f) continue;
+    for (const step of openSteps(COUNSELOR_STEPS, f)) {
+      derived.push({
+        ...base({ id: `${id}:${step.key}`, title: step.title, student_id: id, student: { full_name: rows.confirmed.get(id) }, created_at: now.toISOString() }, "setup", "task"),
+        source: "New student setup",
+        setupLink: step.link,
+      });
+    }
+  }
+  return [...items, ...derived];
 }
 
 function base(

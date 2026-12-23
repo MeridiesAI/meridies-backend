@@ -39,7 +39,8 @@ import {
 } from "../lib/eventsHub.js";
 import { collegesOnLists, listRowsFor } from "../lib/rosterColleges.js";
 import { LOOKUPS_PER_USER_PER_DAY, cleanSchedule, lookUpSoon, needsLookup, type DiscoveryCollege } from "../lib/eventsDiscovery.js";
-import { COLLEGE_WITH_MEDIA, collegeRefOf, hubEventOf, ifAvailable, savedCalendarItems } from "../lib/eventReads.js";
+import { COLLEGE_WITH_MEDIA, collegeRefOf, hubEventOf, savedCalendarItems } from "../lib/eventReads.js";
+import { ifAvailable } from "../lib/ifAvailable.js";
 import { rankSimilar, similarColleges, toProfile } from "../lib/similarColleges.js";
 
 type Row = Record<string, unknown>;

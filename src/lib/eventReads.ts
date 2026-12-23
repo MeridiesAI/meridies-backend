@@ -29,33 +29,6 @@ export function hubEventOf(r: Row, viewerId: string): HubEvent {
   return toHubEvent(r, viewerId, college ? collegeRefOf(college) : null, save ? toSave(save) : null);
 }
 
-const MISSING_TTL_MS = 60_000;
-/** PostgREST's and Postgres's "that relation, column or function isn't here". */
-const NOT_HERE = new Set(["PGRST200", "PGRST202", "PGRST204", "PGRST205", "42P01", "42703", "42883"]);
-const missingUntil = new Map<string, number>();
-
-/**
- * One of these reads, or null when the database doesn't have what it needs yet (remembered for a minute): the
- * caller then reads the older way. Any other failure is the caller's error, as before.
- */
-export async function ifAvailable<T>(
-  name: string,
-  read: () => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>,
-  now: number = Date.now()
-): Promise<T | null> {
-  if (now < (missingUntil.get(name) ?? 0)) return null;
-  const { data, error } = await read();
-  if (!error) return data as T;
-  if (!NOT_HERE.has(error.code ?? "")) throw fromPostgrest(error);
-  missingUntil.set(name, now + MISSING_TTL_MS);
-  return null;
-}
-
-/** For tests. */
-export function resetEventReads(): void {
-  missingUntil.clear();
-}
-
 /**
  * The caller's saves sent to the Meridies calendar that overlap [from, to], as Calendar items, earliest first. One
  * read whoever asks: a save with its listing and the college's name, which is all a calendar item shows.

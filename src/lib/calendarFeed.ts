@@ -33,6 +33,7 @@ import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import type { FastifyRequest } from "fastify";
 import { fromPostgrest } from "./errors.js";
 import { googleEventHtmlLink } from "./calendarLink.js";
+import { ifAvailable } from "./ifAvailable.js";
 import { publicBookingReady } from "./publicBookingStore.js";
 import { seriesReady } from "./seriesSchema.js";
 import type { Role } from "./serialize.js";
@@ -486,24 +487,12 @@ type FeedRows = {
   withSeries: boolean;
 };
 
-/** Postgres / PostgREST answers for a database without `calendar_feed_rows` (or a table it reads). */
-const FUNCTION_MISSING = new Set(["PGRST202", "42883", "42P01", "42703"]);
-const MISSING_TTL_MS = 60_000;
-let functionMissingUntil = 0;
-
-/** For tests. */
-export function resetFeedFunction(): void {
-  functionMissingUntil = 0;
-}
-
 /**
  * The rows from `public.calendar_feed_rows` (20261223200001): one round trip, the caseload worked out in the
  * database from `ownerId`, no ids in URLs and no 1,000-row cut. A whole calendar asks for its two halves side by
- * side, since the tasks are most of the work. Null when the function isn't there yet, remembered for a minute so
- * the reads that replace it don't wait on the question each time.
+ * side, since the tasks are most of the work. Null when it can't be used here (lib/ifAvailable.ts).
  */
 async function readFeedFunction(ctx: FeedContext, q: FeedQuery): Promise<FeedRows | null> {
-  if (Date.now() < functionMissingUntil) return null;
   const isStudent = ctx.role === "student";
   const args = {
     p_owner: ctx.ownerId,
@@ -515,17 +504,14 @@ async function readFeedFunction(ctx: FeedContext, q: FeedQuery): Promise<FeedRow
     p_include_cancelled: q.includeCancelled,
   };
   const parts = isStudent || q.studentId ? ["all"] : ["tasks", "rest"];
-  const answers = await Promise.all(parts.map((part) => ctx.db.rpc("calendar_feed_rows", { ...args, p_part: part })));
-  for (const { error } of answers) {
-    if (!error) continue;
-    if (FUNCTION_MISSING.has(error.code ?? "")) {
-      functionMissingUntil = Date.now() + MISSING_TTL_MS;
-      return null;
-    }
-    throw fromPostgrest(error);
-  }
-  const first = answers[0]!.data as Record<string, Row[]>;
-  const rest = (answers[1]?.data ?? first) as Record<string, Row[]>;
+  const answers = await Promise.all(
+    parts.map((part) =>
+      ifAvailable<Record<string, Row[]>>("calendar_feed_rows", () => ctx.db.rpc("calendar_feed_rows", { ...args, p_part: part }))
+    )
+  );
+  if (answers.includes(null)) return null;
+  const first = answers[0]!;
+  const rest = answers[1] ?? first;
 
   const stages = new Map<string, Row[]>();
   for (const st of first.stages!) {

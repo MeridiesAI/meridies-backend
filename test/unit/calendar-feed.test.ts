@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildCalendarFeed, collegeFeedItems, FEED_BATCH_CONCURRENCY, FEED_ID_CHUNK, inChunks, resetFeedFunction, testFeedItems, type FeedKind } from "../../src/lib/calendarFeed.js";
+import { buildCalendarFeed, collegeFeedItems, FEED_BATCH_CONCURRENCY, FEED_ID_CHUNK, inChunks, testFeedItems, type FeedKind } from "../../src/lib/calendarFeed.js";
+import { resetAvailability } from "../../src/lib/ifAvailable.js";
 import { resetSeriesReady } from "../../src/lib/seriesSchema.js";
 
 const window = { from: "2027-01-01", to: "2027-01-31" };
@@ -333,7 +334,7 @@ function functionDb(rows: Partial<Record<keyof typeof EMPTY_ROWS, unknown[]>>) {
 }
 
 test("a whole calendar is the function's two halves, keyed by the owner, and never loads the caseload", async () => {
-  resetFeedFunction();
+  resetAvailability();
   const { db, calls } = functionDb({});
   const caseload = async () => assert.fail("the function works the caseload out itself");
   await buildCalendarFeed({ db, ownerId: "c1", role: "counselor", caseload }, q);
@@ -346,7 +347,7 @@ test("a whole calendar is the function's two halves, keyed by the owner, and nev
 });
 
 test("a student's feed asks as themselves, whatever student is named; a counselor's names the one they picked", async () => {
-  resetFeedFunction();
+  resetAvailability();
   const student = functionDb({});
   await buildCalendarFeed({ db: student.db, ownerId: "s1", role: "student" }, { ...q, studentId: "someone-else" });
   assert.deepEqual(student.calls.map((c) => [c.p_part, c.p_owner, c.p_as_student, c.p_student]), [["all", "s1", true, null]]);
@@ -356,7 +357,7 @@ test("a student's feed asks as themselves, whatever student is named; a counselo
 });
 
 test("without a caseload the function isn't called either", async () => {
-  resetFeedFunction();
+  resetAvailability();
   const { db, calls } = functionDb({});
   await assert.rejects(buildCalendarFeed({ db, ownerId: "c1", role: "counselor" }, q), /caseload/i);
   assert.equal(calls.length, 0);
@@ -378,7 +379,7 @@ test("the function's rows make the same items as the tables'", async () => {
   const assignments = [{ event_kind: "meeting", event_ref: "m1", builtin_type: null, type_id: "ty2" }];
 
   resetSeriesReady();
-  resetFeedFunction();
+  resetAvailability();
   const tables = fakeDb({
     deliverables: [
       { ...task, deadline_id: "d2", deliverable_stages: [inside, outside] },
@@ -394,7 +395,7 @@ test("the function's rows make the same items as the tables'", async () => {
   const ctx = { ownerId: "c1", role: "counselor" as const, caseload: ["s1", "s2"] };
   const before = await buildCalendarFeed({ ...ctx, db: tables.db }, q);
 
-  resetFeedFunction();
+  resetAvailability();
   const fn = functionDb({
     // The stage before the window is only a flag here: the title still says which stage it is.
     tasks: [{ ...task, other_stages: true }, { ...alone, other_stages: false }, { ...single, other_stages: false }],
@@ -414,7 +415,7 @@ test("the function's rows make the same items as the tables'", async () => {
 });
 
 test("a missing function is remembered for a while, any other failure is not a reason to read the tables", async () => {
-  resetFeedFunction();
+  resetAvailability();
   let asked = 0;
   const base = fakeDb();
   const db = { from: (base.db as unknown as { from: unknown }).from, rpc: async () => (asked++, noFunction()) } as never;
@@ -422,8 +423,14 @@ test("a missing function is remembered for a while, any other failure is not a r
   await buildCalendarFeed(ctx, q);
   await buildCalendarFeed(ctx, q);
   assert.equal(asked, 1);
-  resetFeedFunction();
-  const down = { from: () => assert.fail("read the tables"), rpc: async () => ({ data: null, error: { code: "57014", message: "timeout" } }) } as never;
+  resetAvailability();
+  // Out of time: the tables are read instead, and the function is asked again next time.
+  let slow = 0;
+  const late = { from: (base.db as unknown as { from: unknown }).from, rpc: async () => (slow++, { data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } }) } as never;
+  await buildCalendarFeed({ ...ctx, db: late }, q);
+  await buildCalendarFeed({ ...ctx, db: late }, q);
+  assert.equal(slow, 2);
+  const down = { from: () => assert.fail("read the tables"), rpc: async () => ({ data: null, error: { code: "XX000", message: "broken" } }) } as never;
   await assert.rejects(buildCalendarFeed({ db: down, ownerId: "s1", role: "student" }, q), /Database error/);
-  resetFeedFunction();
+  resetAvailability();
 });

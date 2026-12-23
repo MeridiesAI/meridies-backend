@@ -33,7 +33,8 @@ import { badRequest, fromPostgrest, notFound, unavailable } from "../lib/errors.
 import { hasAnthropic } from "../env.js";
 import { runWebResearch } from "../lib/anthropic.js";
 import { DISCOVERY_MODEL, DISCOVERY_SYSTEM, LOOKUPS_PER_USER_PER_DAY, blockedDomains, discoverForCollege, lookUpSoon, needsLookup } from "../lib/eventsDiscovery.js";
-import { COLLEGE_WITH_MEDIA, collegeRefOf, hubEventOf, ifAvailable, savedCalendarItems } from "../lib/eventReads.js";
+import { COLLEGE_WITH_MEDIA, collegeRefOf, hubEventOf, savedCalendarItems } from "../lib/eventReads.js";
+import { ifAvailable } from "../lib/ifAvailable.js";
 import { collegesOnLists, rankColleges, type ListRow } from "../lib/rosterColleges.js";
 import { serviceClient } from "../lib/supabase.js";
 import { requireRole } from "../lib/guards.js";

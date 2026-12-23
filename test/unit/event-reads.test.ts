@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { collegeRefOf, hubEventOf, ifAvailable, resetEventReads, savedCalendarItems } from "../../src/lib/eventReads.js";
+import { collegeRefOf, hubEventOf, savedCalendarItems } from "../../src/lib/eventReads.js";
+import { ifAvailable, resetAvailability } from "../../src/lib/ifAvailable.js";
 import { rankSimilar, toProfile } from "../../src/lib/similarColleges.js";
 
-beforeEach(resetEventReads);
+beforeEach(resetAvailability);
 
 const listing = (over: Record<string, unknown> = {}) => ({
   id: "e1", name: "Campus tour", kind: "campus-tour", host: "Cornell", start_date: "2027-01-10", end_date: null, start_time: "10:00:00",
@@ -60,7 +61,7 @@ test("a read the database can't do yet is null for a minute, then asked again; a
   assert.equal(await ifAvailable("x", missing, 60_000), null);
   assert.equal(asked, 1);
   assert.deepEqual(await ifAvailable("x", async () => ({ data: [1], error: null }), 61_001), [1]);
-  await assert.rejects(ifAvailable("y", async () => ({ data: null, error: { code: "57014", message: "late" } })), /Database error/);
+  await assert.rejects(ifAvailable("y", async () => ({ data: null, error: { code: "XX000", message: "broken" } })), /Database error/);
 });
 
 test("a stats row ranks the same whichever read it came from", () => {
