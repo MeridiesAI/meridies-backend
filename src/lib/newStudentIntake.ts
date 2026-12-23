@@ -88,6 +88,45 @@ export type IntakeItem = {
   axis: { verdict: "accepted" | "needs-fix"; note: string; findings: string[]; values: HandInValueRead[] | null } | null;
 };
 
+/** A request item before its status is worked out, with the task's own. */
+export type IntakeTaskItem = Omit<IntakeItem, "status"> & { taskStatus: string };
+
+/**
+ * One request's item from its task, the files handed in on it (`deliverable_documents` rows with their document) and
+ * AxIS's latest read (a `deliverable_tracker_latest` row). `academics` is the student's record, which a value copied
+ * off a file is set beside.
+ */
+export function toIntakeItem(task: Row, documents: Row[], check: Row | null, academics: Row | null): IntakeTaskItem {
+  let axis: IntakeItem["axis"] = null;
+  if (check && check.source === "ai") {
+    const values = storedValues(check.extracted_values);
+    axis = {
+      verdict: check.verdict === "on-track" ? "accepted" : "needs-fix",
+      note: String(check.note ?? ""),
+      findings: Array.isArray(check.findings) ? (check.findings as string[]) : [],
+      values: values ? withCurrent(values, academics) : null,
+    };
+  }
+  return {
+    requestId: String(task.intake_request_id),
+    taskId: String(task.id),
+    taskStatus: String(task.status),
+    answer: (task.intake_answer as string | null) ?? null,
+    sentBackNote: (task.sent_back_note as string | null) ?? null,
+    files: documents.map((d) => {
+      const doc = (d.document ?? {}) as Row;
+      return {
+        documentId: String(d.document_id),
+        filename: String(doc.title ?? doc.filename ?? "File"),
+        bucket: (doc.bucket as string | null) ?? null,
+        storagePath: (doc.storage_path as string | null) ?? null,
+        externalWebUrl: (doc.external_web_url as string | null) ?? null,
+      };
+    }),
+    axis,
+  };
+}
+
 /**
  * The task side of each invitation's requests, keyed invitation → request id.
  * Runs on the caller's client: a counselor sees their own students' tasks.
@@ -95,8 +134,8 @@ export type IntakeItem = {
 export async function intakeItemsByInvitation(
   request: FastifyRequest,
   invitationIds: string[]
-): Promise<Map<string, Map<string, Omit<IntakeItem, "status"> & { taskStatus: string }>>> {
-  const out = new Map<string, Map<string, Omit<IntakeItem, "status"> & { taskStatus: string }>>();
+): Promise<Map<string, Map<string, IntakeTaskItem>>> {
+  const out = new Map<string, Map<string, IntakeTaskItem>>();
   if (invitationIds.length === 0) return out;
 
   const { data: tasks, error } = await request.db
@@ -107,8 +146,9 @@ export async function intakeItemsByInvitation(
   const rows = (tasks ?? []) as Row[];
   const ids = rows.map((t) => String(t.id));
 
-  const files = new Map<string, IntakeFile[]>();
-  const verdicts = new Map<string, IntakeItem["axis"]>();
+  const documents = new Map<string, Row[]>();
+  const checkOf = new Map<string, Row>();
+  let academics = new Map<string, Row>();
   if (ids.length) {
     const [docs, checks] = await Promise.all([
       request.db
@@ -125,42 +165,23 @@ export async function intakeItemsByInvitation(
     if (docs.error) throw fromPostgrest(docs.error);
     if (checks.error) throw fromPostgrest(checks.error);
     for (const d of (docs.data ?? []) as unknown as Row[]) {
-      const doc = (d.document ?? {}) as Row;
       const key = String(d.deliverable_id);
-      if (!files.has(key)) files.set(key, []);
-      files.get(key)!.push({
-        documentId: String(d.document_id),
-        filename: String(doc.title ?? doc.filename ?? "File"),
-        bucket: (doc.bucket as string | null) ?? null,
-        storagePath: (doc.storage_path as string | null) ?? null,
-        externalWebUrl: (doc.external_web_url as string | null) ?? null,
-      });
+      documents.set(key, [...(documents.get(key) ?? []), d]);
     }
-    const academics = await academicsFor(request.db, (checks.data ?? []) as Row[]);
-    for (const c of (checks.data ?? []) as Row[]) {
-      if (c.source !== "ai") continue;
-      const values = storedValues(c.extracted_values);
-      verdicts.set(String(c.deliverable_id), {
-        verdict: c.verdict === "on-track" ? "accepted" : "needs-fix",
-        note: String(c.note ?? ""),
-        findings: Array.isArray(c.findings) ? (c.findings as string[]) : [],
-        values: values ? withCurrent(values, academics.get(String(c.student_id)) ?? null) : null,
-      });
-    }
+    for (const c of (checks.data ?? []) as Row[]) checkOf.set(String(c.deliverable_id), c);
+    academics = await academicsFor(request.db, (checks.data ?? []) as Row[]);
   }
 
   for (const t of rows) {
     const inv = String(t.intake_invitation_id);
     if (!out.has(inv)) out.set(inv, new Map());
-    out.get(inv)!.set(String(t.intake_request_id), {
-      requestId: String(t.intake_request_id),
-      taskId: String(t.id),
-      taskStatus: String(t.status),
-      answer: (t.intake_answer as string | null) ?? null,
-      sentBackNote: (t.sent_back_note as string | null) ?? null,
-      files: files.get(String(t.id)) ?? [],
-      axis: verdicts.get(String(t.id)) ?? null,
-    });
+    const check = checkOf.get(String(t.id)) ?? null;
+    out
+      .get(inv)!
+      .set(
+        String(t.intake_request_id),
+        toIntakeItem(t, documents.get(String(t.id)) ?? [], check, check ? (academics.get(String(check.student_id)) ?? null) : null)
+      );
   }
   return out;
 }

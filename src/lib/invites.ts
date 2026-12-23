@@ -265,13 +265,18 @@ export async function importDataByInvitation(
     .not("import_data", "is", null);
   if (error) return out;
   for (const r of (data ?? []) as unknown as { id: string; import_data: unknown }[]) {
-    const d = r.import_data;
-    if (!d || typeof d !== "object" || Array.isArray(d)) continue;
-    const clean: Record<string, string> = {};
-    for (const [k, v] of Object.entries(d as Record<string, unknown>)) if (typeof v === "string") clean[k] = v;
-    if (Object.keys(clean).length > 0) out.set(r.id, clean);
+    const clean = toImportData(r.import_data);
+    if (clean) out.set(r.id, clean);
   }
   return out;
+}
+
+/** A stored `import_data` as the card shows it: its text values, or null when it holds none. */
+export function toImportData(d: unknown): Record<string, string> | null {
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(d as Record<string, unknown>)) if (typeof v === "string") clean[k] = v;
+  return Object.keys(clean).length > 0 ? clean : null;
 }
 
 /**

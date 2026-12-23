@@ -107,7 +107,7 @@ export async function emailStagedHold(request: FastifyRequest): Promise<void> {
     ]);
     const to = (counselor?.email as string | null) ?? null;
     if (!to) return;
-    const fileNames = ((docs ?? []) as Row[]).map((d) => holdLabel(d.title) ?? holdLabel(d.filename) ?? "A file");
+    const fileNames = ((docs ?? []) as Row[]).map(heldFileName);
     const info = inv.info as Record<string, unknown> | null;
     const words = stagedHoldWords({
       invitedEmail: String(inv.email ?? ""),
@@ -140,6 +140,10 @@ export async function emailStagedHold(request: FastifyRequest): Promise<void> {
   }
 }
 
+/** A held file's name on the card and in the email. */
+export const heldFileName = (d: { title?: unknown; filename?: unknown }): string =>
+  holdLabel(d.title) ?? holdLabel(d.filename) ?? "A file";
+
 export type HeldStaging = { joinedEmail: string | null; heldFiles: string[] };
 
 /**
@@ -171,7 +175,7 @@ export async function heldStagingByInvitation(
   for (const d of (docs.data ?? []) as Row[]) {
     const entry = out.get(String(d.invitation_id));
     if (entry && entry.heldFiles.length < HELD_FILES_SHOWN) {
-      entry.heldFiles.push(holdLabel(d.title) ?? holdLabel(d.filename) ?? "A file");
+      entry.heldFiles.push(heldFileName(d));
     }
   }
   if (profiles.error) request.log.warn({ code: profiles.error.code }, "joined accounts unreadable");

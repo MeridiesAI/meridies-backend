@@ -10,29 +10,23 @@
 
 import { UNDER_AGE_MESSAGE } from "../lib/age.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { hasAnswers } from "../lib/studentSetup.js";
 import { z } from "zod";
 import { badRequest, conflict, fromPostgrest, HttpError, notFound } from "../lib/errors.js";
 import { requireRole } from "../lib/guards.js";
-import { acceptedStudentOnRoster, canConfirm, intakeItemsByInvitation, itemStatus, markWaived, sendItemBack } from "../lib/newStudentIntake.js";
+import { acceptedStudentOnRoster, canConfirm, markWaived, sendItemBack } from "../lib/newStudentIntake.js";
 import {
   INVITATION_COLUMNS,
   MISSING_COLUMN,
   addressStatuses,
   createInvitation,
-  importDataByInvitation,
-  infoCountsByInvitation,
-  heldInvitationIds,
   toInvitationDetail,
-  type ReferredBy,
 } from "../lib/invites.js";
+import { listBuilding, listInvitations } from "../lib/counselorInvitations.js";
 import { draftInfoPatchSchema, draftInfoView, draftValueProblem, splitDraftPatch } from "../lib/invitationInfo.js";
 import { matchHighSchool } from "../lib/studentPage.js";
-import { invitationDeliveries } from "../lib/inviteDelivery.js";
 import {
   INVITATION_DOCUMENT_COLUMNS,
   MAX_STAGED_PER_INVITATION,
-  documentCountsByInvitation,
   invitationDocumentBody,
   requireInvitationDocuments,
   stagedPathOk,
@@ -42,7 +36,7 @@ import { assertPathClaimable, removeDeletedDocumentObject } from "../lib/documen
 import { DOCUMENTS_BUCKET, isActiveContentFile, isSafeStoragePath } from "../lib/storagePath.js";
 import { enforceQuota, limit } from "../lib/limits.js";
 import { anonClient } from "../lib/supabase.js";
-import { emailStagedHold, heldStagingByInvitation } from "../lib/stagedHoldNotice.js";
+import { emailStagedHold } from "../lib/stagedHoldNotice.js";
 import { toInvitation, toMeridiesUser } from "../lib/serialize.js";
 import { hasAnthropic } from "../env.js";
 import { runStructured } from "../lib/anthropic.js";
@@ -240,36 +234,6 @@ const bulkSchema = z
   })
   .strict();
 
-/**
- * Where each student stands on the wizard's Profile step: answered, skipped, or
- * not yet. Read on the counselor's client; a student it can't read is null.
- */
-async function profileInfo(
-  request: FastifyRequest,
-  studentIds: string[]
-): Promise<Map<string, { status: "not-started" | "skipped" | "completed"; name: string | null }>> {
-  const out = new Map<string, { status: "not-started" | "skipped" | "completed"; name: string | null }>();
-  if (studentIds.length === 0) return out;
-  const { data, error } = await request.db
-    .from("profiles")
-    .select("id, full_name, skipped:profile->profileSkipped, answers:profile->intakeAnswers")
-    .in("id", studentIds);
-  if (error) {
-    request.log.warn({ code: error.code }, "profile status unreadable");
-    return out;
-  }
-  for (const p of data ?? []) {
-    const row = p as Record<string, unknown>;
-    out.set(String(row.id), {
-      status: hasAnswers(row.answers) ? "completed" : row.skipped === true ? "skipped" : "not-started",
-      // The name the student signed up with: the one they and the roster see. The
-      // invitation's `full_name` is only what the counselor typed before they joined.
-      name: typeof row.full_name === "string" && row.full_name.trim() ? row.full_name.trim() : null,
-    });
-  }
-  return out;
-}
-
 const ALREADY_JOINED = "That student has already joined your practice.";
 const QUOTA_MESSAGE = "You've sent a lot of invitations today. Try again tomorrow.";
 
@@ -326,26 +290,7 @@ export default async function inviteRoutes(app: FastifyInstance) {
   app.get(
     "/",
     { preHandler: [app.authenticate, requireRole("counselor"), limit("invites:list", 120, 60)] },
-    async (request) => {
-      const { data, error } = await request.db
-        .from("invitations")
-        .select(
-          `${INVITATION_COLUMNS}, accepted_by_profile:profiles!invitations_accepted_by_fkey(full_name)`
-        )
-        .eq("counselor_id", request.auth.userId)
-        .order("created_at", { ascending: false })
-        .limit(200);
-      if (error) throw fromPostgrest(error);
-
-      const rows = (data ?? []) as unknown as Record<string, unknown>[];
-      const ids = rows.map((r) => String(r.id));
-      const [referredBy, deliveries] = await Promise.all([referralsFor(request, ids), invitationDeliveries(request, ids)]);
-      return rows.map((row) => ({
-        ...toInvitationDetail(row, referredBy.get(String(row.id)) ?? null),
-        // The invite email's latest status (B5); null when none is on record.
-        delivery: deliveries.get(String(row.id)) ?? null,
-      }));
-    }
+    async (request) => listInvitations(request)
   );
 
   /**
@@ -358,92 +303,7 @@ export default async function inviteRoutes(app: FastifyInstance) {
   app.get(
     "/building",
     { preHandler: [app.authenticate, requireRole("counselor"), limit("invites:building", 120, 60)] },
-    async (request) => {
-      const { data, error } = await request.db
-        .from("invitations")
-        .select(INVITATION_COLUMNS)
-        .eq("counselor_id", request.auth.userId)
-        .in("source", ["intake", "single", "mass"])
-        .eq("audience", "student")
-        .is("dismissed_at", null)
-        .is("confirmed_at", null)
-        .in("status", ["pending", "accepted"])
-        .order("created_at", { ascending: false })
-        .limit(100);
-      if (error) throw fromPostgrest(error);
-      const rows = (data ?? []) as unknown as Record<string, unknown>[];
-      const [items, deliveries, infoCounts] = await Promise.all([
-        intakeItemsByInvitation(
-          request,
-          rows.filter((r) => r.status === "accepted").map((r) => String(r.id))
-        ),
-        invitationDeliveries(request, rows.map((r) => String(r.id))),
-        infoCountsByInvitation(request, rows.map((r) => String(r.id))),
-      ]);
-
-      const profileById = await profileInfo(
-        request,
-        rows.map((r) => (r.accepted_by ? String(r.accepted_by) : "")).filter(Boolean)
-      );
-
-      const imported = await importDataByInvitation(request, rows.map((r) => String(r.id)));
-      const held = await heldInvitationIds(
-        request,
-        rows.filter((r) => r.status === "accepted").map((r) => String(r.id))
-      );
-      const documentCounts = await documentCountsByInvitation(
-        request,
-        rows.filter((r) => r.status === "pending" || held.has(String(r.id))).map((r) => String(r.id))
-      );
-      const heldStaging = await heldStagingByInvitation(
-        request,
-        rows
-          .filter((r) => held.has(String(r.id)))
-          .map((r) => ({ id: String(r.id), acceptedBy: r.accepted_by ? String(r.accepted_by) : null }))
-      );
-
-      return rows.map((r) => {
-        const detail = toInvitationDetail(r);
-        const byRequest = items.get(detail.id);
-        const profile = r.accepted_by ? profileById.get(String(r.accepted_by)) : undefined;
-        return {
-          ...detail,
-          // Once they have joined, their own name wins over the one typed on the invitation.
-          acceptedByName: profile?.name ?? detail.acceptedByName,
-          // The CSV columns this student came in with; null for anyone else.
-          importData: imported.get(detail.id) ?? null,
-          studentId: r.accepted_by ? String(r.accepted_by) : null,
-          // Files staged for a student who hasn't joined yet; 0 once they have (they are in the student's folder),
-          // unless they are held (below).
-          documentCount: documentCounts.get(detail.id) ?? 0,
-          // Someone other than the invited address's own account joined, so the staged files and details were not
-          // filed (20261216000007). Confirming the student files them; until then they stay with the invitation.
-          stagedHeld: held.has(detail.id),
-          // While held: the joined account's sign-in email (to set beside the invited `email`) and the held files'
-          // names, so the counselor can decide before Confirm (20261217000002). Null / [] otherwise.
-          joinedEmail: heldStaging.get(detail.id)?.joinedEmail ?? null,
-          heldFiles: heldStaging.get(detail.id)?.heldFiles ?? [],
-          // What the counselor has filled in for them so far. Absent (not 0) while the column is missing:
-          // the app reads its presence as "this API takes draft details".
-          ...(infoCounts ? { infoCount: infoCounts.get(detail.id) ?? 0 } : {}),
-          profileStatus: profile?.status ?? null,
-          delivery: deliveries.get(detail.id) ?? null,
-          intakeItems: detail.intakeRequests.map((q) => {
-            const item = byRequest?.get(q.id) ?? null;
-            return {
-              requestId: q.id,
-              taskId: item?.taskId ?? null,
-              status: itemStatus(item ? { status: item.taskStatus, sentBackNote: item.sentBackNote } : null, q.provided),
-              answer: item?.answer ?? null,
-              sentBackNote: item?.sentBackNote ?? null,
-              files: item?.files ?? [],
-              axis: item?.axis ?? null,
-            };
-          }),
-          canConfirm: canConfirm({ status: detail.status, requests: detail.intakeRequests }),
-        };
-      });
-    }
+    async (request) => listBuilding(request)
   );
 
   /** Why a draft or document write is refused, or null while the invitation is still pending. */
@@ -970,28 +830,4 @@ export default async function inviteRoutes(app: FastifyInstance) {
       return toMeridiesUser(profile as never, { counselorName });
     }
   );
-}
-
-/** Which invitations a referral became, for the "Referred by" column. */
-async function referralsFor(
-  request: FastifyRequest,
-  invitationIds: string[]
-): Promise<Map<string, ReferredBy>> {
-  const out = new Map<string, ReferredBy>();
-  if (invitationIds.length === 0) return out;
-  const { data, error } = await request.db
-    .from("referrals")
-    .select("id, invitation_id, from_student_id, from_student:profiles!referrals_from_student_id_fkey(full_name)")
-    .eq("counselor_id", request.auth.userId)
-    .in("invitation_id", invitationIds);
-  if (error) throw fromPostgrest(error);
-  for (const r of (data ?? []) as unknown as Record<string, unknown>[]) {
-    const from = r.from_student as { full_name?: string | null } | null;
-    out.set(String(r.invitation_id), {
-      referralId: String(r.id),
-      fromStudentId: String(r.from_student_id),
-      fromStudentName: from?.full_name ?? null,
-    });
-  }
-  return out;
 }
