@@ -289,7 +289,7 @@ client for the subscribed feed, where no RLS would hold it to the counselor's st
 
 **A page's rows in one call** (`lib/oneCallRead.ts`, `20261223100001`). A roster-wide read names its students in the
 URL, which PostgREST refuses past a few hundred, and stops at `max_rows` without saying so. The Overview's reads each
-have a SQL function that returns the raw rows as one `json` value: `overview_student_summaries()`,
+have a SQL function that returns the raw rows as one `json` value: `overview_student_summaries(part)` (three parts, asked for at once),
 `counselor_roster(archived)`, `counselor_invitations()`, `building_invitations()`, `past_student_sources(limit)`. They
 are SECURITY INVOKER and start from `auth.uid()`'s own rows, so RLS decides exactly what it did; the rules about what a
 row means stay in TypeScript (`lib/studentSummaries.ts`, `lib/counselorRoster.ts`, `lib/counselorInvitations.ts`,

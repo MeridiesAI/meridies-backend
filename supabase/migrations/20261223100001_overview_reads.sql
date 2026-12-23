@@ -1,15 +1,15 @@
--- The counselor Overview's reads, one database call each.
+-- The counselor Overview's reads, one round trip each.
 --
 -- Each function answers one route with the raw rows it needs, as one JSON value. The route kept asking PostgREST
 -- for the same rows table by table, naming every student in the URL: past a few hundred students the URL was
 -- refused (GET /overview/student-summaries answered 500 at 400), past 1,000 rows a table was cut short without a
 -- word (`max_rows`), and each read that needed another's ids was one more round trip.
 --
---   overview_student_summaries()  GET /overview/student-summaries
---   counselor_roster(archived)    GET /students
---   counselor_invitations()       GET /invites
---   building_invitations()        GET /invites/building
---   past_student_sources(limit)   GET /alumni/analysis
+--   overview_student_summaries(part)  GET /overview/student-summaries
+--   counselor_roster(archived)        GET /students
+--   counselor_invitations()           GET /invites
+--   building_invitations()            GET /invites/building
+--   past_student_sources(limit)       GET /alumni/analysis
 --
 -- All are SECURITY INVOKER: every row passes the caller's own row level security, exactly as it did when the API
 -- read the tables, and each starts from rows that are the caller's (`auth.uid()`), so nothing about another practice
@@ -24,7 +24,12 @@
 -- 1. Overview's student cards
 -- ---------------------------------------------------------------------------
 
-create or replace function public.overview_student_summaries()
+-- In three parts the API asks for at once. Nearly all the time goes to the policies, which are asked about every row,
+-- and one call runs on one core: each part is about a third of the rows, so they share the work out side by side.
+--   record    class year, academics, visible polygon axes
+--   work      activities, awards, essays, recommendation tasks, the next meeting
+--   schools   the college list, the number planned, scholarships, award letters
+create or replace function public.overview_student_summaries(p_part text)
 returns json
 language sql
 stable
@@ -39,69 +44,74 @@ as $$
       and p.archived_at is null
     limit 2000
   )
-  select coalesce(json_agg(json_build_object(
-    'id', r.id,
-    'grad_year', r.grad_year,
-    'academics', (
-      select json_build_object(
-        'gpa_weighted', a.gpa_weighted, 'gpa_unweighted', a.gpa_unweighted, 'gpa_scale', a.gpa_scale,
-        'sat_superscore', a.sat_superscore, 'act_composite', a.act_composite, 'rigor_context', a.rigor_context,
-        'rigor_count', a.rigor_count, 'class_rank', a.class_rank, 'class_rank_value', a.class_rank_value)
-      from public.student_academics a
-      where a.student_id = r.id),
-    'axes', (
-      select json_agg(json_build_object(
-        'id', x.id, 'key', x.key, 'label', x.label, 'description', x.description, 'max_score', x.max_score,
-        'auto_score', x.auto_score, 'manual_score', x.manual_score, 'ai_score', x.ai_score, 'score', x.score,
-        'note', x.note, 'source', x.source, 'sort_order', x.sort_order) order by x.sort_order, x.key)
-      from public.student_polygon_axes x
-      where x.student_id = r.id and not x.hidden),
-    'activities', (select count(*) from public.activities v where v.student_id = r.id),
-    'awards', (select count(*) from public.awards w where w.student_id = r.id),
-    'essays', (
-      select json_agg(e.status order by e.sort_order, e.created_at, e.id)
-      from public.essays e
-      where e.student_id = r.id),
-    'colleges', (
-      select json_agg(json_build_object('name', c.name, 'status', c.status) order by c.sort_order, c.id)
-      from public.student_colleges c
-      where c.student_id = r.id),
-    'recommendations', (
-      select json_agg(d.status)
-      from public.deliverables d
-      where d.student_id = r.id and d.kind = 'recommendation'),
-    -- Only the next one, so a weekly series is one row checked, not a year of them.
-    'meeting', (
-      select json_build_object('id', m.id, 'title', m.title, 'starts_at', m.starts_at, 'mode', m.mode)
-      from public.meetings m
-      where m.student_id = r.id and m.status = 'scheduled' and m.starts_at >= now()
-      order by m.starts_at
-      limit 1),
-    'scholarships', (
-      select json_agg(json_build_object(
-        'name', s.name, 'status', s.status, 'amount_cents', s.amount_cents, 'awarded_cents', s.awarded_cents,
-        'deadline', s.deadline) order by s.created_at, s.id)
-      from public.scholarship_matches s
-      where s.student_id = r.id),
-    'colleges_planned', (
-      select pd.colleges_planned from public.student_personal_details pd where pd.student_id = r.id),
-    'letters', (
-      select json_agg(json_build_object(
-        'school_name', l.school_name,
-        'scholarships_cents', l.scholarships_cents,
-        'award_letter_items', (
-          select json_agg(json_build_object('label', i.label, 'category', i.category, 'amount_cents', i.amount_cents)
-                          order by i.sort_order, i.id)
-          from public.award_letter_items i
-          where i.award_letter_id = l.id)) order by l.created_at, l.id)
-      from public.award_letters l
-      where l.student_id = r.id)
-  )), '[]'::json)
+  select coalesce(json_agg(case p_part
+    when 'record' then json_build_object(
+      'id', r.id,
+      'grad_year', r.grad_year,
+      'academics', (
+        select json_build_object(
+          'gpa_weighted', a.gpa_weighted, 'gpa_unweighted', a.gpa_unweighted, 'gpa_scale', a.gpa_scale,
+          'sat_superscore', a.sat_superscore, 'act_composite', a.act_composite, 'rigor_context', a.rigor_context,
+          'rigor_count', a.rigor_count, 'class_rank', a.class_rank, 'class_rank_value', a.class_rank_value)
+        from public.student_academics a
+        where a.student_id = r.id),
+      'axes', (
+        select json_agg(json_build_object(
+          'id', x.id, 'key', x.key, 'label', x.label, 'description', x.description, 'max_score', x.max_score,
+          'auto_score', x.auto_score, 'manual_score', x.manual_score, 'ai_score', x.ai_score, 'score', x.score,
+          'note', x.note, 'source', x.source, 'sort_order', x.sort_order) order by x.sort_order, x.key)
+        from public.student_polygon_axes x
+        where x.student_id = r.id and not x.hidden))
+    when 'work' then json_build_object(
+      'id', r.id,
+      'activities', (select count(*) from public.activities v where v.student_id = r.id),
+      'awards', (select count(*) from public.awards w where w.student_id = r.id),
+      'essays', (
+        select json_agg(e.status order by e.sort_order, e.created_at, e.id)
+        from public.essays e
+        where e.student_id = r.id),
+      'recommendations', (
+        select json_agg(d.status)
+        from public.deliverables d
+        where d.student_id = r.id and d.kind = 'recommendation'),
+      -- Only the next one, so a weekly series is one row checked, not a year of them.
+      'meeting', (
+        select json_build_object('id', m.id, 'title', m.title, 'starts_at', m.starts_at, 'mode', m.mode)
+        from public.meetings m
+        where m.student_id = r.id and m.status = 'scheduled' and m.starts_at >= now()
+        order by m.starts_at
+        limit 1))
+    when 'schools' then json_build_object(
+      'id', r.id,
+      'colleges', (
+        select json_agg(json_build_object('name', c.name, 'status', c.status) order by c.sort_order, c.id)
+        from public.student_colleges c
+        where c.student_id = r.id),
+      'colleges_planned', (
+        select pd.colleges_planned from public.student_personal_details pd where pd.student_id = r.id),
+      'scholarships', (
+        select json_agg(json_build_object(
+          'name', s.name, 'status', s.status, 'amount_cents', s.amount_cents, 'awarded_cents', s.awarded_cents,
+          'deadline', s.deadline) order by s.created_at, s.id)
+        from public.scholarship_matches s
+        where s.student_id = r.id),
+      'letters', (
+        select json_agg(json_build_object(
+          'school_name', l.school_name,
+          'scholarships_cents', l.scholarships_cents,
+          'award_letter_items', (
+            select json_agg(json_build_object('label', i.label, 'category', i.category, 'amount_cents', i.amount_cents)
+                            order by i.sort_order, i.id)
+            from public.award_letter_items i
+            where i.award_letter_id = l.id)) order by l.created_at, l.id)
+        from public.award_letters l
+        where l.student_id = r.id))
+  end), '[]'::json)
   from roster r
 $$;
 
-comment on function public.overview_student_summaries() is
-  'GET /overview/student-summaries: the caller''s active students, each with the raw rows its Overview card is made of. SECURITY INVOKER: reads as the caller.';
+comment on function public.overview_student_summaries(text) is
+  'GET /overview/student-summaries: the caller''s active students, each with a third of the raw rows its Overview card is made of (record, work or schools). SECURITY INVOKER: reads as the caller.';
 
 -- ---------------------------------------------------------------------------
 -- 2. The roster
@@ -348,12 +358,12 @@ comment on function public.past_student_sources(integer) is
 -- 5. Who may call them: a signed-in caller, who gets their own rows
 -- ---------------------------------------------------------------------------
 
-revoke all on function public.overview_student_summaries() from public, anon;
+revoke all on function public.overview_student_summaries(text) from public, anon;
 revoke all on function public.counselor_roster(boolean) from public, anon;
 revoke all on function public.counselor_invitations() from public, anon;
 revoke all on function public.building_invitations() from public, anon;
 revoke all on function public.past_student_sources(integer) from public, anon;
-grant execute on function public.overview_student_summaries() to authenticated;
+grant execute on function public.overview_student_summaries(text) to authenticated;
 grant execute on function public.counselor_roster(boolean) to authenticated;
 grant execute on function public.counselor_invitations() to authenticated;
 grant execute on function public.building_invitations() to authenticated;

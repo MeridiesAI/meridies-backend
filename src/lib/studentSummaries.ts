@@ -1,9 +1,9 @@
 /**
  * The Overview's student cards: the rows behind each one, and the card they make (`GET /overview/student-summaries`).
  *
- * The rows come from one database call (`overview_student_summaries()`, 20261223100001) or, before that migration,
- * from the tables. Both answer the same shape, `SummarySource`, and every rule about what a row means is in
- * `toStudentSummary`, so the two can't disagree.
+ * The rows come from `overview_student_summaries(part)` (20261223100001), its three parts asked for at once, or, before
+ * that migration, from the tables. Both answer the same shape, `SummarySource`, and every rule about what a row means
+ * is in `toStudentSummary`, so the two can't disagree.
  */
 
 import type { FastifyRequest } from "fastify";
@@ -42,9 +42,38 @@ const AWARD_LIST_CAP = 25;
 const num = (v: unknown): number | null =>
   v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
 
+/** What the function answers in one call; `record` comes first because it holds the class year. */
+const PARTS = ["record", "work", "schools"] as const;
+type SummaryPart = Partial<SummarySource> & { id: string };
+
+const BLANK: Omit<SummarySource, "id"> = {
+  grad_year: null,
+  academics: null,
+  axes: null,
+  activities: 0,
+  awards: 0,
+  essays: null,
+  colleges: null,
+  recommendations: null,
+  meeting: null,
+  scholarships: null,
+  colleges_planned: null,
+  letters: null,
+};
+
+/** One student from their parts. Someone added between two of the calls is blank where a part missed them. */
+export function joinParts([first, ...rest]: SummaryPart[][]): SummarySource[] {
+  const others = rest.map((part) => new Map(part.map((s) => [s.id, s])));
+  return first.map((s) => Object.assign({ ...BLANK }, s, ...others.map((part) => part.get(s.id))));
+}
+
 /** The caller's active students with everything their cards are made of. */
 export async function loadSummarySources(request: FastifyRequest): Promise<SummarySource[]> {
-  return (await oneCallRead<SummarySource[]>(request, "overview_student_summaries")) ?? (await sourcesFromTables(request));
+  const parts = await Promise.all(
+    PARTS.map((p_part) => oneCallRead<SummaryPart[]>(request, "overview_student_summaries", { p_part }))
+  );
+  const read = parts.filter((p): p is SummaryPart[] => p !== null);
+  return read.length === PARTS.length ? joinParts(read) : sourcesFromTables(request);
 }
 
 /** The same rows read table by table: ids in slices, every page, so a large roster is neither refused nor cut short. */

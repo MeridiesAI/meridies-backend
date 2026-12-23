@@ -1,7 +1,7 @@
 // lib/studentSummaries.ts: the Overview card made from one student's raw rows (GET /overview/student-summaries).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { toStudentSummary, type SummarySource } from "../../src/lib/studentSummaries.js";
+import { joinParts, toStudentSummary, type SummarySource } from "../../src/lib/studentSummaries.js";
 
 const TODAY = "2026-12-23";
 const blank: SummarySource = {
@@ -126,4 +126,17 @@ test("at most 25 awards of each kind", () => {
   assert.equal(awards.won[0].cents, 30);
   assert.equal(awards.bySchool.length, 25);
   assert.equal(wonCents, 465);
+});
+
+test("a student's parts are put together by id, whatever order each part came in", () => {
+  const [a, b, late] = joinParts([
+    [{ id: "a", grad_year: "2027" }, { id: "b", grad_year: null }, { id: "late", grad_year: "2028" }],
+    [{ id: "b", activities: 2, essays: ["final"] }, { id: "a", activities: 1, essays: null }],
+    [{ id: "a", colleges_planned: 4 }, { id: "gone", colleges_planned: 9 }, { id: "b", colleges: [{ name: "X", status: "submitted" }] }],
+  ]);
+  assert.deepEqual(a, { ...blank, id: "a", grad_year: "2027", activities: 1, colleges_planned: 4 });
+  assert.deepEqual(b, { ...blank, id: "b", activities: 2, essays: ["final"], colleges: [{ name: "X", status: "submitted" }] });
+  // Joined the roster between two of the calls: a card of blanks, not a crash.
+  assert.deepEqual(late, { ...blank, id: "late", grad_year: "2028" });
+  assert.deepEqual(joinParts([[], [], []]), []);
 });
