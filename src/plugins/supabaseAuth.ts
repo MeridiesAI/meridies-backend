@@ -3,8 +3,8 @@
  *
  * This project signs access tokens asymmetrically (ES256), so tokens are
  * verified locally against the project's JWKS — no round trip to the auth
- * server on every request. `jose` caches and re-fetches the key set on
- * rotation by itself.
+ * server on every request (lib/bearer.ts, which the rate limiter asks first).
+ * `jose` caches and re-fetches the key set on rotation by itself.
  *
  * After verification the request carries:
  *   request.auth    - { userId, email, token }
@@ -31,10 +31,11 @@
  * (lib/authFaults.ts), because the app signs a person out on a 401.
  */
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import fp from "fastify-plugin";
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
-import { authProfileCacheMs, env } from "../env.js";
+import { authProfileCacheMs } from "../env.js";
 import { readMark } from "../lib/axis/ops/trash.js";
+import { bearer, verifiedClaims, type VerifiedClaims } from "../lib/bearer.js";
 import { userClient } from "../lib/supabase.js";
 import { blockedAsParent, blockedAsPending } from "../lib/access.js";
 import { authUnavailable, isTokenFault, isTokenRejectedByDatabase } from "../lib/authFaults.js";
@@ -43,9 +44,6 @@ import { accountPending, HttpError, parentAccount, unauthorized } from "../lib/e
 import { hasVerifiedFactor, isMfaRejectedByDatabase, MFA_FACTOR_CACHE_MS, MFA_REQUIRED, MfaGate, type FactorLookup } from "../lib/mfaGate.js";
 import { ProfileCache } from "../lib/profileCache.js";
 import type { AuthProfile } from "../lib/serialize.js";
-
-const ISSUER = `${env.SUPABASE_URL}/auth/v1`;
-const JWKS = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`));
 
 const profiles = new ProfileCache<AuthProfile>({ ttlMs: authProfileCacheMs });
 
@@ -77,6 +75,28 @@ export function evictProfile(userId: string): void {
   profiles.evict(userId);
 }
 
+/** The caller's own row, read as themselves. Without the `profile` jsonb (loadProfileBlob reads it where needed). */
+async function readProfile(db: SupabaseClient, userId: string): Promise<AuthProfile | null> {
+  const { data, error } = await db
+    .from("profiles")
+    .select(
+      "id, full_name, email, role, role_confirmed, onboarding_step, onboarding_complete, " +
+        "counselor_id, firm_id, avatar_url, phone, timezone, title, headline, hometown, " +
+        "high_school, grad_year, counselor_approved_at, last_active_at"
+    )
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw new ProfileReadFailed(error);
+  return data as unknown as AuthProfile | null;
+}
+
+/**
+ * Whether a failed read says something about the token that made it, not about the caller's row: requests share a
+ * read, and one of theirs may have come with another session's token (password only, or just expired).
+ */
+const refusedToken = (err: unknown) =>
+  err instanceof ProfileReadFailed && (isMfaRejectedByDatabase(err.error) || isTokenRejectedByDatabase(err.error));
+
 const isRead = (method: string) => method === "GET" || method === "HEAD";
 
 /** A profile read PostgREST answered with an error, carried out of the cache with that error. */
@@ -89,13 +109,6 @@ class ProfileReadFailed extends Error {
   }
 }
 
-function bearer(header: string | undefined): string | null {
-  if (!header) return null;
-  const [scheme, value] = header.split(" ");
-  if (!value || scheme.toLowerCase() !== "bearer") return null;
-  return value.trim() || null;
-}
-
 export default fp(async (app) => {
   // Declared up front so V8 keeps one hidden class for every request.
   app.decorateRequest("auth", null as never);
@@ -106,13 +119,9 @@ export default fp(async (app) => {
     const token = bearer(request.headers.authorization);
     if (!token) throw unauthorized("Missing bearer token");
 
-    let payload: JWTPayload;
+    let payload: VerifiedClaims;
     try {
-      ({ payload } = await jwtVerify(token, JWKS, {
-        issuer: ISSUER,
-        // Supabase stamps "authenticated" as the audience for signed-in users.
-        audience: "authenticated",
-      }));
+      payload = await verifiedClaims(token);
     } catch (err) {
       if (!isTokenFault(err)) {
         // The key set couldn't be fetched: nothing was learned about the token.
@@ -136,9 +145,24 @@ export default fp(async (app) => {
     // let no request that follows reuse what was read before the change.
     if (!isRead(request.method)) profiles.evict(userId);
 
+    // The role lives in the database, not the token — a token minted before a
+    // role change would otherwise keep its old permissions. Keyed by the
+    // token's verified subject, never by anything the client sent.
+    //
+    // Asked at the same time as the two-step question below, not after it: both are a trip to Supabase, and a
+    // person coming back to the app after a minute waited for one and then the other before their page began to load.
+    const db = request.db;
+    let ownRead = false;
+    const profileRead = profiles.get(userId, () => {
+      ownRead = true;
+      return readProfile(db, userId);
+    });
+    // Looked at below, once the verdict is in; until then a failure is not an unhandled one.
+    profileRead.catch(() => {});
+
     // Two-step login (bug sweep 2026-11-28, P1): a password-only (aal1) token of a user with a verified factor opens
-    // nothing. Asked BEFORE the profile read: the database refuses that token too (20261215000002's pre-request
-    // check), and a refused profile read would otherwise read as "session expired" instead of "enter your code".
+    // nothing. Its verdict comes BEFORE the profile read's: the database refuses that token too (20261215000002's
+    // pre-request check), and a refused profile read would otherwise read as "session expired" instead of "enter your code".
     let verdict;
     try {
       verdict = await mfa.check(userId, token, { aal: payload.aal });
@@ -149,24 +173,11 @@ export default fp(async (app) => {
     if (verdict === "bad_token") throw unauthorized("Your session has expired. Sign in again.");
     if (verdict === "mfa_required") throw mfaRequired();
 
-    // The role lives in the database, not the token — a token minted before a
-    // role change would otherwise keep its old permissions. Keyed by the
-    // token's verified subject, never by anything the client sent.
-    const db = request.db;
     let profile: AuthProfile | null;
     try {
-      profile = await profiles.get(userId, async () => {
-        const { data, error } = await db
-          .from("profiles")
-          .select(
-            "id, full_name, email, role, role_confirmed, onboarding_step, onboarding_complete, " +
-              "counselor_id, firm_id, avatar_url, phone, timezone, title, headline, hometown, " +
-              "high_school, grad_year, counselor_approved_at, last_active_at"
-          )
-          .eq("id", userId)
-          .maybeSingle();
-        if (error) throw new ProfileReadFailed(error);
-        return data as unknown as AuthProfile | null;
+      profile = await profileRead.catch((err: unknown) => {
+        if (ownRead || !refusedToken(err)) throw err;
+        return readProfile(db, userId);
       });
     } catch (err) {
       const cause = err instanceof ProfileReadFailed ? err.error : err;

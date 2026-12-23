@@ -14,11 +14,13 @@
  * Every client's requests carry a deadline (`withRequestTimeout`): supabase-js
  * uses a bare `fetch`, so one stalled PostgREST connection used to hold a
  * request, and every request behind the same profile read, with nothing to
- * cut it off.
+ * cut it off. They share one set of connections, kept open between requests
+ * (lib/keepAlive.ts); a connection carries nobody's identity, each request does.
  */
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { env } from "../env.js";
+import { keepAliveAgent } from "./keepAlive.js";
 
 /** How long one PostgREST, RPC, Auth or Storage-metadata call may take. */
 export const SUPABASE_TIMEOUT_MS = 30_000;
@@ -70,8 +72,11 @@ export function withRequestTimeout(base: typeof fetch, ms: number = SUPABASE_TIM
   };
 }
 
+const agent = keepAliveAgent();
+
 // Looked up at call time, so a test that replaces globalThis.fetch is still seen.
-const timedFetch = withRequestTimeout((input, init) => fetch(input, init));
+// `dispatcher` is undici's own option, which TypeScript's RequestInit doesn't know.
+const timedFetch = withRequestTimeout((input, init) => fetch(input, agent ? ({ ...init, dispatcher: agent } as RequestInit) : init));
 
 const common = {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
