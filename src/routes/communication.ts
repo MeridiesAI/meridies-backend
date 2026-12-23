@@ -123,34 +123,22 @@ function toMessage(r: Row) {
  * reads those back (counselor RLS on message_deliveries) rather than calling
  * a row delivered the provider never confirmed. Never fatal.
  */
-async function liveAttemptStatus(
-  request: FastifyRequest,
-  rows: Row[],
-  /** Delivery rows already read with the messages: only the ones missing from them are asked for. */
-  known: Row[] = []
-): Promise<Map<string, InviteDelivery>> {
-  const out = deliveriesById(known);
-  const have = new Set(known.map((d) => String(d.id)));
+async function liveAttemptStatus(request: FastifyRequest, rows: Row[]): Promise<Map<string, InviteDelivery>> {
   const ids = rows
     .flatMap((r) => (Array.isArray(r.attempts) ? (r.attempts as Row[]) : []))
     .map((a) => (typeof a.deliveryId === "string" ? a.deliveryId : null))
-    .filter((id): id is string => id !== null && !have.has(id));
-  if (ids.length === 0) return out;
+    .filter((id): id is string => id !== null);
+  if (ids.length === 0) return new Map();
   const { data, error } = await request.db
     .from("message_deliveries")
     .select("id, status, channel, error, sent_at, delivered_at, created_at")
     .in("id", ids.slice(0, 500));
   if (error) {
     request.log.warn({ code: error.code }, "message delivery status unreadable");
-    return out;
+    return new Map();
   }
-  for (const [id, d] of deliveriesById((data ?? []) as Row[])) out.set(id, d);
-  return out;
-}
-
-function deliveriesById(rows: Row[]): Map<string, InviteDelivery> {
   const out = new Map<string, InviteDelivery>();
-  for (const d of rows) {
+  for (const d of (data ?? []) as Row[]) {
     const mapped = toInviteDelivery(d);
     if (mapped) out.set(String(d.id), mapped);
   }
@@ -185,20 +173,12 @@ async function composerStudent(
   return { pref, family, contact, facts, familyLanguage, languageSuggestion, visibility };
 }
 
-/** The composer's messages with the delivery rows their attempts point at, in one trip (lib/studentReads.ts). */
+/** Their delivery rows are a second query, asked only for messages that went out: `message_deliveries` is slow to plan. */
 const MESSAGES_READ: StudentRead = {
   name: "composer-messages",
-  select: [
-    ofStudent("messages", "student_messages"),
-    ofStudent("deliveries", "message_deliveries", "id, status, channel, error, sent_at, delivered_at, created_at"),
-  ].join(", "),
+  select: ofStudent("messages", "student_messages"),
   shape: (q) =>
-    q
-      .order("created_at", { referencedTable: "messages", ascending: false })
-      .limit(100, { referencedTable: "messages" })
-      .eq("deliveries.template", "student-message")
-      .order("created_at", { referencedTable: "deliveries", ascending: false })
-      .limit(500, { referencedTable: "deliveries" }),
+    q.order("created_at", { referencedTable: "messages", ascending: false }).limit(100, { referencedTable: "messages" }),
 };
 
 const REPLIES_READ: StudentRead = {
@@ -622,15 +602,15 @@ export default async function communicationRoutes(app: FastifyInstance) {
     { preHandler: [...counselorOnly, limit("communication:messages", 240, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
-      const answer = async (rows: Row[], known?: Row[]) => {
-        const live = await liveAttemptStatus(request, rows, known);
+      const answer = async (rows: Row[]) => {
+        const live = await liveAttemptStatus(request, rows);
         return rows.map((r) => {
           const m = toMessage(r);
           return { ...m, attempts: m.attempts.map((a) => withLiveStatus(a, live)) };
         });
       };
       const row = await readViewableStudent(request, id, MESSAGES_READ);
-      if (row) return answer(many(row.messages), many(row.deliveries));
+      if (row) return answer(many(row.messages));
 
       const student = await resolveStudentId(request, id, "view");
       const { data, error } = await request.db
