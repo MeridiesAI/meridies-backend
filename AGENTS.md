@@ -38,6 +38,7 @@ src/
 │   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261215000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
 │   ├── guards.ts          # requireRole, assertCanView/EditStudent, resolveStudentId
+│   ├── studentReads.ts    # one student's data in one trip, the view check in the same answer. See below
 │   ├── collection.ts      # generates the student-scoped CRUD routes
 │   ├── classRank.ts       # weighted GPA -> percentile, or null. See below
 │   ├── polygonHistory.ts  # buckets the recorded axis history; never invents one
@@ -286,6 +287,19 @@ The calendar feed does not take that fallback: `buildCalendarFeed({ db, ownerId,
 whole caseload for a counselor's whole calendar (`fullCaseloadStudentIds(db, counselorId)`, read page by page, never
 null), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4, in flight per build), because it also runs on the service
 client for the subscribed feed, where no RLS would hold it to the counselor's students.
+
+**One student's page is one trip (`lib/studentReads.ts`).** Every round trip a read waits on costs the student page a
+network hop, so a GET about one student reads their `profiles` row with the tables that hang off it embedded (one
+PostgREST query on `request.db`, RLS on every table) instead of check, wait, read, wait. `readViewableStudent(request,
+studentInQuestion(request, id), read)` returns that row **only when the row itself settles the view check** (the student,
+or their primary counselor: `settlesViewAccess` in `lib/guards.ts`). `null` never means "refused": it means run the
+separate path below it, which starts with `assertCanViewStudent` / `resolveStudentId` as ever and words the 403 or 404.
+So keep both paths when you add to one: the separate one also answers a collaborator, a failed query and a database
+without a newer table or column (remembered for 60 seconds). Embed by constraint (`ofStudent(alias, table)`, that is
+`table!table_student_id_fkey`): most of these tables reference `profiles` twice. The counselor is
+`counselor:counselor_id(...)`; `profiles!counselor_id` would be the other direction, the roster. Writes keep checking
+first (`"edit"`). Don't embed a list whose order between equal `sort_order`s matters and wasn't the list's own: the essay
+prompts are a second query for that reason (`promptRows` in `routes/application.ts`).
 
 ### Schema
 

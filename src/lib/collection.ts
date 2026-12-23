@@ -178,7 +178,7 @@ export function registerCollection<T extends ZodTypeAny>(
       filters.push([filter.column, value.data as string]);
     }
     const row = await readViewableStudent(request, about, {
-      name: `${path}:list`,
+      name: `list:${table}`,
       select: ofStudent("rows", table),
       shape: (q) =>
         filters
@@ -193,7 +193,7 @@ export function registerCollection<T extends ZodTypeAny>(
   app.get(`/${path}`, { preHandler: [app.authenticate, limit(`${path}:list`, 300, 60)] }, async (request) => {
     const { studentId } = listQuery.parse(request.query);
     const rows = await listInOneTrip(request, studentId);
-    if (rows) return rows.map(toDto);
+    if (rows) return rows.map((row) => toDto(row));
 
     const student = await resolveStudentId(request, studentId, "view");
 
