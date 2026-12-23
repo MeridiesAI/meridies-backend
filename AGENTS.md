@@ -289,6 +289,17 @@ whole caseload for a counselor's whole calendar (`fullCaseloadStudentIds(db, cou
 null), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4, in flight per build), because it also runs on the service
 client for the subscribed feed, where no RLS would hold it to the counselor's students.
 
+**A page's rows in one call** (`lib/oneCallRead.ts`, `20261223100001`). A roster-wide read names its students in the
+URL, which PostgREST refuses past a few hundred, and stops at `max_rows` without saying so. The Overview's reads each
+have a SQL function that returns the raw rows as one `json` value: `overview_student_summaries(part)` (three parts, asked for at once),
+`counselor_roster(archived)`, `counselor_invitations()`, `building_invitations()`, `past_student_sources(limit)`. They
+are SECURITY INVOKER and start from `auth.uid()`'s own rows, so RLS decides exactly what it did; the rules about what a
+row means stay in TypeScript (`lib/studentSummaries.ts`, `lib/counselorRoster.ts`, `lib/counselorInvitations.ts`,
+`lib/pastStudents.ts`). `oneCallRead` answers null when the function is missing (remembered a minute) or fails (logged),
+and the route reads the tables instead with `readByStudent` / `readPages` (100 ids a slice, every page). **Both roads
+must return the same rows:** a column added to one of these answers goes in the function (a new migration) and in the
+table read. Deploy order: either; not in `REQUIRED_SCHEMA`.
+
 ### Schema
 
 `supabase/migrations/*.sql`, applied to the Supabase project. Every migration
@@ -2414,7 +2425,7 @@ and `requirements` (`[{ id, label, done }]`). "Applying to N" is `student_person
 `applying`, `results` and `scholarships` per student, and `recommendations` (`{ planned, done }`: the student's
 `deliverables` of kind `recommendation`, and how many are `complete`; the card's "Recs" stat, no migration, the app
 treats it as optional). `lib/resultsAvailability.ts` turns a missing column into
-`503 college_results_unavailable`; the summaries read the new columns separately so they degrade, never fail.
+`503 college_results_unavailable`; the summaries' table reads take the new columns separately so they degrade, never fail.
 `scholarships.awards` is what the Overview's per-student dropdown shows, and it is detail only (a failed read leaves it
 empty, never fails the page): `won` is the tracker's awarded rows by name (`{ name, cents }`; the tracker stores no
 school and no per-year figure, so neither is claimed) and `bySchool` is one row per award letter with a scholarship
@@ -2455,7 +2466,7 @@ counselor's own earlier date and is not the round's.
   and the curated summary fills as before; not in `REQUIRED_SCHEMA`. Tests: `test/unit/round-deadlines.test.ts`,
   `test/integration/round-deadlines.test.mjs`.
 
-### Past students (`GET /alumni/analysis`, no migration)
+### Past students (`GET /alumni/analysis`)
 
 A past student is an `alumni_records` row (Close cycle writes one per senior). `GET /alumni/analysis` (counselor,
 `limit("alumni:analysis", 30, 60)`, `request.db`) answers `{ students, truncated }` in one read: per alum `gradYear`,
@@ -2464,8 +2475,8 @@ scale), `sat` (superscore), `act`, `activities: { count, top }` (first 3 by `sor
 organization), `schools` (`{ name, collegeId, result, round, decisionDate }`: the college list's statuses in the app's
 words, `submitted` as `result: null`; an `admission_outcomes` row fills a school the list doesn't have, matched by
 college id or name, `admitted` read as `accepted`/`enrolled`) and `enrolled` (the alum record's institution, else the
-list's `enrolled` row). Scoped by `caseloadStudentIds` (unscoped under RLS past 250), at most 500 alumni
-(`truncated`), child tables read in 100-id slices paged under `max_rows`. Nothing is aggregated, so no small-number
+list's `enrolled` row). Scoped to the caseload (`past_student_sources`; the table reads use `caseloadStudentIds`,
+unscoped under RLS past 250), at most 500 alumni (`truncated`). Nothing is aggregated, so no small-number
 rule applies. Rules in `lib/pastStudents.ts`, tested by `test/unit/past-students.test.ts`.
 
 ### School-specific scholarships (`20261111000006`)

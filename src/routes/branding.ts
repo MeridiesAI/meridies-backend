@@ -105,8 +105,10 @@ export default async function brandingRoutes(app: FastifyInstance) {
 
   app.get("/", { preHandler: counselor }, async (request) => {
     const scope = brandingScope(request.profile);
-    const row = await readRow(request, scope);
-    const canEdit = scope.scope === "solo" || (await firmBrandingEditor(request, scope.id));
+    const [row, canEdit] = await Promise.all([
+      readRow(request, scope),
+      scope.scope === "solo" || firmBrandingEditor(request, scope.id),
+    ]);
     return toBrandingDto(scope, canEdit, row);
   });
 

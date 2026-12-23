@@ -13,6 +13,7 @@ import { badRequest, forbidden, fromPostgrest, notFound } from "../lib/errors.js
 import { assertCanEditStudent, assertCanViewStudent, canArchive, requireRole } from "../lib/guards.js";
 import { rosterLastActive } from "../lib/inactivity.js";
 import { limit } from "../lib/limits.js";
+import { loadRoster } from "../lib/counselorRoster.js";
 import { isProfileTooLarge, MAX_PROFILE_BYTES, mergeProfile, profileBytes } from "../lib/profileSize.js";
 import { signAvatarUrls } from "../lib/studentAvatar.js";
 import { serviceClient } from "../lib/supabase.js";
@@ -33,9 +34,6 @@ import {
 
 const idParam = z.object({ id: z.string().uuid("Not a valid student id") });
 
-const ROSTER_COLUMNS =
-  "id, full_name, email, role, onboarding_step, onboarding_complete, counselor_id, avatar_url, timezone, title, headline, hometown, high_school, grad_year, profile, counselor_approved_at, archived_at, last_active_at" as const;
-
 const patchStudentSchema = z
   .object({
     headline: z.string().trim().max(300),
@@ -52,56 +50,16 @@ export default async function studentRoutes(app: FastifyInstance) {
   /** The counselor's roster, each with their next open deadline. `?archived=true` lists the archived ones instead (to restore one). */
   app.get("/", { preHandler: [app.authenticate, requireRole("counselor"), limit("students:list", 120, 60)] }, async (request) => {
     const { archived } = z.object({ archived: z.enum(["true", "false"]).optional() }).parse(request.query ?? {});
-    // Named columns, not `*`: only what the roster card needs. The profile blob
-    // stays because the app draws from its keys here (the strength shape,
-    // AxIS's panel, search); it is bounded on every write
-    // (lib/profileSize.ts, and 20261024000081 in the database), like every
-    // other text column below.
-    let query = request.db.from("profiles").select(ROSTER_COLUMNS).eq("counselor_id", request.auth.userId);
-    query = archived === "true" ? query.not("archived_at", "is", null) : query.is("archived_at", null);
-    const { data: students, error } = await query.order("full_name");
-
-    if (error) throw fromPostgrest(error);
-    const rows = students ?? [];
-    if (rows.length === 0) return [];
-
-    const ids = rows.map((r) => r.id as string);
-
-    // One query for every roster member's open deadlines, then pick the
-    // earliest per student in memory — N+1 across a 60-student roster is the
-    // difference between a snappy dashboard and a spinner. The counselor's own
-    // read on each student (where they have overruled what the work implies)
-    // is fetched alongside, because the sidebar renders it.
+    const rows = await loadRoster(request, archived === "true");
     // Photos: one signing batch, only for the rows this counselor's own RLS query just returned.
-    const [{ data: deadlines }, { data: overrides }, avatars] = await Promise.all([
-      request.db
-        .from("deadlines")
-        .select("*")
-        .in("student_id", ids)
-        .eq("done", false)
-        .order("due_date", { ascending: true, nullsFirst: false }),
-      request.db.from("student_status_overrides").select("*").in("student_id", ids),
-      signAvatarUrls(serviceClient(), rows),
-    ]);
-
-    const next = new Map<string, unknown>();
-    for (const d of deadlines ?? []) {
-      const sid = d.student_id as string;
-      if (!next.has(sid)) next.set(sid, toDeadline(d as never));
-    }
-
-    const status = new Map<string, unknown>();
-    for (const o of overrides ?? []) {
-      status.set(o.student_id as string, toStudentStatus(o as never));
-    }
-
-    return rows.map((row) => ({
+    const avatars = await signAvatarUrls(serviceClient(), rows);
+    return rows.map(({ next_deadline, status_override, ...row }) => ({
       ...toMeridiesUser(row as never, {
         counselorName: request.profile.full_name,
-        avatarUrl: avatars.get(row.id as string) ?? null,
+        avatarUrl: avatars.get(row.id) ?? null,
       }),
-      nextDeadline: next.get(row.id as string) ?? null,
-      counselorStatus: status.get(row.id as string) ?? null,
+      nextDeadline: next_deadline ? toDeadline(next_deadline) : null,
+      counselorStatus: status_override ? toStudentStatus(status_override) : null,
       lastActiveAt: rosterLastActive(row as never),
     }));
   });
