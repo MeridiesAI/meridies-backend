@@ -1,12 +1,16 @@
 -- The student's Events tab in one read (speed work, routes/myEvents.ts).
 --
---   public.my_events_rows(since) -> json
+--   public.my_events_rows(since, also) -> json
 --
 -- GET /me/events asked for seven things one after the other (listings, the student's list, typed names, the listed
 -- colleges' figures, the candidates like them, photos and logos, then the colleges again). This answers all but the
 -- last in one round trip: the upcoming listings a student may see with their college, photo, logo and the caller's
--- save; the caller's own list, each typed name matched to a college; those colleges' pages, offerings and figures; and
--- the candidates to pick similar colleges from. Which candidates are picked stays in lib/similarColleges.ts.
+-- save; the caller's own list; those colleges' pages, offerings and figures; and the candidates to pick similar colleges
+-- from. Which candidates are picked stays in lib/similarColleges.ts.
+--
+-- A college the student typed by hand has no id. The route matches those names (lib/rosterColleges.ts) and, when that
+-- finds a college the list doesn't already hold, asks once more with it in `also`. It isn't matched here because
+-- match_college_names takes seconds a name.
 --
 -- WHOSE ROWS. SECURITY INVOKER: RLS decides every row, and "me" is auth.uid(), never an argument. The rest is the
 -- shared college catalog. The filters are the ones the route used, on the same tables.
@@ -14,7 +18,7 @@
 -- Deploy order: either. Until this is applied the route reads as before (PGRST202, asked again after a minute).
 -- Additive, idempotent, not in REQUIRED_SCHEMA.
 
-create or replace function public.my_events_rows(p_since date)
+create or replace function public.my_events_rows(p_since date, p_also uuid[] default '{}')
 returns json
 language plpgsql
 stable
@@ -24,8 +28,6 @@ set plan_cache_mode = 'force_custom_plan'
 as $$
 declare
   v_me constant uuid := (select auth.uid());
-  v_typed text[];
-  v_matches json := '[]'::json;
   v_list json;
   v_mine uuid[];
   v_events json;
@@ -68,22 +70,13 @@ begin
     limit 500
   ) x;
 
-  select coalesce(json_agg(json_build_object('college_id', l.college_id, 'name', l.name)), '[]'::json),
-         -- (No DISTINCT here: it would sort the rows the other aggregates read, and so the list. Repeats do no harm.)
-         coalesce(array_agg(l.name) filter (where l.college_id is null and l.name <> ''), '{}'),
-         coalesce(array_agg(l.college_id) filter (where l.college_id is not null), '{}')
-    into v_list, v_typed, v_mine
+  select coalesce(json_agg(json_build_object('student_id', v_me, 'college_id', l.college_id, 'name', l.name)), '[]'::json),
+         -- (No DISTINCT here: it would sort the rows the other aggregate reads, and so the list. Repeats do no harm.)
+         coalesce(array_agg(l.college_id) filter (where l.college_id is not null), '{}') || coalesce(p_also, '{}')
+    into v_list, v_mine
   from (
     select c.college_id, c.name from public.student_colleges c where c.student_id = v_me limit 5000
   ) l;
-
-  -- A name typed by hand counts as the college it spells (the rule every roster read uses).
-  if cardinality(v_typed) > 0 then
-    select coalesce(json_agg(json_build_object('name', m.name, 'college_id', m.college_id)), '[]'::json),
-           v_mine || coalesce(array_agg(m.college_id) filter (where m.college_id is not null), '{}')
-      into v_matches, v_mine
-    from public.match_college_names(v_typed[1:500]) m;
-  end if;
 
   select coalesce(json_agg(row_to_json(x)), '[]'::json) into v_colleges
   from (
@@ -134,7 +127,6 @@ begin
   return json_build_object(
     'events', v_events,
     'list', v_list,
-    'matches', v_matches,
     'colleges', v_colleges,
     'offerings', v_offerings,
     'stats', v_stats,
@@ -143,8 +135,8 @@ begin
 end;
 $$;
 
-comment on function public.my_events_rows(date) is
+comment on function public.my_events_rows(date, uuid[]) is
   'The rows GET /me/events is built from, for the signed-in student (auth.uid()). SECURITY INVOKER: RLS decides every row.';
 
-revoke all on function public.my_events_rows(date) from public, anon;
-grant execute on function public.my_events_rows(date) to authenticated;
+revoke all on function public.my_events_rows(date, uuid[]) from public, anon;
+grant execute on function public.my_events_rows(date, uuid[]) to authenticated;

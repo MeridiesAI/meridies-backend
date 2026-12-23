@@ -7,7 +7,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { fromPostgrest, notFound } from "../lib/errors.js";
-import { resolveStudentId } from "../lib/guards.js";
+import { caseloadStudentIds, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { toDeadline } from "../lib/serialize.js";
 
@@ -63,9 +63,12 @@ export default async function deadlineRoutes(app: FastifyInstance) {
     if (query.studentId || request.profile.role === "student") {
       const student = await resolveStudentId(request, query.studentId, "view");
       builder = builder.eq("student_id", student);
+    } else {
+      // The whole roster. RLS scopes it already; naming the students keeps
+      // Postgres from checking every practice's rows to find them.
+      const caseload = await caseloadStudentIds(request);
+      if (caseload) builder = builder.in("student_id", caseload);
     }
-    // Otherwise: no student filter. RLS already scopes a counselor to their own
-    // roster, so this is the whole-roster view rather than an open query.
 
     if (query.includeDone !== "true") builder = builder.eq("done", false);
 

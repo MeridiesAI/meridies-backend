@@ -37,7 +37,7 @@ import {
   type HubEvent,
   type SavedState,
 } from "../lib/eventsHub.js";
-import { collegesOnLists, listRowsFor } from "../lib/rosterColleges.js";
+import { collegesOnLists, listRowsFor, type ListRow } from "../lib/rosterColleges.js";
 import { LOOKUPS_PER_USER_PER_DAY, cleanSchedule, lookUpSoon, needsLookup, type DiscoveryCollege } from "../lib/eventsDiscovery.js";
 import { COLLEGE_WITH_MEDIA, collegeRefOf, hubEventOf, savedCalendarItems } from "../lib/eventReads.js";
 import { ifAvailable } from "../lib/ifAvailable.js";
@@ -127,29 +127,27 @@ async function startLookups(request: FastifyRequest, mine: LookupRow[], similar:
   return allowed ? lookUpSoon(wanted, request.log) : [];
 }
 
-/** The listed ids, a typed name counting as the college it was matched to (lib/rosterColleges.ts collegesOnLists). */
-function listedIds(list: Row[], matches: Row[]): Set<string> {
-  const byName = new Map<string, string>();
-  for (const m of matches) if (m.college_id) byName.set(String(m.name).toLowerCase(), String(m.college_id));
-  const out = new Set<string>();
-  for (const r of list) {
-    const id = (r.college_id as string | null) ?? byName.get(String(r.name ?? "").toLowerCase()) ?? null;
-    if (id) out.add(id);
-  }
-  return out;
-}
-
 const SIMILAR_MAX = 6;
 
 /**
  * `public.my_events_rows` (20261223200002) answers everything but the similar colleges' own rows, which wait on the
- * ranking (lib/similarColleges.ts): two steps in all. Null until the function is there.
+ * ranking (lib/similarColleges.ts): two steps, three when the student typed a college's name. Null until the function
+ * is there.
  */
 async function readAtOnce(request: FastifyRequest): Promise<MyEventsRead | null> {
-  const rows = await ifAvailable<Record<string, Row[]>>("my_events_rows", () => request.db.rpc("my_events_rows", { p_since: sinceDate() }));
+  const since = sinceDate();
+  const ask = (also: string[]) =>
+    ifAvailable<Record<string, Row[]>>("my_events_rows", () => request.db.rpc("my_events_rows", { p_since: since, p_also: also }));
+  let rows = await ask([]);
   if (!rows) return null;
   const me = request.auth.userId;
-  const mine = listedIds(rows.list!, rows.matches!);
+  // A name the student typed counts as the college it spells; one the list doesn't already hold is asked for too.
+  const list = rows.list as ListRow[];
+  const mine = new Set((await collegesOnLists(request.db, list)).keys());
+  const listed = new Set(list.map((r) => r.college_id));
+  const typed = [...mine].filter((id) => !listed.has(id));
+  if (typed.length) rows = await ask(typed);
+  if (!rows) return null;
   const candidates = new Map(rows.candidates!.map((r) => [String(r.college_id), r]));
   const similarIds = rankSimilar(rows.stats!.map((r) => toProfile(r)), rows.candidates!.map((r) => toProfile(r)), SIMILAR_MAX).map(
     ({ id, similarTo }) => ({ id, similarTo })

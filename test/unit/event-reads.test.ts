@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
+import Fastify from "fastify";
 import { collegeRefOf, hubEventOf, savedCalendarItems } from "../../src/lib/eventReads.js";
 import { ifAvailable, resetAvailability } from "../../src/lib/ifAvailable.js";
 import { rankSimilar, toProfile } from "../../src/lib/similarColleges.js";
+import myEventRoutes from "../../src/routes/myEvents.js";
 
 beforeEach(resetAvailability);
 
@@ -69,4 +71,77 @@ test("a stats row ranks the same whichever read it came from", () => {
   assert.deepEqual(listed[0], { id: "a", admitRate: 0.1, satMid: 1450, control: "private" });
   const near = toProfile({ college_id: "b", admit_rate: 0.12, sat_total_25: 1400, sat_total_75: 1500, control: "private" });
   assert.deepEqual(rankSimilar(listed, [near], 6).map((x) => [x.id, x.similarTo]), [["b", "a"]]);
+});
+
+// ---- GET /me/events over my_events_rows (20261223200002) ----
+
+const ME = "00000000-0000-4000-8000-000000000001";
+
+function studentApp(rpc: (name: string, args: Record<string, unknown>) => Promise<unknown>, details: unknown[] = []) {
+  const tables: string[] = [];
+  const from = (table: string) => {
+    tables.push(table);
+    const b: Record<string, unknown> = {};
+    for (const m of ["select", "eq", "gte", "lte", "is", "not", "or", "order", "limit"]) b[m] = () => b;
+    b.in = async () => ({ data: details, error: null });
+    return b;
+  };
+  const app = Fastify();
+  app.decorateRequest("auth", null as never);
+  app.decorateRequest("db", null as never);
+  app.decorateRequest("profile", null as never);
+  app.decorate("authenticate", (async (request: Record<string, unknown>) => {
+    request.auth = { userId: ME };
+    request.profile = { role: "student" };
+    request.db = { from, rpc };
+  }) as never);
+  app.register(myEventRoutes, { prefix: "/me/events" });
+  return { app, tables };
+}
+
+const fresh = new Date().toISOString();
+const collegeRow = (id: string, name: string) => ({ id, slug: name.toLowerCase(), name, aka: [], website: null, visit_url: `https://${id}.edu/visit`, visit_url_checked_at: fresh, photo: null, logo: null });
+const eventRows = (over: Record<string, unknown>) => ({ events: [], list: [], colleges: [], offerings: [], stats: [], candidates: [], ...over });
+
+test("a college the student typed is matched, asked for, and shown like a listed one", async () => {
+  const asked: unknown[] = [];
+  const { app } = studentApp(async (name, args) => {
+    if (name === "match_college_names") return { data: [{ name: "MIT", college_id: "c2" }], error: null };
+    asked.push(args.p_also);
+    const colleges = [collegeRow("c1", "Alpha"), ...((args.p_also as string[]).includes("c2") ? [collegeRow("c2", "Beta")] : [])];
+    return { data: eventRows({ list: [{ student_id: ME, college_id: "c1", name: "Alpha" }, { student_id: ME, college_id: null, name: "MIT" }], colleges }), error: null };
+  });
+  const body = (await app.inject({ url: "/me/events" })).json();
+  await app.close();
+  assert.deepEqual(asked, [[], ["c2"]]);
+  assert.equal(body.listedColleges, 2);
+  assert.deepEqual(body.visitPages.map((v: { college: { id: string } }) => v.college.id), ["c1", "c2"]);
+});
+
+test("with every college picked from the catalog it is one ask, then the similar colleges' own rows", async () => {
+  let asks = 0;
+  const stat = (college_id: string, admit_rate: number) => ({ college_id, admit_rate, sat_total_25: 1400, sat_total_75: 1500, control: "private" });
+  const similar = { ...collegeRow("c9", "Gamma"), offerings: [{ id: "o1", college_id: "c9", kind: "campus-tour", title: "Tour", schedule: null, url: "https://c9.edu/tour", checked_at: fresh }] };
+  const { app, tables } = studentApp(
+    async (name) => {
+      assert.equal(name, "my_events_rows");
+      asks++;
+      return {
+        data: eventRows({
+          list: [{ student_id: ME, college_id: "c1", name: "Alpha" }],
+          colleges: [collegeRow("c1", "Alpha")],
+          stats: [stat("c1", 0.1)],
+          candidates: [{ ...stat("c9", 0.12), name: "Gamma", website: "https://c9.edu", visit_url_checked_at: fresh }],
+        }),
+        error: null,
+      };
+    },
+    [similar]
+  );
+  const body = (await app.inject({ url: "/me/events" })).json();
+  await app.close();
+  assert.equal(asks, 1);
+  assert.deepEqual(tables, ["colleges"]);
+  assert.deepEqual(body.similar.map((s: { college: { id: string }; similarTo: { id: string }; offerings: unknown[] }) => [s.college.id, s.similarTo.id, s.offerings.length]), [["c9", "c1", 1]]);
+  assert.deepEqual(body.offerings, []);
 });
