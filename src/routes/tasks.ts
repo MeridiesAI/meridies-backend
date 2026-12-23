@@ -589,6 +589,8 @@ export default async function taskRoutes(app: FastifyInstance) {
 
     const { data, error } = await builder
       .order("due_date", { ascending: true, nullsFirst: false })
+      .order("created_at")
+      .order("id")
       .limit(500);
     if (error) throw fromPostgrest(error);
 

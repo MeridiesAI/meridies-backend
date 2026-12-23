@@ -1,7 +1,8 @@
 // lib/studentSummaries.ts: the Overview card made from one student's raw rows (GET /overview/student-summaries).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { joinParts, toStudentSummary, type SummarySource } from "../../src/lib/studentSummaries.js";
+import { AXIS_COLUMNS, toSources, toStudentSummary, type SummarySource } from "../../src/lib/studentSummaries.js";
 
 const TODAY = "2026-12-23";
 const blank: SummarySource = {
@@ -128,15 +129,41 @@ test("at most 25 awards of each kind", () => {
   assert.equal(wonCents, 465);
 });
 
-test("a student's parts are put together by id, whatever order each part came in", () => {
-  const [a, b, late] = joinParts([
-    [{ id: "a", grad_year: "2027" }, { id: "b", grad_year: null }, { id: "late", grad_year: "2028" }],
-    [{ id: "b", activities: 2, essays: ["final"] }, { id: "a", activities: 1, essays: null }],
-    [{ id: "a", colleges_planned: 4 }, { id: "gone", colleges_planned: 9 }, { id: "b", colleges: [{ name: "X", status: "submitted" }] }],
-  ]);
-  assert.deepEqual(a, { ...blank, id: "a", grad_year: "2027", activities: 1, colleges_planned: 4 });
-  assert.deepEqual(b, { ...blank, id: "b", activities: 2, essays: ["final"], colleges: [{ name: "X", status: "submitted" }] });
-  // Joined the roster between two of the calls: a card of blanks, not a crash.
-  assert.deepEqual(late, { ...blank, id: "late", grad_year: "2028" });
-  assert.deepEqual(joinParts([[], [], []]), []);
+test("each student gets their own rows, whichever tables hold any", () => {
+  const axis = ["x1", "rigor", "Rigor", null, 100, 40, null, 55.5, 55.5, "", "default", 3];
+  const [a, b, bare] = toSources({
+    students: [{ id: "a", grad_year: "2027" }, { id: "b", grad_year: null }, { id: "bare", grad_year: "2028" }],
+    academics: { b: { student_id: "b", gpa_weighted: 4.1 } },
+    axes: { a: [axis] },
+    activities: { b: 2, a: 1 },
+    awards: null,
+    essays: { b: ["final"] },
+    recommendations: null,
+    meetings: { a: { id: "m1" } },
+    colleges: { b: [["X", "submitted"], ["Y", "enrolled"]] },
+    colleges_planned: { a: 0 },
+    scholarships: null,
+    letters: { b: [{ school_name: "X" }] },
+  });
+  const axisRow = {
+    id: "x1", key: "rigor", label: "Rigor", description: null, max_score: 100, auto_score: 40, manual_score: null,
+    ai_score: 55.5, score: 55.5, note: "", source: "default", sort_order: 3,
+  };
+  assert.deepEqual(a, { ...blank, id: "a", grad_year: "2027", axes: [axisRow], activities: 1, meeting: { id: "m1" }, colleges_planned: 0 });
+  assert.deepEqual(b, {
+    ...blank,
+    id: "b",
+    academics: { student_id: "b", gpa_weighted: 4.1 },
+    activities: 2,
+    essays: ["final"],
+    colleges: [{ name: "X", status: "submitted" }, { name: "Y", status: "enrolled" }],
+    letters: [{ school_name: "X" }],
+  });
+  assert.deepEqual(bare, { ...blank, id: "bare", grad_year: "2028" });
+});
+
+test("the function writes an axis's values in the order they are read here", () => {
+  const sql = readFileSync(new URL("../../supabase/migrations/20261223100001_overview_reads.sql", import.meta.url), "utf8");
+  const values = /json_agg\(json_build_array\(([^)]*)\) order by x\.sort_order/.exec(sql)?.[1];
+  assert.deepEqual(values?.split(",").map((v) => v.trim().replace(/^x\./, "")), [...AXIS_COLUMNS]);
 });

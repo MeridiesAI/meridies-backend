@@ -322,10 +322,17 @@ in flight per build). Both ways feed one builder, so a change to what is read ha
 never an argument, the route builds the answer, and `ifAvailable` falls back to the older reads until the migration is in.
 In such a function, collect ids into arrays and compare with `= any(...)`: Postgres may run that before the RLS helpers,
 while a join can make it check every row of the other table.
+**Read a table once for everyone, not once per student.** The read policies on the tables in `20261223600002` compare
+`student_id` with a list of everyone the caller may see. Named beside your own `student_id = any(ids)`, both lists meet in
+the index once; in a subquery per student (`where x.student_id = r.id`) Postgres sorts that list again for every student
+(about 45 microseconds each at 400 students, per table). So group by student and key the answer by id, or test
+`id in (select ...)`. Per student is still right for "the first one only" on a table whose policy isn't that one list
+(`meetings`, or one that asks about each row).
 
 **A page's rows in one call** (`lib/oneCallRead.ts`, `20261223100001`). A roster-wide read names its students in the
 URL, which PostgREST refuses past a few hundred, and stops at `max_rows` without saying so. The Overview's reads each
-have a SQL function that returns the raw rows as one `json` value: `overview_student_summaries(part)` (three parts, asked for at once),
+have a SQL function that returns the raw rows as one `json` value: `overview_student_summaries()` (one object per table, keyed by
+student; axes and colleges come as arrays, in the order `lib/studentSummaries.ts` names),
 `counselor_roster(archived)`, `counselor_invitations()`, `building_invitations()`, `past_student_sources(limit)`. They
 are SECURITY INVOKER and start from `auth.uid()`'s own rows, so RLS decides exactly what it did; the rules about what a
 row means stay in TypeScript (`lib/studentSummaries.ts`, `lib/counselorRoster.ts`, `lib/counselorInvitations.ts`,

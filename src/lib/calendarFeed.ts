@@ -523,7 +523,7 @@ async function readFeedFunction(ctx: FeedContext, q: FeedQuery): Promise<FeedRow
   return {
     deadlines: rest.deadlines!,
     ownedDeadlines: rest.owned_deadlines as unknown as string[],
-    tasks: first.tasks!.map((r) => ({ ...r, deliverable_stages: stages.get(s(r.id)) ?? [] })),
+    tasks: first.tasks!.map((r) => Object.assign(r, { deliverable_stages: stages.get(s(r.id)) ?? [] })),
     meetings: rest.meetings!,
     practice: rest.practice!,
     eventTypes: rest.event_types!.map(toEventType),
@@ -736,7 +736,8 @@ export async function buildCalendarFeed(
   const { eventTypes, assignments } = rows;
 
   const moved = new Map(assignments.map((a) => [`${a.eventKind}:${a.eventRef}`, a.type]));
-  const typeOf = (kind: FeedKind, ref: string) => moved.get(`${kind}:${ref}`) ?? kind;
+  // Most calendars have nothing moved, and a year of them asks this thousands of times.
+  const typeOf = (kind: FeedKind, ref: string) => (moved.size === 0 ? kind : (moved.get(`${kind}:${ref}`) ?? kind));
 
   const items: CalendarFeedItem[] = [];
   const base = {
@@ -945,12 +946,13 @@ export async function buildCalendarFeed(
     });
   }
 
+  // Dates are all `YYYY-MM-DD`, so they compare as they are; only a title needs the language's own order.
   items.sort(
     (a, b) =>
-      a.date.localeCompare(b.date) ||
+      (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) ||
       Number(b.allDay) - Number(a.allDay) ||
-      (a.startsAt ?? "").localeCompare(b.startsAt ?? "") ||
-      a.title.localeCompare(b.title)
+      (a.startsAt === b.startsAt ? 0 : (a.startsAt ?? "").localeCompare(b.startsAt ?? "")) ||
+      (a.title === b.title ? 0 : a.title.localeCompare(b.title))
   );
 
   return { items, eventTypes, assignments };

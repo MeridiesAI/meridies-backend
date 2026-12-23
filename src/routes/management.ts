@@ -193,7 +193,9 @@ export default async function managementRoutes(app: FastifyInstance) {
     const byAssignee = new Map<string, Row[]>();
     for (const t of tasks) {
       const k = String(t.assignee_id);
-      byAssignee.set(k, [...(byAssignee.get(k) ?? []), t]);
+      const mine = byAssignee.get(k);
+      if (mine) mine.push(t);
+      else byAssignee.set(k, [t]);
     }
 
     return {

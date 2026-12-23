@@ -111,9 +111,10 @@ begin
       from (
         select d.id, d.student_id, d.title, d.status, d.due_date, d.instructions,
           -- A stage the window leaves out: the task still has stages (so its own due date isn't shown).
-          exists (
-            select 1 from public.deliverable_stages o
-            where o.deliverable_id = d.id and (o.due_date is null or o.due_date < $3 or o.due_date > $4)
+          -- (`in`, not a question per task: the caseload's stages are read once and each task looks itself up.)
+          d.id in (
+            select o.deliverable_id from public.deliverable_stages o
+            where o.student_id = any ($1) and (o.due_date is null or o.due_date < $3 or o.due_date > $4)
           ) as other_stages
         from public.deliverables d
         where d.student_id = any ($1)

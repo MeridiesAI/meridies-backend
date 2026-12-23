@@ -72,7 +72,8 @@ begin
          and (case when p_status is not null then d.status = p_status
                    when p_include_complete then true
                    else d.status <> 'complete' end)
-       order by d.due_date asc nulls last
+       -- Tasks due the same day oldest first, so which 500 a long list shows doesn't change from read to read.
+       order by d.due_date asc nulls last, d.created_at, d.id
        limit 500
     ) t;
 
@@ -81,8 +82,11 @@ begin
   end if;
 
   select json_agg(s order by s.sequence) into v_stages
-    from public.deliverable_stages s
-   where s.deliverable_id = any (v_ids);
+    from (
+      select x.id, x.deliverable_id, x.name, x.detail, x.due_date, x.sequence, x.done, x.done_at, x.deadline_id
+        from public.deliverable_stages x
+       where x.deliverable_id = any (v_ids)
+    ) s;
 
   select json_agg(x order by x.created_at, x.document_id) into v_documents
     from (

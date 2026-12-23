@@ -5,7 +5,7 @@
 -- refused (GET /overview/student-summaries answered 500 at 400), past 1,000 rows a table was cut short without a
 -- word (`max_rows`), and each read that needed another's ids was one more round trip.
 --
---   overview_student_summaries(part)  GET /overview/student-summaries
+--   overview_student_summaries()      GET /overview/student-summaries
 --   counselor_roster(archived)        GET /students
 --   counselor_invitations()           GET /invites
 --   building_invitations()            GET /invites/building
@@ -24,12 +24,17 @@
 -- 1. Overview's student cards
 -- ---------------------------------------------------------------------------
 
--- In three parts the API asks for at once. Nearly all the time goes to the policies, which are asked about every row,
--- and one call runs on one core: each part is about a third of the rows, so they share the work out side by side.
---   record    class year, academics, visible polygon axes
---   work      activities, awards, essays, recommendation tasks, the next meeting
---   schools   the college list, the number planned, scholarships, award letters
-create or replace function public.overview_student_summaries(p_part text)
+-- Each table is read once for the whole roster and grouped by student, never once per student: the read policies hold
+-- a list of everyone the caller may see (20261223600002), which Postgres sorts again for every lookup by student, so
+-- a subquery per student costs 400 sorts of 400 ids per table. Named together, the policy's list and the roster meet
+-- in the student_id index once, and an archived or shared student's rows aren't touched.
+--
+-- The answer is one object per table, keyed by student, and the API puts each card together. Joining them here would
+-- leave it to the planner, which takes both lists for a handful of ids, whether to run the reads once per student.
+--
+-- `axes` and `colleges` are most of the rows, so theirs are arrays: axes in the order of AXIS_COLUMNS, colleges as
+-- [name, status] (lib/studentSummaries.ts).
+create or replace function public.overview_student_summaries()
 returns json
 language sql
 stable
@@ -43,116 +48,163 @@ as $$
       and p.role = 'student'
       and p.archived_at is null
     limit 2000
-  )
-  select coalesce(json_agg(case p_part
-    when 'record' then json_build_object(
-      'id', r.id,
-      'grad_year', r.grad_year,
-      'academics', (
-        select json_build_object(
-          'gpa_weighted', a.gpa_weighted, 'gpa_unweighted', a.gpa_unweighted, 'gpa_scale', a.gpa_scale,
-          'sat_superscore', a.sat_superscore, 'act_composite', a.act_composite, 'rigor_context', a.rigor_context,
-          'rigor_count', a.rigor_count, 'class_rank', a.class_rank, 'class_rank_value', a.class_rank_value)
-        from public.student_academics a
-        where a.student_id = r.id),
-      'axes', (
-        select json_agg(json_build_object(
-          'id', x.id, 'key', x.key, 'label', x.label, 'description', x.description, 'max_score', x.max_score,
-          'auto_score', x.auto_score, 'manual_score', x.manual_score, 'ai_score', x.ai_score, 'score', x.score,
-          'note', x.note, 'source', x.source, 'sort_order', x.sort_order) order by x.sort_order, x.key)
+  ),
+  ids as materialized (select array(select r.id from roster r) as list)
+  select json_build_object(
+    'students', (select coalesce(json_agg(r), '[]'::json) from roster r),
+    'academics', (
+      select json_object_agg(a.student_id, a)
+      from (
+        select m.student_id, m.gpa_weighted, m.gpa_unweighted, m.gpa_scale, m.sat_superscore, m.act_composite,
+          m.rigor_context, m.rigor_count, m.class_rank, m.class_rank_value
+        from public.student_academics m
+        where m.student_id = any ((select list from ids)::uuid[])
+      ) a),
+    'axes', (
+      select json_object_agg(g.student_id, g.list)
+      from (
+        select x.student_id, json_agg(json_build_array(
+            x.id, x.key, x.label, x.description, x.max_score, x.auto_score, x.manual_score, x.ai_score, x.score,
+            x.note, x.source, x.sort_order) order by x.sort_order, x.key) as list
         from public.student_polygon_axes x
-        where x.student_id = r.id and not x.hidden))
-    when 'work' then json_build_object(
-      'id', r.id,
-      'activities', (select count(*) from public.activities v where v.student_id = r.id),
-      'awards', (select count(*) from public.awards w where w.student_id = r.id),
-      'essays', (
-        select json_agg(e.status order by e.sort_order, e.created_at, e.id)
+        where x.student_id = any ((select list from ids)::uuid[]) and not x.hidden
+        group by x.student_id
+      ) g),
+    'activities', (
+      select json_object_agg(g.student_id, g.n)
+      from (
+        select v.student_id, count(*) as n
+        from public.activities v
+        where v.student_id = any ((select list from ids)::uuid[])
+        group by v.student_id
+      ) g),
+    'awards', (
+      select json_object_agg(g.student_id, g.n)
+      from (
+        select w.student_id, count(*) as n
+        from public.awards w
+        where w.student_id = any ((select list from ids)::uuid[])
+        group by w.student_id
+      ) g),
+    'essays', (
+      select json_object_agg(g.student_id, g.list)
+      from (
+        select e.student_id, json_agg(e.status order by e.sort_order, e.created_at, e.id) as list
         from public.essays e
-        where e.student_id = r.id),
-      'recommendations', (
-        select json_agg(d.status)
+        where e.student_id = any ((select list from ids)::uuid[])
+        group by e.student_id
+      ) g),
+    'recommendations', (
+      select json_object_agg(g.student_id, g.list)
+      from (
+        select d.student_id, json_agg(d.status) as list
         from public.deliverables d
-        where d.student_id = r.id and d.kind = 'recommendation'),
-      -- Only the next one, so a weekly series is one row checked, not a year of them.
-      'meeting', (
-        select json_build_object('id', m.id, 'title', m.title, 'starts_at', m.starts_at, 'mode', m.mode)
+        where d.student_id = any ((select list from ids)::uuid[]) and d.kind = 'recommendation'
+        group by d.student_id
+      ) g),
+    -- The one read per student: only their next meeting, so a weekly series is one row checked, not a year of them.
+    -- (The policies on meetings are two, joined by "or", so no list is sorted for each lookup here.)
+    'meetings', (
+      select json_object_agg(r.id, n)
+      from roster r
+      cross join lateral (
+        select m.id, m.title, m.starts_at, m.mode
         from public.meetings m
         where m.student_id = r.id and m.status = 'scheduled' and m.starts_at >= now()
         order by m.starts_at
-        limit 1))
-    when 'schools' then json_build_object(
-      'id', r.id,
-      'colleges', (
-        select json_agg(json_build_object('name', c.name, 'status', c.status) order by c.sort_order, c.id)
+        limit 1
+      ) n),
+    'colleges', (
+      select json_object_agg(g.student_id, g.list)
+      from (
+        select c.student_id, json_agg(json_build_array(c.name, c.status) order by c.sort_order, c.id) as list
         from public.student_colleges c
-        where c.student_id = r.id),
-      'colleges_planned', (
-        select pd.colleges_planned from public.student_personal_details pd where pd.student_id = r.id),
-      'scholarships', (
-        select json_agg(json_build_object(
+        where c.student_id = any ((select list from ids)::uuid[])
+        group by c.student_id
+      ) g),
+    'colleges_planned', (
+      select json_object_agg(pd.student_id, pd.colleges_planned)
+      from public.student_personal_details pd
+      where pd.student_id = any ((select list from ids)::uuid[]) and pd.colleges_planned is not null),
+    'scholarships', (
+      select json_object_agg(g.student_id, g.list)
+      from (
+        select s.student_id, json_agg(json_build_object(
           'name', s.name, 'status', s.status, 'amount_cents', s.amount_cents, 'awarded_cents', s.awarded_cents,
-          'deadline', s.deadline) order by s.created_at, s.id)
+          'deadline', s.deadline) order by s.created_at, s.id) as list
         from public.scholarship_matches s
-        where s.student_id = r.id),
-      'letters', (
-        select json_agg(json_build_object(
+        where s.student_id = any ((select list from ids)::uuid[])
+        group by s.student_id
+      ) g),
+    -- A letter's lines are looked up by letter: their policy still asks about each row, so none but these are read.
+    'letters', (
+      select json_object_agg(g.student_id, g.list)
+      from (
+        select l.student_id, json_agg(json_build_object(
           'school_name', l.school_name,
           'scholarships_cents', l.scholarships_cents,
           'award_letter_items', (
             select json_agg(json_build_object('label', i.label, 'category', i.category, 'amount_cents', i.amount_cents)
                             order by i.sort_order, i.id)
             from public.award_letter_items i
-            where i.award_letter_id = l.id)) order by l.created_at, l.id)
+            where i.award_letter_id = l.id)) order by l.created_at, l.id) as list
         from public.award_letters l
-        where l.student_id = r.id))
-  end), '[]'::json)
-  from roster r
+        where l.student_id = any ((select list from ids)::uuid[])
+        group by l.student_id
+      ) g)
+  )
 $$;
 
-comment on function public.overview_student_summaries(text) is
-  'GET /overview/student-summaries: the caller''s active students, each with a third of the raw rows its Overview card is made of (record, work or schools). SECURITY INVOKER: reads as the caller.';
+comment on function public.overview_student_summaries() is
+  'GET /overview/student-summaries: the caller''s active students and the raw rows their Overview cards are made of, one object per table keyed by student. SECURITY INVOKER: reads as the caller.';
 
 -- ---------------------------------------------------------------------------
 -- 2. The roster
 -- ---------------------------------------------------------------------------
 
--- No bitmap scans here: they lose the index's order, so every open deadline would be fetched, asked about by the
--- policy and sorted to keep one. Walking (student_id, due_date) stops at the first.
+-- The deadlines and statuses are read once for the roster, as above. FULL joins, though every row on the right belongs
+-- to a student on the left: a full join is always hashed or merged, and as a left join the planner, expecting a
+-- handful of rows, is free to go through all the deadlines again for each student.
 create or replace function public.counselor_roster(p_archived boolean default false)
 returns json
 language sql
 stable
 security invoker
 set search_path = ''
-set enable_bitmapscan = off
 as $$
+  with mine as materialized (
+    -- Sorted here, by name alone, so students of the same name stay in the order this list always had them in.
+    select row_number() over (order by p.full_name) as place, p.id, p.full_name, p.email, p.role, p.onboarding_step, p.onboarding_complete, p.counselor_id, p.avatar_url,
+      p.timezone, p.title, p.headline, p.hometown, p.high_school, p.grad_year, p.profile, p.counselor_approved_at,
+      p.archived_at, p.last_active_at
+    from public.profiles p
+    where p.counselor_id = (select auth.uid())
+      and (p.archived_at is not null) = coalesce(p_archived, false)
+  ),
+  ids as materialized (select array(select m.id from mine m) as list),
+  -- The earliest open deadline; one with no date only when none has one.
+  next_open as (
+    select distinct on (d.student_id) d.id, d.student_id, d.title, d.school, d.type, d.date_label, d.due_date, d.level,
+      d.owner, d.description, d.reminder_sent, d.done
+    from public.deadlines d
+    where d.student_id = any ((select list from ids)::uuid[]) and not d.done
+    order by d.student_id, d.due_date, d.id
+  ),
+  own_status as (
+    select o.student_id, o.status, o.note, o.set_by, o.updated_at
+    from public.student_status_overrides o
+    where o.student_id = any ((select list from ids)::uuid[])
+  )
   select coalesce(json_agg(json_build_object(
-    'id', p.id, 'full_name', p.full_name, 'email', p.email, 'role', p.role,
-    'onboarding_step', p.onboarding_step, 'onboarding_complete', p.onboarding_complete,
-    'counselor_id', p.counselor_id, 'avatar_url', p.avatar_url, 'timezone', p.timezone, 'title', p.title,
-    'headline', p.headline, 'hometown', p.hometown, 'high_school', p.high_school, 'grad_year', p.grad_year,
-    'profile', p.profile, 'counselor_approved_at', p.counselor_approved_at, 'archived_at', p.archived_at,
-    'last_active_at', p.last_active_at,
-    -- The earliest open deadline; one with no date only when none has one.
-    'next_deadline', (
-      select json_build_object(
-        'id', d.id, 'student_id', d.student_id, 'title', d.title, 'school', d.school, 'type', d.type,
-        'date_label', d.date_label, 'due_date', d.due_date, 'level', d.level, 'owner', d.owner,
-        'description', d.description, 'reminder_sent', d.reminder_sent, 'done', d.done)
-      from public.deadlines d
-      where d.student_id = p.id and not d.done
-      order by d.due_date
-      limit 1),
-    'status_override', (
-      select json_build_object(
-        'student_id', o.student_id, 'status', o.status, 'note', o.note, 'set_by', o.set_by, 'updated_at', o.updated_at)
-      from public.student_status_overrides o
-      where o.student_id = p.id)
-  ) order by p.full_name), '[]'::json)
-  from public.profiles p
-  where p.counselor_id = (select auth.uid())
-    and (p.archived_at is not null) = coalesce(p_archived, false)
+    'id', m.id, 'full_name', m.full_name, 'email', m.email, 'role', m.role,
+    'onboarding_step', m.onboarding_step, 'onboarding_complete', m.onboarding_complete,
+    'counselor_id', m.counselor_id, 'avatar_url', m.avatar_url, 'timezone', m.timezone, 'title', m.title,
+    'headline', m.headline, 'hometown', m.hometown, 'high_school', m.high_school, 'grad_year', m.grad_year,
+    'profile', m.profile, 'counselor_approved_at', m.counselor_approved_at, 'archived_at', m.archived_at,
+    'last_active_at', m.last_active_at, 'next_deadline', n, 'status_override', o) order by m.place), '[]'::json)
+  from mine m
+  full join next_open n on n.student_id = m.id
+  full join own_status o on o.student_id = m.id
 $$;
 
 comment on function public.counselor_roster(boolean) is
@@ -358,12 +410,12 @@ comment on function public.past_student_sources(integer) is
 -- 5. Who may call them: a signed-in caller, who gets their own rows
 -- ---------------------------------------------------------------------------
 
-revoke all on function public.overview_student_summaries(text) from public, anon;
+revoke all on function public.overview_student_summaries() from public, anon;
 revoke all on function public.counselor_roster(boolean) from public, anon;
 revoke all on function public.counselor_invitations() from public, anon;
 revoke all on function public.building_invitations() from public, anon;
 revoke all on function public.past_student_sources(integer) from public, anon;
-grant execute on function public.overview_student_summaries(text) to authenticated;
+grant execute on function public.overview_student_summaries() to authenticated;
 grant execute on function public.counselor_roster(boolean) to authenticated;
 grant execute on function public.counselor_invitations() to authenticated;
 grant execute on function public.building_invitations() to authenticated;

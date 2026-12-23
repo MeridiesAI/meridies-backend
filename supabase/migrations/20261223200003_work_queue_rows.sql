@@ -5,8 +5,8 @@
 -- GET /work-items?includeDerived=true read five lists side by side, then, once a counselor had confirmed a student
 -- from New student, eleven more tables to see what is left to set up. Those named every confirmed student in a URL
 -- (a few hundred ids are refused as too long, a 500) and stopped at PostgREST's 1,000 rows, so past that a student
--- whose activities were on file could still be told to add them. Here each question is asked once per student, as
--- "is there any", and everything comes back in one round trip. The API still builds the rows people see.
+-- whose activities were on file could still be told to add them. Here each question is "is there any" for each student,
+-- and everything comes back in one round trip. The API still builds the rows people see.
 --
 -- WHOSE ROWS. SECURITY INVOKER: RLS decides every row, and "me" is auth.uid(), never an argument. The filters are the
 -- route's own.
@@ -36,7 +36,7 @@ declare
   v_meetings json;
   v_followups json := '[]'::json;
   v_confirmed json;
-  v_facts json;
+  v_facts json := '[]'::json;
   v_names json;
 begin
   if v_me is null then
@@ -101,20 +101,25 @@ begin
     limit 500
   ) x;
 
-  -- What lib/studentSetup.ts COUNSELOR_STEPS asks of each confirmed student.
-  select coalesce(json_agg(json_build_object(
-    'student_id', s.id,
-    'academics', exists (select 1 from public.student_academics a where a.student_id = s.id
-                           and (a.gpa_weighted is not null or a.gpa_unweighted is not null))
-              or exists (select 1 from public.test_scores t where t.student_id = s.id),
-    'polygon', exists (select 1 from public.polygon_axis_history h where h.student_id = s.id and h.is_manual),
-    'recommend', exists (select 1 from public.student_college_recommendations r where r.student_id = s.id),
-    'activities', exists (select 1 from public.activities v where v.student_id = s.id)
-               or exists (select 1 from public.awards w where w.student_id = s.id),
-    'guardian', exists (select 1 from public.guardians g where g.student_id = s.id),
-    'meeting', exists (select 1 from public.meetings m where m.student_id = s.id)
-  )), '[]'::json) into v_facts
-  from (select distinct u.id from unnest(v_confirmed_ids) as u(id)) s;
+  -- What lib/studentSetup.ts COUNSELOR_STEPS asks of each confirmed student. Where the read policy is a list of the
+  -- caller's students (20261223600002), one read finds everyone who has a row (`in`): asked student by student, that
+  -- list is sorted again each time. Where it is still a question about each row, or a student may have hundreds of
+  -- rows, `exists` stops at the first.
+  if cardinality(v_confirmed_ids) > 0 then
+    select json_agg(json_build_object(
+      'student_id', s.id,
+      'academics', s.id in (select a.student_id from public.student_academics a where a.student_id = any (v_confirmed_ids)
+                              and (a.gpa_weighted is not null or a.gpa_unweighted is not null))
+                or exists (select 1 from public.test_scores t where t.student_id = s.id),
+      'polygon', exists (select 1 from public.polygon_axis_history h where h.student_id = s.id and h.is_manual),
+      'recommend', exists (select 1 from public.student_college_recommendations r where r.student_id = s.id),
+      'activities', s.id in (select v.student_id from public.activities v where v.student_id = any (v_confirmed_ids))
+                 or s.id in (select w.student_id from public.awards w where w.student_id = any (v_confirmed_ids)),
+      'guardian', s.id in (select g.student_id from public.guardians g where g.student_id = any (v_confirmed_ids)),
+      'meeting', exists (select 1 from public.meetings m where m.student_id = s.id)
+    )) into v_facts
+    from (select distinct u.id from unnest(v_confirmed_ids) as u(id)) s;
+  end if;
 
   -- Each person's name once, however many rows name them.
   select coalesce(json_object_agg(p.id, p.full_name), '{}'::json) into v_names
