@@ -28,6 +28,7 @@ import { logHost, serializeErr } from "../lib/requestLog.js";
 import { assertAiAllowed, loadPracticeSettings } from "../lib/practiceSettings.js";
 import { digestUpdate, isMissingPageText, LINK_LIST_COLUMNS, loadLinkText } from "../lib/linkText.js";
 import { enforceQuota, limit } from "../lib/limits.js";
+import { guardedRead, listRead } from "../lib/listReads.js";
 import { requireRole, resolveStudentId } from "../lib/guards.js";
 import { isRestrictedDocument } from "../lib/context/documentAi.js";
 import { DOCUMENTS_BUCKET, isActiveContentFile, isDocumentsBucket, isSafeStoragePath } from "../lib/storagePath.js";
@@ -37,6 +38,7 @@ import { DOCUMENT_BUCKET, extractionState, requestExtraction } from "../lib/docu
 import { kindOfGuess, sortBytes, sortStoredObject, SORT_MAX_BYTES } from "../lib/documentSort.js";
 import {
   ensurePracticeFolders,
+  hasPracticeFolders,
   findOrCreateChild,
   practiceFolder,
   PRACTICE_FOLDER_KEYS,
@@ -198,25 +200,40 @@ export default async function fileRoutes(app: FastifyInstance) {
     const q = z.object({ studentId: z.string().uuid().optional() }).parse(request.query);
 
     let builder = request.db.from("folders").select("*");
+    let check: Promise<unknown> = Promise.resolve();
     if (request.profile.role === "student") {
       // "My documents": the student's own folder, whatever they asked for.
-      const student = await resolveStudentId(request, q.studentId, "view");
-      builder = builder.eq("student_id", student).eq("kind", "student");
+      check = resolveStudentId(request, q.studentId, "view");
+      builder = builder.eq("student_id", request.auth.userId).eq("kind", "student");
     } else if (q.studentId) {
-      await resolveStudentId(request, q.studentId, "view");
+      check = resolveStudentId(request, q.studentId, "view");
       builder = builder.eq("student_id", q.studentId);
     } else {
-      // A counselor's drive always opens with the practice folders in it.
+      // The whole drive: the caller's own folders and those about students they can see, named so that Postgres
+      // doesn't run the RLS check on every other practice's folders (migration 20261223300001).
+      const drive = async () => listRead<Row[]>(request.db, "folder_list_read");
+      let rows = await drive();
+      if (rows) {
+        // A counselor's drive always opens with the practice folders in it; made on the first read that lacks one.
+        if (!hasPracticeFolders(rows, request.auth.userId)) {
+          await ensurePracticeFolders(request);
+          rows = (await drive()) ?? rows;
+        }
+        return rows.map(toFolder);
+      }
       await ensurePracticeFolders(request);
     }
-    // No filter: RLS returns the caller's own drive plus, for a student, the
+    // Before the migration, no filter: RLS returns the caller's own drive plus, for a student, the
     // single folder that is theirs.
 
-    const { data, error } = await builder
-      .order("kind", { ascending: true })
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true })
-      .limit(1000);
+    const { data, error } = await guardedRead(
+      check,
+      builder
+        .order("kind", { ascending: true })
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true })
+        .limit(1000)
+    );
     if (error) throw fromPostgrest(error);
     return (data ?? []).map((r) => toFolder(r as Row));
   });
@@ -397,16 +414,20 @@ export default async function fileRoutes(app: FastifyInstance) {
       .parse(request.query);
 
     let builder = request.db.from("documents").select("*");
-    if (q.studentId || request.profile.role === "student") {
-      const student = await resolveStudentId(request, q.studentId, "view");
+    let check: Promise<unknown> = Promise.resolve();
+    const student = request.profile.role === "student" ? request.auth.userId : q.studentId;
+    if (student) {
+      check = resolveStudentId(request, q.studentId, "view");
       builder = builder.eq("student_id", student);
+    } else {
+      // Every file the counselor can see: theirs, and those about their students, named for the same reason as above.
+      const rows = await listRead<Row[]>(request.db, "document_list_read", { p_folder: q.folderId ?? null, p_unfiled: q.unfiled === "true" });
+      if (rows) return rows.map((r) => toDocument(r, request.profile.role));
     }
     if (q.folderId) builder = builder.eq("folder_id", q.folderId);
     if (q.unfiled === "true") builder = builder.is("folder_id", null);
 
-    const { data, error } = await builder
-      .order("created_at", { ascending: false })
-      .limit(500);
+    const { data, error } = await guardedRead(check, builder.order("created_at", { ascending: false }).limit(500));
     if (error) throw fromPostgrest(error);
     return (data ?? []).map((r) => toDocument(r as Row, request.profile.role));
   });

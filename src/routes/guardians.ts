@@ -10,9 +10,10 @@
  * a mailing list; who a blast or message reaches is still decided from the
  * roster at send time (`lib/blasts.ts`).
  *
- * Scope: `caseloadStudentIds(request)` names the students (past 250 it reads
- * the counselor's roster from `profiles` instead), every read runs as the
- * caller so RLS applies on top, and only students whose profile the caller can
+ * Scope: the caller's caseload names the students (`guardian_directory_read`,
+ * one trip; before its migration `caseloadStudentIds(request)`, past 250 the
+ * counselor's roster from `profiles`), every read runs as the caller so RLS
+ * applies on top, and only students whose profile the caller can
  * read are listed. That leaves out students shared with the caller by a
  * colleague: `guardians` RLS lets a collaborator read their parents, but
  * `profiles` RLS does not let them read the student's name (the same fact that
@@ -42,7 +43,9 @@ import {
   type RosterStudent,
 } from "../lib/guardianRoster.js";
 import { limit } from "../lib/limits.js";
-import { loadParentAccounts } from "../lib/parentInvites.js";
+import { listRead } from "../lib/listReads.js";
+import type { ParentAccount } from "../lib/parentAccounts.js";
+import { loadParentAccounts, parentAccountsFrom } from "../lib/parentInvites.js";
 import { readPaged, type PageFetch } from "../lib/pagedRead.js";
 
 type Row = Record<string, unknown>;
@@ -124,8 +127,39 @@ async function readGuardians(request: FastifyRequest, studentIds: readonly strin
   return out;
 }
 
+type Directory = {
+  students: RosterStudent[];
+  guardians: RosterGuardian[];
+  sharedNotShown: number;
+  /** Every listed parent's account state, when the read brought them along; null: ask for the page's. */
+  accounts: Map<string, ParentAccount> | null;
+};
+
+/** Up to this many students, the one-trip read brings every parent's account state; past it the page's are read after. */
+const ACCOUNTS_IN_ONE_TRIP = 150;
+
 /** The caller's students (after the archived and class year filters), their parents, and how many shared students were left out. */
-async function loadDirectory(request: FastifyRequest, f: { classYear: string | null; includeArchived: boolean }) {
+async function loadDirectory(
+  request: FastifyRequest,
+  f: { classYear: string | null; includeArchived: boolean },
+  { withAccounts }: { withAccounts: boolean }
+): Promise<Directory> {
+  const read = await listRead<{ students: Row[]; guardians: Row[]; sharedNotShown: number; accounts: Row[] | null }>(request.db, "guardian_directory_read", {
+    p_class_year: f.classYear,
+    p_include_archived: f.includeArchived,
+    p_accounts_max: withAccounts ? ACCOUNTS_IN_ONE_TRIP : 0,
+  });
+  if (read) {
+    if (read.guardians.length > ROSTER_READ_CAP) throw readTooLarge();
+    return {
+      students: filterStudents(read.students.map(toRosterStudent), f),
+      guardians: read.guardians.map(toRosterGuardian),
+      sharedNotShown: read.sharedNotShown,
+      accounts: read.accounts && parentAccountsFrom(read.accounts),
+    };
+  }
+
+  // Before the migration (20261223300002): the same rows, one read after another.
   const caseload = await caseloadStudentIds(request);
   const readable = await readableStudents(request, caseload);
   const students = filterStudents(readable, f);
@@ -133,7 +167,7 @@ async function loadDirectory(request: FastifyRequest, f: { classYear: string | n
     readGuardians(request, students.map((s) => s.id)),
     unreadableSharedIds(request, caseload, readable).then((ids) => countGuardiansOf(request, ids)),
   ]);
-  return { students, guardians, sharedNotShown: shared };
+  return { students, guardians, sharedNotShown: shared, accounts: null };
 }
 
 export default async function guardianRoutes(app: FastifyInstance) {
@@ -142,11 +176,11 @@ export default async function guardianRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, requireRole("counselor"), limit("guardians:roster", 60, 60)] },
     async (request, reply) => {
       const query = parseRosterQuery(request.query);
-      const { students, guardians, sharedNotShown } = await loadDirectory(request, query);
+      const { students, guardians, sharedNotShown, accounts: known } = await loadDirectory(request, query, { withAccounts: true });
       const page = pageRoster(buildRoster(students, guardians, query.q), query);
       // The page's parent account states, for the row's Invite (20261123000002). One parent at a time, never a
       // bulk send: the directory still sends nothing on its own. Left off when unreadable or not switched on.
-      const accounts = await loadParentAccounts(request.db, page.guardians.map((g) => g.studentId), request.log);
+      const accounts = known ?? (await loadParentAccounts(request.db, page.guardians.map((g) => g.studentId), request.log));
       reply.header("Cache-Control", "no-store");
       return {
         ...page,
@@ -161,7 +195,7 @@ export default async function guardianRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, requireRole("counselor"), limit("guardians:roster-csv", 10, 3600)] },
     async (request, reply) => {
       const query = parseRosterQuery(request.query);
-      const { students, guardians, sharedNotShown } = await loadDirectory(request, query);
+      const { students, guardians, sharedNotShown } = await loadDirectory(request, query, { withAccounts: false });
       const rows = buildRoster(students, guardians, query.q);
       if (rows.length > ROSTER_CSV_MAX_ROWS) throw csvTooLarge();
       return reply

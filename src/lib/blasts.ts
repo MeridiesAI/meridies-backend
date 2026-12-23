@@ -27,6 +27,8 @@ import { brandedEmail, brandedText, sendEmail } from "./email.js";
 import { HttpError, badRequest, fromPostgrest } from "./errors.js";
 import { zonedToUtc } from "./eventsHub.js";
 import { consumeRateLimit } from "./limits.js";
+import { listRead } from "./listReads.js";
+import { readPaged } from "./pagedRead.js";
 import { isResultsNotApplied } from "./resultsAvailability.js";
 
 type Row = Record<string, unknown>;
@@ -147,6 +149,29 @@ export type MatchedStudent = { id: string; fullName: string; gradYear: string | 
 const norm = (v: unknown) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
 const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? "";
 
+/** `blast_audience_read`: the roster and, when the filters need them, the rows behind them. */
+type AudienceRows = { roster: Row[]; lists: Row[]; aid: Row[]; guardians: Row[] };
+
+const usesLists = (f: Filters) => f.colleges.length > 0 || f.statuses.length > 0;
+
+/**
+ * Everything `resolveAudience` needs in one trip; undefined before the migration (20261223300002). The class years
+ * and statuses only narrow what is read: `applyFilters` decides who matches. The parents come along when no college,
+ * status or aid filter will leave most of them out; otherwise they are read for the students who matched.
+ */
+function readAudience(db: SupabaseClient, counselorId: string, a: Audience): Promise<AudienceRows | undefined> {
+  return listRead<AudienceRows>(db, "blast_audience_read", {
+    p_counselor: counselorId,
+    p_class_years: a.classYears.length ? a.classYears.map((y) => y.trim()) : null,
+    p_lists: usesLists(a),
+    p_statuses: a.statuses.length ? a.statuses.map((v) => v.trim()) : null,
+    p_aid: a.aid !== undefined,
+    p_guardians: parentsReadWithRoster(a),
+  });
+}
+
+const parentsReadWithRoster = (a: Audience) => a.recipientType !== "students" && !usesLists(a) && a.aid === undefined;
+
 /** The counselor's live roster. `db` is their own client (RLS) or the service client; the filter makes the scope explicit. */
 async function loadRoster(db: SupabaseClient, counselorId: string): Promise<Row[]> {
   const { data, error } = await db
@@ -173,11 +198,29 @@ async function inChunks<T>(
 }
 
 /**
+ * These students' college list rows, however many: PostgREST answers at most 1,000 rows a request (`max_rows`)
+ * whatever the limit asks, which used to drop lists (and so people) from a blast without saying so.
+ */
+async function readLists(db: SupabaseClient, ids: string[]): Promise<Row[]> {
+  const out: Row[] = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const { rows, error } = await readPaged(
+      (from, to) => db.from("student_colleges").select("student_id, name, status").in("student_id", chunk).order("id").range(from, to),
+      { cap: Number.MAX_SAFE_INTEGER }
+    );
+    if (error) throw fromPostgrest(error as { code?: string; message?: string });
+    out.push(...rows);
+  }
+  return out;
+}
+
+/**
  * The roster narrowed by the filters. Colleges and status are read from the
  * same list row, so "Brown" with "submitted" means submitted to Brown, not
  * submitted somewhere and listed Brown.
  */
-async function applyFilters(db: SupabaseClient, roster: Row[], f: Filters): Promise<Row[]> {
+async function applyFilters(db: SupabaseClient, roster: Row[], f: Filters, read: AudienceRows | undefined): Promise<Row[]> {
   let rows = roster;
   if (f.classYears.length) {
     const years = new Set(f.classYears.map((y) => y.trim()));
@@ -186,10 +229,7 @@ async function applyFilters(db: SupabaseClient, roster: Row[], f: Filters): Prom
   if ((f.colleges.length || f.statuses.length) && rows.length) {
     const colleges = new Set(f.colleges.map(norm));
     const statuses = new Set(f.statuses.map((s) => s.trim()));
-    const lists = await inChunks<Row>(
-      rows.map((r) => String(r.id)),
-      (chunk) => db.from("student_colleges").select("student_id, name, status").in("student_id", chunk).limit(5000)
-    );
+    const lists = read?.lists ?? (await readLists(db, rows.map((r) => String(r.id))));
     const matched = new Set(
       lists
         .filter((l) => (!colleges.size || colleges.has(norm(l.name))) && (!statuses.size || statuses.has(String(l.status ?? "").trim())))
@@ -200,10 +240,12 @@ async function applyFilters(db: SupabaseClient, roster: Row[], f: Filters): Prom
   if (f.aid && rows.length) {
     const aid = f.aid;
     const column = aid.form === "fafsa" ? "fafsa_status" : "css_status";
-    const profiles = await inChunks<Row>(
-      rows.map((r) => String(r.id)),
-      (chunk) => db.from("student_aid_profiles").select(`student_id, ${column}`).in("student_id", chunk).limit(5000)
-    );
+    const profiles =
+      read?.aid ??
+      (await inChunks<Row>(
+        rows.map((r) => String(r.id)),
+        (chunk) => db.from("student_aid_profiles").select(`student_id, ${column}`).in("student_id", chunk).limit(5000)
+      ));
     const status = new Map(profiles.map((p) => [String(p.student_id), p[column] == null ? null : String(p[column])]));
     rows = rows.filter((r) => aidMatches(aid, status.get(String(r.id)) ?? null));
   }
@@ -238,14 +280,15 @@ export async function resolveAudience(
   counselorId: string,
   audience: Audience
 ): Promise<{ label: string; students: MatchedStudent[]; selected: number; recipients: Recipient[] }> {
-  const roster = await loadRoster(db, counselorId);
+  const read = await readAudience(db, counselorId, audience);
+  const roster = read?.roster ?? (await loadRoster(db, counselorId));
   const onRoster = new Set(roster.map((r) => String(r.id)));
   // Silently dropping an id would send to fewer people than the counselor chose without saying so.
   if ((audience.studentIds ?? []).some((id) => !onRoster.has(id))) {
     throw badRequest("One of those students isn't on your roster");
   }
 
-  const matches = await applyFilters(db, roster, audience);
+  const matches = await applyFilters(db, roster, audience, read);
   const ticked = audience.studentIds ? new Set(audience.studentIds) : null;
   const selected = matches.filter((r) => !ticked || ticked.has(String(r.id)));
 
@@ -253,16 +296,19 @@ export async function resolveAudience(
   const wantsParents = audience.recipientType !== "students";
   const guardians = new Map<string, Row[]>();
   if (wantsParents) {
-    const rows = await inChunks<Row>(
-      matches.map((r) => String(r.id)),
-      (chunk) =>
-        db
-          .from("guardians")
-          .select("student_id, full_name, email, alerts_enabled, is_primary")
-          .in("student_id", chunk)
-          .order("is_primary", { ascending: false })
-          .limit(5000)
-    );
+    const rows =
+      read && parentsReadWithRoster(audience)
+        ? read.guardians
+        : await inChunks<Row>(
+            matches.map((r) => String(r.id)),
+            (chunk) =>
+              db
+                .from("guardians")
+                .select("student_id, full_name, email, alerts_enabled, is_primary")
+                .in("student_id", chunk)
+                .order("is_primary", { ascending: false })
+                .limit(5000)
+          );
     for (const g of rows) {
       // Opted out, or no address: listed on the file, never written to.
       if (g.alerts_enabled === false || !String(g.email ?? "").trim()) continue;
@@ -349,6 +395,100 @@ export async function resolveAudience(
   for (const { recipient, names } of byAddress.values()) recipient.studentFirstName = joinNames(names);
 
   return { label: labelFor(audience, selected.length), students, selected: selected.length, recipients };
+}
+
+// ---- The popup's filters --------------------------------------------------------------
+
+/** What the filter counts are made from: `blast_filter_options_read`, or the same shape built from single reads. */
+export type FilterRows = {
+  rosterCount: number;
+  years: { value: string | null; count: number }[];
+  /** One row per spelling and status; `students` names each student by a number, the same one on every row. */
+  schools: { name: string | null; status: string | null; students: number[] }[];
+  aid: { fafsa_status: string | null; css_status: string | null; count: number }[];
+};
+
+export async function readFilterRows(db: SupabaseClient, counselorId: string): Promise<FilterRows> {
+  const read = await listRead<FilterRows>(db, "blast_filter_options_read");
+  if (read) return read;
+
+  const { data: roster, error } = await db.from("profiles").select("id, grad_year").eq("counselor_id", counselorId).is("archived_at", null);
+  if (error) throw fromPostgrest(error);
+  const ids = (roster ?? []).map((r) => r.id as string);
+  const place = new Map(ids.map((id, i) => [id, i]));
+  const lists = await readLists(db, ids);
+  const aid = await inChunks<Row>(ids, (chunk) =>
+    db.from("student_aid_profiles").select("student_id, fafsa_status, css_status").in("student_id", chunk).limit(5000)
+  );
+  return {
+    rosterCount: ids.length,
+    years: (roster ?? []).map((r) => ({ value: (r.grad_year as string | null) ?? null, count: 1 })),
+    schools: lists.map((l) => ({
+      name: (l.name as string | null) ?? null,
+      status: (l.status as string | null) ?? null,
+      students: [place.get(String(l.student_id)) as number],
+    })),
+    aid: aid.map((a) => ({ fafsa_status: (a.fafsa_status as string | null) ?? null, css_status: (a.css_status as string | null) ?? null, count: 1 })),
+  };
+}
+
+/** Every filter value that currently means something, with how many students it holds. */
+export function filterOptions(rows: FilterRows) {
+  const classYears = new Map<string, number>();
+  for (const y of rows.years) {
+    const year = String(y.value ?? "").trim();
+    if (year) classYears.set(year, (classYears.get(year) ?? 0) + y.count);
+  }
+
+  const schools = new Map<string, { value: string; students: Set<number> }>();
+  const statuses = new Map<string, Set<number>>();
+  for (const row of rows.schools) {
+    const name = String(row.name ?? "").trim().replace(/\s+/g, " ");
+    const status = String(row.status ?? "").trim();
+    if (name) {
+      // One school however it was typed: the filter matches it the same way.
+      const hit = schools.get(name.toLowerCase()) ?? { value: name, students: new Set<number>() };
+      for (const s of row.students) hit.students.add(s);
+      schools.set(name.toLowerCase(), hit);
+    }
+    if (status) {
+      const hit = statuses.get(status) ?? new Set<number>();
+      for (const s of row.students) hit.add(s);
+      statuses.set(status, hit);
+    }
+  }
+
+  // Financial aid status, FAFSA and CSS Profile, as the Financial aid page shows it. A student
+  // without an aid record is `none` (the page reads it as "Not started").
+  const recorded = rows.aid.reduce((n, a) => n + a.count, 0);
+  const aidCounts = (column: "fafsa_status" | "css_status", values: readonly string[]) => {
+    const counts = new Map<string, number>(values.map((v) => [v, 0]));
+    for (const r of rows.aid) {
+      const v = String(r[column] ?? "");
+      if (counts.has(v)) counts.set(v, (counts.get(v) ?? 0) + r.count);
+    }
+    counts.set(NO_AID_STATUS, rows.rosterCount - recorded);
+    // A status the page never offers ("not-applicable") is listed only when someone has it.
+    return [...counts.entries()]
+      .filter(([v, count]) => count > 0 || v !== "not-applicable")
+      .map(([value, count]) => ({ value, count }));
+  };
+
+  const byCount = (a: { value: string; count: number }, b: { value: string; count: number }) =>
+    b.count - a.count || a.value.localeCompare(b.value);
+
+  return {
+    rosterCount: rows.rosterCount,
+    classYears: [...classYears.entries()]
+      .map(([value, count]) => ({ value, count }))
+      .sort((a, b) => a.value.localeCompare(b.value)),
+    schools: [...schools.values()].map((s) => ({ value: s.value, count: s.students.size })).sort(byCount),
+    statuses: [...statuses.entries()].map(([value, set]) => ({ value, count: set.size })).sort(byCount),
+    aidStatuses: {
+      fafsa: aidCounts("fafsa_status", AID_STATUSES.fafsa),
+      css: aidCounts("css_status", AID_STATUSES.css),
+    },
+  };
 }
 
 // ---- Writing the email ---------------------------------------------------------------

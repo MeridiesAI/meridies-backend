@@ -28,6 +28,11 @@ export const PRACTICE_FOLDER_KEYS = PRACTICE_FOLDERS.map((f) => f.key) as [
   ...PracticeFolderKey[],
 ];
 
+/** Whether these folders hold every practice folder of `ownerId` (so there is nothing to make). */
+export function hasPracticeFolders(folders: readonly Row[], ownerId: string): boolean {
+  return PRACTICE_FOLDERS.every((p) => folders.some((f) => f.owner_id === ownerId && f.system_key === p.key));
+}
+
 /** Make sure the caller (a counselor) has every practice folder. */
 export async function ensurePracticeFolders(request: FastifyRequest): Promise<void> {
   if (request.profile.role !== "counselor") return;

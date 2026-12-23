@@ -28,6 +28,8 @@ const guardians = [
 /** Every query chain answers with the whole table: with no filters resolveAudience asks only for the roster and the guardians. */
 const fakeDb = (people: Record<string, unknown>[], parents: Record<string, unknown>[]) =>
   ({
+    // No blast_audience_read yet: the reads one at a time.
+    rpc: () => Promise.resolve({ data: null, error: { code: "PGRST202" } }),
     from(table: string) {
       const rows = table === "profiles" ? people : table === "guardians" ? parents : [];
       const q: Record<string, unknown> = {};

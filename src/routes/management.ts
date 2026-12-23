@@ -34,11 +34,12 @@ import {
   toTransferResponse,
   transferBody,
 } from "../lib/caseloadTransfer.js";
-import { crmError, fillTemplate, loadWorkspace, paragraphs } from "../lib/crm.js";
+import { crmError, fillTemplate, loadWorkspace, paragraphs, workspaceFrom } from "../lib/crm.js";
 import { brandedEmail, brandedText, sendEmail } from "../lib/email.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../lib/errors.js";
 import { requireRole } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
+import { listRead } from "../lib/listReads.js";
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 
 type Row = Record<string, unknown>;
@@ -114,13 +115,18 @@ export type Consultant = {
 async function loadConsultants(request: FastifyRequest): Promise<Consultant[]> {
   const { data, error } = await request.db.rpc("firm_consultants");
   if (error) throw crmError(error);
-  return ((data ?? []) as Row[]).map((r) => ({
+  return toConsultants((data ?? []) as Row[], request.auth.userId);
+}
+
+/** `firm_consultants()` rows, as read or as a one-trip read carries them. */
+function toConsultants(rows: Row[], userId: string): Consultant[] {
+  return rows.map((r) => ({
     id: String(r.profile_id),
     name: String(r.full_name ?? ""),
     email: String(r.email ?? ""),
     avatarUrl: (r.avatar_url as string | null) ?? null,
     seatRole: String(r.seat_role ?? "counselor"),
-    isYou: r.profile_id === request.auth.userId,
+    isYou: r.profile_id === userId,
     studentCount: Number(r.student_count ?? 0),
     archivedCount: Number(r.archived_count ?? 0),
     alerts: r.alerts_visible
@@ -156,6 +162,9 @@ async function loadTask(request: FastifyRequest, id: string): Promise<Consultant
   return nest(rows)[0];
 }
 
+/** `management_read`; null for someone with no practice workspace. */
+type ManagementRead = { firm_id: string | null; is_admin: boolean; consultants: Row[]; tasks: Row[] };
+
 export default async function managementRoutes(app: FastifyInstance) {
   const counselor = [app.authenticate, requireRole("counselor")];
 
@@ -165,11 +174,16 @@ export default async function managementRoutes(app: FastifyInstance) {
    * assigned to or by them.
    */
   app.get("/", { preHandler: [...counselor, limit("management:read", 120, 60)] }, async (request) => {
-    const [ws, consultants] = await Promise.all([loadWorkspace(request), loadConsultants(request)]);
+    // One trip (migration 20261223300003); before it, the workspace and the consultants, then their tasks.
+    const all = await listRead<ManagementRead | null>(request.db, "management_read", {}, crmError);
+    const [ws, consultants] =
+      all !== undefined
+        ? [workspaceFrom(all), toConsultants(all?.consultants ?? [], request.auth.userId)]
+        : await Promise.all([loadWorkspace(request), loadConsultants(request)]);
     const ids = consultants.map((c) => c.id);
 
-    let tasks: Row[] = [];
-    if (ids.length > 0) {
+    let tasks: Row[] = all?.tasks ?? [];
+    if (all === undefined && ids.length > 0) {
       let q = request.db.from("consultant_tasks").select(TASK_COLUMNS).in("assignee_id", ids);
       q = ws.firmId ? q.eq("firm_id", ws.firmId) : q.is("firm_id", null);
       const { data, error } = await q.limit(5000);
@@ -198,17 +212,24 @@ export default async function managementRoutes(app: FastifyInstance) {
    * A member, a solo counselor or a student is refused (403); 503 before the migration.
    */
   app.get("/firm-roster", { preHandler: [...counselor, limit("management:read", 120, 60)] }, async (request) => {
-    const { data, error } = await request.db.rpc("firm_roster");
-    if (error) {
-      if (isResultsNotApplied(error)) {
-        throw new HttpError(503, "The firm roster isn't switched on yet", "firm_roster_unavailable");
+    const refused = (error: { code?: string; message?: string }) =>
+      error.code === "42501" ? forbidden("Only a firm owner or admin can see the firm roster") : crmError(error);
+    // One trip (migration 20261223300003), and the whole firm: PostgREST cut the older read at 1,000 students.
+    const all = await listRead<{ students: Row[]; consultants: Row[] }>(request.db, "firm_roster_read", {}, refused);
+    let students = all?.students ?? [];
+    if (!all) {
+      const { data, error } = await request.db.rpc("firm_roster");
+      if (error) {
+        if (isResultsNotApplied(error)) {
+          throw new HttpError(503, "The firm roster isn't switched on yet", "firm_roster_unavailable");
+        }
+        throw refused(error);
       }
-      if (error.code === "42501") throw forbidden("Only a firm owner or admin can see the firm roster");
-      throw crmError(error);
+      students = (data ?? []) as Row[];
     }
-    const consultants = await loadConsultants(request);
+    const consultants = all ? toConsultants(all.consultants, request.auth.userId) : await loadConsultants(request);
     return {
-      students: ((data ?? []) as Row[]).map((r) => ({
+      students: students.map((r) => ({
         id: String(r.id),
         name: String(r.full_name ?? ""),
         gradYear: (r.grad_year as string | null) ?? null,

@@ -58,17 +58,25 @@ function toTemplate(r: Row) {
 }
 
 async function listSet(request: FastifyRequest, set: TemplateSet) {
-  const seeded = await request.db.rpc("ensure_email_templates", { p_set: set });
-  if (seeded.error) throw crmError(seeded.error);
-  const { data, error } = await request.db
-    .from("email_templates")
-    .select(await columnsFor(request))
-    .eq("counselor_id", request.auth.userId)
-    .eq("template_set", set)
-    .order("created_at")
-    .limit(200);
-  if (error) throw crmError(error);
-  return ((data ?? []) as unknown as Row[]).map(toTemplate);
+  const read = async () => {
+    const { data, error } = await request.db
+      .from("email_templates")
+      .select(await columnsFor(request))
+      .eq("counselor_id", request.auth.userId)
+      .eq("template_set", set)
+      .order("created_at")
+      .limit(200);
+    if (error) throw crmError(error);
+    return (data ?? []) as unknown as Row[];
+  };
+  let rows = await read();
+  // ensure_email_templates writes the set only for a counselor who has none of it, so it is asked only then.
+  if (rows.length === 0) {
+    const seeded = await request.db.rpc("ensure_email_templates", { p_set: set });
+    if (seeded.error) throw crmError(seeded.error);
+    rows = await read();
+  }
+  return rows.map(toTemplate);
 }
 
 const DRAFT_SYSTEM = [
