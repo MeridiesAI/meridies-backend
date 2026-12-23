@@ -34,6 +34,8 @@ src/
 │   └── rateLimit.ts       # @fastify/rate-limit, per-user then per-IP
 ├── lib/
 │   ├── supabase.ts        # userClient (RLS applies) / serviceClient (bypasses)
+│   ├── keepAlive.ts       # connections to Supabase stay open 60 s between requests (Node's fetch closes them after 4)
+│   ├── bearer.ts          # the one place a token's signature is checked; a good token's claims are reused for up to a minute
 │   ├── access.ts          # counselor approval: the one definition (request gate + jobs)
 │   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261215000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
@@ -282,6 +284,16 @@ other practices grow (the speed test below caught the calendar feed and
 (`lib/guards.ts`) returns exactly what `private.can_view_student` allows (the
 roster, archived included, the students shared with them, and the caller), or
 null past 250 ids, when the query runs unscoped as before. RLS still applies on top.
+On the tables read for many students at once the policy itself now compares against the caller's list
+(`student_id = any ((select private.viewable_student_ids())::uuid[])`, `20261223600002`: asked once per query, and
+Postgres can find the rows by it), so an unfiltered list there reads its own rows only. Every other student table still
+asks `can_view_student` per row. **When a table starts being listed across students, move its read policy to the list**,
+with the row counts of `test/integration/rls-once-per-query.sql` as proof.
+**The helpers are `language plpgsql` on purpose** (`20261223600001`): Postgres keeps their plans, while a nested
+`language sql` SECURITY DEFINER function is planned again for every row (0.1 ms and up each). Keep them that way, keep
+`is_counselor` the only definition of an approved counselor, write parameters as `function_name.parameter`, and run
+`test/integration/rls-helpers-equivalence.sql` after changing one. Both proofs roll back; they need a local database, and
+the policy one locks the tables while it runs, so give it a copy (`createdb` + `pg_dump`) when others share the database.
 The calendar feed does not take that fallback: `buildCalendarFeed({ db, ownerId, role, caseload }, q)` needs the
 whole caseload for a counselor's whole calendar (`fullCaseloadStudentIds(db, counselorId)`, read page by page, never
 null), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4, in flight per build), because it also runs on the service
@@ -446,7 +458,8 @@ Two things the database enforces that the API must not be trusted to:
 - **Two-step login is enforced in the API and the database** (bug sweep 2026-11-28, P1; `lib/mfaGate.ts`,
   `20261215000002`). A password or Google sign-in is an `aal1` token; once a user has a VERIFIED factor, only an
   `aal2` token (the 6-digit code checked) opens anything. The API answers 401 `mfa_required` in `authenticate`,
-  before the profile read (the app sends that to `/login/two-step`). The database has the same rule,
+  whatever the profile read says (the two are asked together, and this verdict is looked at first; the app sends it to
+  `/login/two-step`). The database has the same rule,
   `private.mfa_satisfied(viewer)`, in two places: `private.account_open` (so every table's and `storage.objects`'
   restrictive `approval_gate` hides everything from that token, like a pending counselor) and PostgREST's
   pre-request check `request_guard.check` (`authenticator`'s `pgrst.db_pre_request`), which answers HTTP 401
@@ -5358,6 +5371,9 @@ step 1's and is never gated.
   check and by the conditional update's `.in("status", [...])` alike, so the two can't drift.
   `test/unit/open-statuses.test.ts` walks every status of each type.
 - CORS is an allowlist from `CORS_ORIGIN` — never `*`
+- Every answer says `Cache-Control: no-store` (`app.ts`; a route may set its own). So browser code calling this API must
+  not pass `cache: "no-store"` to `fetch`: Chrome then ignores its preflight cache, and every call pays an OPTIONS round
+  trip first (preflights are otherwise kept for two hours, per URL)
 - Treat model output as untrusted user content
 
 ## Caseload transfer
