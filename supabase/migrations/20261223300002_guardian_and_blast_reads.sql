@@ -167,6 +167,12 @@ declare
   v_aid      json;
   v_parents  json;
 begin
+  -- RLS already gives anyone else no rows. Said here too, before a row is read, because the same pooled connection also
+  -- runs this as the service role, and a Postgres older than 17.1 / 16.5 / 15.9 can reuse that plan (CVE-2024-10976).
+  if current_user in ('authenticated', 'anon') and p_counselor is distinct from (select auth.uid()) then
+    raise exception 'You can only read your own students' using errcode = '42501';
+  end if;
+
   select json_agg(json_build_object('id', r.id, 'full_name', r.full_name, 'email', r.email, 'grad_year', r.grad_year)),
          array_agg(r.id) filter (where p_class_years is null or btrim(coalesce(r.grad_year, ''), c_space) = any (p_class_years))
     into v_roster, v_ids

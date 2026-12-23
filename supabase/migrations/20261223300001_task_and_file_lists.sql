@@ -198,5 +198,8 @@ grant execute on function public.document_list_read(uuid, boolean) to authentica
 
 -- Both sides of folder_list_read's and document_list_read's "mine, or about my students". Without them the planner
 -- reads the whole table; with 20,000 folders and 100,000 files on file it uses both (bitmap or) and reads only these.
+-- Writes to the two tables wait while these build (under half a second on the test copies). If a long transaction holds
+-- a table, this gives up after three seconds with nothing changed, rather than queue everyone behind it: run it again.
+do $$ begin perform set_config('lock_timeout', '3s', true); end $$;
 create index if not exists folders_student_idx on public.folders (student_id) where student_id is not null;
 create index if not exists documents_owner_idx on public.documents (owner_id, created_at desc);

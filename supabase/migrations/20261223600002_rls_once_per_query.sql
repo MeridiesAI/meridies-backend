@@ -23,25 +23,24 @@
 -- table read by each kind of person under the old expressions and the new; rolled back).
 --
 -- Deploy order: after 20261223600001 (which makes the functions above cheap); the API either way. No route reads
--- anything new; not in REQUIRED_SCHEMA. Idempotent. ALTER POLICY needs each table to itself for an instant: the locks
--- are asked for together, for half a second at a time and up to thirty times, letting go of all of them in between, so
--- nobody's request waits longer than that or is cancelled for a deadlock. If the tables never come free it stops with
--- nothing changed and can be run again.
+-- anything new; not in REQUIRED_SCHEMA. Idempotent. ALTER POLICY needs each table to itself for an instant. The locks
+-- are taken all together and only if every table is free at that moment (NOWAIT), up to three hundred times, a tenth of
+-- a second apart: this never queues for a table, so nobody queues behind it and there is nothing to deadlock on. If the
+-- tables are never all free it stops with nothing changed and can be run again, at a quieter time.
 -- Rollback: the old expressions are in the `before` list of that test file.
 
 do $$
 begin
-  perform set_config('lock_timeout', '500ms', true); -- under deadlock_timeout (1 s), so it is always this side that gives way
-  for attempt in 1..30 loop
+  for attempt in 1..300 loop
     begin
       lock table public.activities, public.award_letters, public.awards, public.deadlines, public.deliverable_documents,
         public.deliverable_stages, public.deliverable_tracker_checks, public.deliverables, public.essays, public.guardians,
         public.meetings, public.red_flags, public.scholarship_matches, public.student_academics, public.student_aid_profiles,
         public.student_colleges, public.student_personal_details, public.student_polygon_axes, public.documents,
-        public.document_links, public.folders, public.profiles in access exclusive mode;
+        public.document_links, public.folders, public.profiles in access exclusive mode nowait;
       return;
     exception when lock_not_available then
-      perform pg_sleep(0.3);
+      perform pg_sleep(0.1);
     end;
   end loop;
   raise exception 'rls_once_per_query: the tables were busy; nothing was changed, run it again';

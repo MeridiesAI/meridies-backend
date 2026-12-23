@@ -28,6 +28,11 @@ export const MISSING_TTL_MS = 60_000;
 /** A table, column or relationship PostgREST or Postgres doesn't know (PGRST201: more than one relationship fits). */
 const MISSING = new Set(["PGRST200", "PGRST201", "PGRST204", "PGRST205", "42P01", "42703"]);
 const missingUntil = new Map<string, number>();
+/**
+ * How long the one-trip read may take. It is a shortcut with a fallback behind it, so it neither retries nor waits out
+ * the client's own deadline: with the database down, the separate reads then do both once, not a second time.
+ */
+export const ONE_TRIP_MS = 8_000;
 
 /** For tests. */
 export function resetStudentReads(): void {
@@ -64,7 +69,8 @@ export async function readStudent(db: SupabaseClient, studentId: string, read: S
   const columns = read.select.startsWith("*") ? read.select : `id, counselor_id, ${read.select}`;
   try {
     const base = db.from("profiles").select(columns).eq("id", studentId) as unknown as StudentQuery;
-    const { data, error } = await (read.shape ? read.shape(base) : base).maybeSingle();
+    const query = (read.shape ? read.shape(base) : base).retry(false).abortSignal(AbortSignal.timeout(ONE_TRIP_MS));
+    const { data, error } = await query.maybeSingle();
     if (error) {
       if (MISSING.has(error.code)) missingUntil.set(read.name, Date.now() + MISSING_TTL_MS);
       log?.warn({ code: error.code, read: read.name }, "one-trip student read failed: using the separate reads");
