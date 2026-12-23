@@ -70,7 +70,8 @@ export function rankSimilar(
   return out;
 }
 
-const toProfile = (r: Row, control: string | null): Profile => {
+/** A `college_stats` row as the ranking reads it. */
+export const toProfile = (r: Row, control: string | null = (r.control as string | null) ?? null): Profile => {
   const lo = r.sat_total_25 == null ? null : Number(r.sat_total_25);
   const hi = r.sat_total_75 == null ? null : Number(r.sat_total_75);
   return {
