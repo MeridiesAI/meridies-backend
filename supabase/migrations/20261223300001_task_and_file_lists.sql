@@ -12,7 +12,7 @@
 -- replace a chain of requests, and PostgREST's max_rows (1,000) no longer cuts the steps of a long task list.
 --
 -- Security: every function is SECURITY INVOKER. RLS applies to each table exactly as it does to a direct read, so
--- naming students can only narrow what comes back. EXECUTE for signed-in users only.
+-- naming students can only narrow what comes back. Nobody signed out may run them.
 --
 -- Deploy order: either. Until this is applied the routes read as before (lib/listReads.ts). Not in REQUIRED_SCHEMA.
 
@@ -50,6 +50,7 @@ as $$
 declare
   v_students  uuid[] := case when p_student is null then private.list_caseload_ids() else array[p_student] end;
   v_ids       uuid[];
+  v_checked   uuid[];
   v_tasks     json;
   v_stages    json;
   v_documents json;
@@ -95,16 +96,18 @@ begin
     from public.deliverable_tracker_latest c
    where c.deliverable_id = any (v_ids);
 
-  -- Only a check that holds values copied off a file is shown beside the profile's own.
-  if v_checks is not null then
+  -- Only a check that holds values copied off a file is shown beside the profile's own. The students go in as an
+  -- array: joined to a subquery, the planner reads the whole table and runs the RLS check on every row of it.
+  v_checked := array(
+    select distinct (c ->> 'student_id')::uuid from json_array_elements(v_checks) c
+     where json_typeof(c -> 'extracted_values') = 'array'
+  );
+  if cardinality(v_checked) > 0 then
     select json_agg(a) into v_academics
       from (
         select sa.student_id, sa.gpa_weighted, sa.gpa_unweighted, sa.class_rank, sa.sat_superscore, sa.act_composite
           from public.student_academics sa
-         where sa.student_id in (
-           select (c ->> 'student_id')::uuid from json_array_elements(v_checks) c
-            where json_typeof(c -> 'extracted_values') = 'array'
-         )
+         where sa.student_id = any (v_checked)
       ) a;
   end if;
 

@@ -34,6 +34,7 @@ declare
   v_caseload uuid[] := array_remove(private.list_caseload_ids(), v_me);
   v_readable uuid[];
   v_listed   uuid[];
+  v_unnamed  uuid[];
   v_students json;
   v_parents  json;
   v_accounts json;
@@ -62,10 +63,9 @@ begin
     ) x;
 
   -- Students shared with the caller whose profile RLS keeps from them: their parents are counted, never listed.
-  if exists (select 1 from unnest(v_caseload) u(id) where v_readable is null or u.id <> all (v_readable)) then
-    select count(*) into v_hidden
-      from public.guardians g
-     where g.student_id = any (array(select u.id from unnest(v_caseload) u(id) where v_readable is null or u.id <> all (v_readable)));
+  v_unnamed := array(select unnest(v_caseload) except select unnest(v_readable));
+  if cardinality(v_unnamed) > 0 then
+    select count(*) into v_hidden from public.guardians g where g.student_id = any (v_unnamed);
   end if;
 
   -- Every listed parent's account state in the same trip while there are few; past it the route asks for its page only.
