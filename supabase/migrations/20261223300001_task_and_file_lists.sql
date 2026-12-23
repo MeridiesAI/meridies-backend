@@ -18,18 +18,22 @@
 
 create or replace function private.list_caseload_ids()
 returns uuid[]
-language sql
+language plpgsql -- keeps its plan for the life of the connection; a SQL function is planned on every call
 stable
 security invoker
 set search_path = ''
 as $$
-  select array(
-    select p.id from public.profiles p where p.counselor_id = (select auth.uid())
+declare
+  v_me uuid := (select auth.uid());
+begin
+  return array(
+    select p.id from public.profiles p where p.counselor_id = v_me
     union
-    select c.student_id from public.student_collaborators c where c.counselor_id = (select auth.uid())
+    select c.student_id from public.student_collaborators c where c.counselor_id = v_me
     union
-    select (select auth.uid())
+    select v_me
   );
+end;
 $$;
 
 revoke all on function private.list_caseload_ids() from public, anon;
