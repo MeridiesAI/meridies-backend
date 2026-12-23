@@ -8,10 +8,11 @@ import { assertGpaFitsScale } from "../lib/gpaCheck.js";
 import { z } from "zod";
 import { registerCollection } from "../lib/collection.js";
 import { badRequest, forbidden, fromPostgrest, notFound } from "../lib/errors.js";
-import { requireRole, resolveStudentId } from "../lib/guards.js";
+import { requireRole, resolveStudentId, studentInQuestion } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoice } from "../lib/listLearning.js";
 import { bucketHistory } from "../lib/polygonHistory.js";
+import { many, ofStudent, readViewableStudent, type StudentRead } from "../lib/studentReads.js";
 import {
   toActivity,
   toAward,
@@ -155,6 +156,13 @@ async function logEssayProgress(
     .eq("essay_id", row.id as string);
 }
 
+/** Every axis, hidden ones too: "none at all" is what says the defaults were never seeded. */
+const AXES_READ: StudentRead = {
+  name: "polygon-axes",
+  select: ofStudent("axes", "student_polygon_axes"),
+  shape: (q) => q.order("sort_order", { referencedTable: "axes" }),
+};
+
 export default async function recordRoutes(app: FastifyInstance) {
   registerCollection(app, {
     path: "activities", table: "activities", body: activityBody, toDto: toActivity,
@@ -268,6 +276,13 @@ export default async function recordRoutes(app: FastifyInstance) {
 
   app.get("/polygon", { preHandler: app.authenticate }, async (request) => {
     const query = z.object({ studentId: z.string().uuid().optional() }).parse(request.query);
+    const row = await readViewableStudent(request, studentInQuestion(request, query.studentId), AXES_READ);
+    const axes = many(row?.axes);
+    // A counselor's first look at a student with no axes seeds them, below.
+    if (row && (axes.length > 0 || request.profile.role !== "counselor")) {
+      return axes.filter((r) => r.hidden === false).map((r) => toPolygonAxis(r as never));
+    }
+
     const student = await resolveStudentId(request, query.studentId, "view");
 
     // Seed the defaults on first read so a fresh student still has a shape.

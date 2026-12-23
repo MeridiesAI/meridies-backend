@@ -80,7 +80,11 @@ export async function loadFamilyVisibility(db: SupabaseClient, studentId: string
     if (isResultsNotApplied(error)) return { available: false, visibility: { ...DEFAULT_FAMILY_VISIBILITY }, updatedAt: null };
     throw fromPostgrest(error);
   }
-  const row = (data ?? null) as Record<string, unknown> | null;
+  return visibilityStateFrom((data ?? null) as Record<string, unknown> | null);
+}
+
+/** The switches from a `student_alert_prefs` row that was read with their columns; null is a student with no row. */
+export function visibilityStateFrom(row: Record<string, unknown> | null): FamilyVisibilityState {
   return {
     available: true,
     visibility: visibilityFromRow(row),

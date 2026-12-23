@@ -22,8 +22,9 @@ import { badRequest, forbidden, fromPostgrest, notFound } from "./errors.js";
 import { fourPointGpa, GPA_SCALE_CHOICES } from "./gpa.js";
 import { assertGpaFitsScale } from "./gpaCheck.js";
 import { resultsUnavailable } from "./resultsAvailability.js";
-import { loadIntakeFills, questionnaireFields, type QuestionnaireField } from "./intakeFills.js";
+import { loadIntakeFills, questionnaireFields, type IntakeFill, type QuestionnaireField } from "./intakeFills.js";
 import { toRankBand } from "./serialize.js";
+import { many, ofStudent, one, readStudent, type StudentQuery, type StudentRead } from "./studentReads.js";
 
 type Row = Record<string, unknown>;
 
@@ -92,12 +93,70 @@ export type StudentInfo = {
   fromQuestionnaire: QuestionnaireField[];
 };
 
+/** The rows the info card is built from. `bands` are read only when a rank can be derived. */
+type InfoRows = {
+  profile: Row;
+  details: Row;
+  academics: Row;
+  guardian: Row | null;
+  applications: number;
+  fills: IntakeFill[];
+  bands: (highSchoolId: string) => Promise<Row[]>;
+};
+
+/** What the info card embeds on the student's row; `infoShape` orders and limits it. */
+const INFO_SELECT = [
+  "full_name, email, phone, high_school, high_school_id, grad_year",
+  ofStudent("details", "student_personal_details"),
+  ofStudent("academics", "student_academics"),
+  ofStudent("guardians", "guardians", "id, full_name, email, phone, is_primary, created_at"),
+  ofStudent("colleges", "student_colleges", "id"),
+  "school:high_schools!profiles_high_school_id_fkey(bands:high_school_rank_bands(*))",
+].join(", ");
+
+const infoShape = (q: StudentQuery): StudentQuery =>
+  q
+    .order("is_primary", { referencedTable: "guardians", ascending: false })
+    .order("created_at", { referencedTable: "guardians", ascending: true })
+    .limit(1, { referencedTable: "guardians" })
+    .order("min_weighted_gpa", { referencedTable: "school.bands", ascending: false });
+
+const INFO_READ: StudentRead = { name: "student-info", select: INFO_SELECT, shape: infoShape };
+
+/** The info card with more of the student's row beside it, for the two pages that open on it. */
+export const infoRead = (name: string, extra: string[], shape: (q: StudentQuery) => StudentQuery = (q) => q): StudentRead => ({
+  name,
+  select: [INFO_SELECT, ...extra].join(", "),
+  shape: (q) => shape(infoShape(q)),
+});
+
+/** The card from a row read with INFO_READ or `infoRead`. */
+export function studentInfoFromRow(db: SupabaseClient, row: Row, fills: IntakeFill[]): Promise<StudentInfo> {
+  const school = one(row.school);
+  return buildStudentInfo(String(row.id), {
+    profile: row,
+    details: one(row.details) ?? {},
+    academics: one(row.academics) ?? {},
+    guardian: one(row.guardians),
+    applications: many(row.colleges).length,
+    fills,
+    bands: (id) => (school ? Promise.resolve(many(school.bands)) : loadRankBands(db, id)),
+  });
+}
+
 export async function loadStudentInfo(
   db: SupabaseClient,
   studentId: string,
   log?: FastifyBaseLogger
 ): Promise<StudentInfo | null> {
-  const [profile, details, academics, guardians, colleges, fills] = await Promise.all([
+  const [row, fills] = await Promise.all([
+    readStudent(db, studentId, INFO_READ, log),
+    loadIntakeFills(db, studentId, log),
+  ]);
+  if (row) return studentInfoFromRow(db, row, fills);
+
+  // Table by table: the student isn't the caller's to see, or the one-trip read failed (lib/studentReads.ts).
+  const [profile, details, academics, guardians, colleges] = await Promise.all([
     db
       .from("profiles")
       .select("id, full_name, email, phone, high_school, high_school_id, grad_year")
@@ -113,7 +172,6 @@ export async function loadStudentInfo(
       .order("created_at", { ascending: true })
       .limit(1),
     db.from("student_colleges").select("id", { count: "exact", head: true }).eq("student_id", studentId),
-    loadIntakeFills(db, studentId, log),
   ]);
 
   if (profile.error) throw fromPostgrest(profile.error);
@@ -122,10 +180,19 @@ export async function loadStudentInfo(
   if (academics.error) throw fromPostgrest(academics.error);
   if (guardians.error) throw fromPostgrest(guardians.error);
 
-  const p = profile.data as Row;
-  const d = (details.data ?? {}) as Row;
-  const a = (academics.data ?? {}) as Row;
-  const g = ((guardians.data ?? [])[0] ?? null) as Row | null;
+  return buildStudentInfo(studentId, {
+    profile: profile.data as Row,
+    details: (details.data ?? {}) as Row,
+    academics: (academics.data ?? {}) as Row,
+    guardian: ((guardians.data ?? [])[0] ?? null) as Row | null,
+    applications: colleges.count ?? 0,
+    fills,
+    bands: (id) => loadRankBands(db, id),
+  });
+}
+
+async function buildStudentInfo(studentId: string, rows: InfoRows): Promise<StudentInfo> {
+  const { profile: p, details: d, academics: a, guardian: g } = rows;
 
   const gpaWeighted = n(a.gpa_weighted);
   const gpaScale = s(a.gpa_scale);
@@ -133,7 +200,7 @@ export async function loadStudentInfo(
   const rank =
     gpaWeighted !== null && rankGpa === null
       ? { read: null, reason: "Class rank needs a GPA on a 4- or 5-point scale" }
-      : await deriveClassRank(db, s(p.high_school_id), rankGpa);
+      : await deriveClassRank(rows.bands, s(p.high_school_id), rankGpa);
 
   const contact = s(d.contact_email);
   return {
@@ -168,27 +235,30 @@ export async function loadStudentInfo(
     act: n(a.act_composite),
     rigor: s(a.rigor_context),
     intendedMajors: Array.isArray(d.intended_majors) ? (d.intended_majors as unknown[]).map(String) : [],
-    applications: colleges.count ?? 0,
-    fromQuestionnaire: questionnaireFields(fills),
+    applications: rows.applications,
+    fromQuestionnaire: questionnaireFields(rows.fills),
   };
 }
 
-async function deriveClassRank(
-  db: SupabaseClient,
-  highSchoolId: string | null,
-  weightedGpa: number | null
-): Promise<{ read: RankRead | null; reason: string | null }> {
-  if (!highSchoolId) return { read: null, reason: "The high school isn't linked to a published profile" };
-  if (weightedGpa === null) return { read: null, reason: "No weighted GPA on file" };
-
+async function loadRankBands(db: SupabaseClient, highSchoolId: string): Promise<Row[]> {
   const { data, error } = await db
     .from("high_school_rank_bands")
     .select("*")
     .eq("high_school_id", highSchoolId)
     .order("min_weighted_gpa", { ascending: false });
   if (error) throw fromPostgrest(error);
+  return (data ?? []) as Row[];
+}
 
-  const bands = (data ?? []).map((r) => toRankBand(r as Row));
+async function deriveClassRank(
+  loadBands: (highSchoolId: string) => Promise<Row[]>,
+  highSchoolId: string | null,
+  weightedGpa: number | null
+): Promise<{ read: RankRead | null; reason: string | null }> {
+  if (!highSchoolId) return { read: null, reason: "The high school isn't linked to a published profile" };
+  if (weightedGpa === null) return { read: null, reason: "No weighted GPA on file" };
+
+  const bands = (await loadBands(highSchoolId)).map((r) => toRankBand(r));
   const read = rankPercentile(bands, weightedGpa);
   if (read) return { read, reason: null };
   return {
@@ -426,23 +496,44 @@ export async function deriveAxisScores(
     if (r.error) throw fromPostgrest(r.error);
   }
 
-  const a = (academics.data ?? {}) as Row;
+  return axisScores({
+    academics: academics.data as Row | null,
+    courses: (courses.data ?? []) as Row[],
+    activities: activities.count ?? 0,
+    awards: awards.count ?? 0,
+    essays: (essays.data ?? []) as Row[],
+    recs: (recs.data ?? []) as Row[],
+  });
+}
+
+/** What is on file, as the scores are derived from it: rows where a status or type matters, counts elsewhere. */
+export type ScoreInputs = {
+  academics: Row | null;
+  courses: Row[];
+  activities: number;
+  awards: number;
+  essays: Row[];
+  recs: Row[];
+};
+
+export function axisScores(on: ScoreInputs): Record<string, number | null> {
+  const a = on.academics ?? {};
   const gpa = fourPointGpa(n(a.gpa_weighted), s(a.gpa_scale));
   const sat = n(a.sat_superscore);
   const act = n(a.act_composite);
 
-  const courseRows = (courses.data ?? []) as Row[];
+  const courseRows = on.courses;
   const rigorous = courseRows.filter((c) =>
     ["ap", "ib", "college", "dual-enrollment"].includes(String(c.type))
   ).length;
   const rigorCount = courseRows.length > 0 ? rigorous : n(a.rigor_count);
 
-  const activityCount = activities.count ?? 0;
-  const awardCount = awards.count ?? 0;
+  const activityCount = on.activities;
+  const awardCount = on.awards;
 
-  const essayRows = (essays.data ?? []) as Row[];
+  const essayRows = on.essays;
 
-  const recRows = (recs.data ?? []) as Row[];
+  const recRows = on.recs;
 
   const grades = gpa === null ? null : clampPct((gpa / 4.5) * 100);
   return {
@@ -626,6 +717,56 @@ export async function loadPolygon(
   studentId: string,
   opts: { persist: boolean }
 ): Promise<PolygonResponse> {
+  const row = await readStudent(db, studentId, POLYGON_READ);
+  return (row && (await polygonFromRow(db, row, opts))) ?? loadPolygonSeparately(db, studentId, opts);
+}
+
+/**
+ * The axes, what their scores are derived from, and the counselor's hide switch, in one trip
+ * (lib/studentReads.ts). An axis row is counted by its id: a student's sheets hold at most 30 rows each.
+ */
+export const POLYGON_READ: StudentRead = {
+  name: "student-polygon",
+  select: [
+    ofStudent("settings", "student_polygon_settings", "hidden_by_counselor"),
+    ofStudent("axes", "student_polygon_axes"),
+    ofStudent("academics", "student_academics", "gpa_weighted, gpa_scale, sat_superscore, act_composite, rigor_count"),
+    ofStudent("courses", "courses", "type"),
+    ofStudent("activities", "activities", "id"),
+    ofStudent("awards", "awards", "id"),
+    ofStudent("essays", "essays", "status"),
+    ofStudent("recs", "deliverables", "status"),
+  ].join(", "),
+  shape: (q) => q.order("sort_order", { referencedTable: "axes" }).eq("recs.kind", "recommendation"),
+};
+
+/** The counselor's hide switch on a row read with POLYGON_READ or YEARS_READ. */
+export const hiddenOnRow = (row: Row): boolean => one(row.settings)?.hidden_by_counselor === true;
+
+/** The polygon from a row read with POLYGON_READ; null when the defaults still have to be seeded (a write). */
+export async function polygonFromRow(
+  db: SupabaseClient,
+  row: Row,
+  opts: { persist: boolean }
+): Promise<PolygonResponse | null> {
+  const axes = many(row.axes);
+  if (opts.persist && axes.length === 0) return null;
+  const derived = axisScores({
+    academics: one(row.academics),
+    courses: many(row.courses),
+    activities: many(row.activities).length,
+    awards: many(row.awards).length,
+    essays: many(row.essays),
+    recs: many(row.recs),
+  });
+  return refreshAxes(db, axes, derived, opts);
+}
+
+async function loadPolygonSeparately(
+  db: SupabaseClient,
+  studentId: string,
+  opts: { persist: boolean }
+): Promise<PolygonResponse> {
   if (opts.persist) {
     const seeded = await db.rpc("ensure_default_polygon_axes", { p_student: studentId });
     if (seeded.error) throw fromPostgrest(seeded.error);
@@ -636,24 +777,36 @@ export async function loadPolygon(
     deriveAxisScores(db, studentId),
   ]);
   if (error) throw fromPostgrest(error);
-  const rows = (data ?? []) as Row[];
+  return refreshAxes(db, (data ?? []) as Row[], derived, opts);
+}
 
+/** Today's derived scores on the axes: stored where one moved (the counselor), or in memory only (the student). */
+async function refreshAxes(
+  db: SupabaseClient,
+  rows: Row[],
+  derived: Record<string, number | null>,
+  opts: { persist: boolean }
+): Promise<PolygonResponse> {
+  const moved: Row[] = [];
   for (const row of rows) {
     const key = String(row.key);
     if (row.source !== "default" || !(key in derived)) continue;
     const next = derived[key];
     const current = row.auto_score == null ? null : Number(row.auto_score);
     if (next === current) continue;
-    if (opts.persist) {
-      const { error: updateError } = await db
-        .from("student_polygon_axes")
-        .update({ auto_score: next })
-        .eq("id", row.id as string);
-      if (updateError) throw fromPostgrest(updateError);
-    }
     row.auto_score = next;
+    moved.push(row);
   }
-
+  if (opts.persist && moved.length > 0) {
+    // Different rows of one student, so the order they land in doesn't matter: together, not one after another.
+    const saved = await Promise.all(
+      moved.map((row) =>
+        db.from("student_polygon_axes").update({ auto_score: row.auto_score }).eq("id", row.id as string)
+      )
+    );
+    const failed = saved.find((r) => r.error);
+    if (failed?.error) throw fromPostgrest(failed.error);
+  }
   return polygonResponse(rows.map(toAxisDto), !opts.persist);
 }
 
@@ -681,17 +834,39 @@ export async function loadPolygonYears(db: SupabaseClient, studentId: string) {
   if (axes.error) throw fromPostgrest(axes.error);
   if (history.error) throw fromPostgrest(history.error);
 
-  const gradYear = Number.parseInt(String(profile.data?.grad_year ?? ""), 10);
+  return polygonYears(profile.data?.grad_year, (axes.data ?? []) as Row[], (history.data ?? []) as Row[]);
+}
+
+/** What the scrubber is drawn from, and the counselor's hide switch, in one trip (lib/studentReads.ts). */
+export const YEARS_READ: StudentRead = {
+  name: "student-polygon-years",
+  select: [
+    "grad_year",
+    ofStudent("settings", "student_polygon_settings", "hidden_by_counselor"),
+    ofStudent("axes", "student_polygon_axes", "key, hidden, sort_order"),
+    ofStudent("history", "polygon_axis_history", "axis_key, label, score, recorded_at"),
+  ].join(", "),
+  shape: (q) =>
+    q
+      .order("sort_order", { referencedTable: "axes" })
+      .order("recorded_at", { referencedTable: "history", ascending: true })
+      .limit(2000, { referencedTable: "history" }),
+};
+
+export const yearsFromRow = (row: Row) => polygonYears(row.grad_year, many(row.axes), many(row.history));
+
+function polygonYears(grad: unknown, axes: Row[], history: Row[]) {
+  const gradYear = Number.parseInt(String(grad ?? ""), 10);
   if (!Number.isFinite(gradYear)) {
     return { gradYear: null, years: [] as YearPoint[], unavailableReason: "No graduation year on file" };
   }
 
-  const visibleKeys = ((axes.data ?? []) as Row[])
+  const visibleKeys = axes
     .filter((r) => r.hidden !== true)
     .map((r) => String(r.key));
 
   const years = schoolYearHistory(
-    ((history.data ?? []) as Row[]).map((r) => ({
+    history.map((r) => ({
       axisKey: String(r.axis_key),
       label: String(r.label),
       score: Number(r.score),

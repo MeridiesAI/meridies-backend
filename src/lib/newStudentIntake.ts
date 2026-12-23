@@ -167,19 +167,37 @@ export async function intakeItemsByInvitation(
 
 /** The student's own request card: what the invitation says, without reading it. */
 export async function loadMyIntake(request: FastifyRequest) {
+  const card = await loadMyIntakeCard(request);
+  return card && withWaived(request, card);
+}
+
+export type MyIntakeCard = {
+  invitationId: string;
+  submittedAt: string | null;
+  confirmedAt: string | null;
+  counselorName: string | null;
+};
+
+/** The card without the waived requests, for a caller that doesn't need them or reads them beside something else. */
+export async function loadMyIntakeCard(request: FastifyRequest): Promise<MyIntakeCard | null> {
   const { data, error } = await request.db.rpc("my_intake");
   if (error) throw fromPostgrest(error);
   const row = ((data ?? []) as Row[])[0];
   if (!row) return null;
-  const confirmedAt = (row.confirmed_at as string | null) ?? null;
   return {
     invitationId: String(row.invitation_id),
     submittedAt: (row.submitted_at as string | null) ?? null,
-    confirmedAt,
+    confirmedAt: (row.confirmed_at as string | null) ?? null,
     counselorName: (row.counselor_name as string | null) ?? null,
+  };
+}
+
+export async function withWaived(request: FastifyRequest, card: MyIntakeCard) {
+  return {
+    ...card,
     // The requests the counselor confirmed over (20261101000001): the student's red card stays for these only.
     // Before that migration there are none, which is the card as it was: gone once confirmed.
-    waivedRequestIds: confirmedAt ? await myWaivedRequestIds(request) : [],
+    waivedRequestIds: card.confirmedAt ? await myWaivedRequestIds(request) : [],
   };
 }
 

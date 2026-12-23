@@ -143,6 +143,11 @@ export async function loadPreferences(db: SupabaseClient, studentId: string): Pr
   return toDto(db, await readRow(db, studentId));
 }
 
+/** The same from a `student_preferences` row read elsewhere (null: none saved). */
+export function preferencesFrom(db: SupabaseClient, row: Row | null): Promise<StudentPreferences> {
+  return toDto(db, row ?? { ...DEFAULTS });
+}
+
 /** A banner path is "<student id>/<uuid>.<ext>", under the student's own prefix. */
 export function isOwnBannerPath(studentId: string, path: string): boolean {
   const [prefix, file, ...rest] = path.split("/");

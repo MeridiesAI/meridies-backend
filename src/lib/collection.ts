@@ -11,8 +11,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z, type ZodTypeAny } from "zod";
 import { badRequest, fromPostgrest, notFound } from "./errors.js";
-import { resolveStudentId } from "./guards.js";
+import { resolveStudentId, studentInQuestion } from "./guards.js";
 import { limit, startLimit } from "./limits.js";
+import { many, ofStudent, readViewableStudent } from "./studentReads.js";
 
 const idParam = z.object({ id: z.string().uuid() });
 const listQuery = z.object({ studentId: z.string().uuid().optional() });
@@ -159,9 +160,41 @@ export function registerCollection<T extends ZodTypeAny>(
   const { path, table, body, toDto } = opts;
   const order = opts.orderBy ?? { column: "sort_order", ascending: true };
 
+  /**
+   * A counselor's list with the access check in the same trip (lib/studentReads.ts); null when the check must run
+   * on its own first. A student's own list needs no check, so it is one trip already.
+   */
+  async function listInOneTrip(request: FastifyRequest, studentId: string | undefined) {
+    const about = studentInQuestion(request, studentId);
+    if (!about || about === request.auth.userId) return null;
+    const query = (request.query ?? {}) as Record<string, unknown>;
+    const filters: [string, string][] = [];
+    for (const filter of opts.filters ?? []) {
+      const raw = query[filter.param];
+      if (raw === undefined || raw === "") continue;
+      const value = (filter.schema ?? z.string().uuid()).safeParse(raw);
+      // Refused below, after the access check, as ever.
+      if (!value.success) return null;
+      filters.push([filter.column, value.data as string]);
+    }
+    const row = await readViewableStudent(request, about, {
+      name: `${path}:list`,
+      select: ofStudent("rows", table),
+      shape: (q) =>
+        filters
+          .reduce((out, [column, value]) => out.eq(`rows.${column}`, value), q)
+          .order(order.column, { referencedTable: "rows", ascending: order.ascending ?? true })
+          .limit(500, { referencedTable: "rows" }),
+    });
+    return row && many(row.rows);
+  }
+
   // Per-student lists the app fans out across a roster: 300, the in-process cap.
   app.get(`/${path}`, { preHandler: [app.authenticate, limit(`${path}:list`, 300, 60)] }, async (request) => {
     const { studentId } = listQuery.parse(request.query);
+    const rows = await listInOneTrip(request, studentId);
+    if (rows) return rows.map(toDto);
+
     const student = await resolveStudentId(request, studentId, "view");
 
     let builder = request.db.from(table).select("*").eq("student_id", student);

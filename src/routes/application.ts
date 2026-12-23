@@ -18,14 +18,14 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { activityProposalsFromDocument } from "../lib/activityListImport.js";
 import { registerCollection } from "../lib/collection.js";
-import { collegeLogoUrls } from "../lib/collegeLogos.js";
+import { collegeLogoUrls, logoUrlOf, type CollegeLogoRow } from "../lib/collegeLogos.js";
 import { essayOnly, readStoredText } from "../lib/applicationText.js";
 import { documentReadableForTask, toAiDoc } from "../lib/context/documentAi.js";
-import { loadCollegePhotos } from "../lib/collegePhotos.js";
+import { loadCollegePhotos, PHOTO_COLUMNS, type CollegePhotoRow } from "../lib/collegePhotos.js";
 import { importActivitiesFromDocument } from "../lib/activityImport.js";
 import { badRequest, conflict, forbidden, fromPostgrest, HttpError, notFound } from "../lib/errors.js";
 import { serializeErr } from "../lib/requestLog.js";
-import { resolveStudentId } from "../lib/guards.js";
+import { resolveStudentId, studentInQuestion } from "../lib/guards.js";
 import { loadIntakeFills, questionnaireRowIds } from "../lib/intakeFills.js";
 import { limit } from "../lib/limits.js";
 import { logChoice, type ChoiceSource } from "../lib/listLearning.js";
@@ -42,11 +42,13 @@ import {
   type SupplementLayout,
 } from "../lib/supplementLayout.js";
 import { noticeEssayEdit } from "../lib/essayNotice.js";
+import { many, ofStudent, one, readViewableStudent, type StudentRead } from "../lib/studentReads.js";
 import { deadlineAfterRoundChange, knownDate, loadOfficialDeadlines } from "../lib/officialDeadlines.js";
 import {
   ESSAY_SELECT,
   GRADES,
   initialsOf,
+  LIST_COLLEGE_COLUMNS,
   LIST_SELECT,
   RECOGNITION,
   STAGE_STATUS,
@@ -119,6 +121,209 @@ async function listRows(request: FastifyRequest, studentId: string): Promise<Row
     .limit(200);
   if (error) throw fromPostgrest(error);
   return (data ?? []) as Row[];
+}
+
+/** The College list board's rows: the list, the open recommendations not on it, and what each school shows. */
+type Board = {
+  rows: Row[];
+  openRecs: Row[];
+  /** Who recommended each, by id. */
+  names: Map<string, string>;
+  counts: Map<string, number>;
+  photos: Map<string, CollegePhotoRow>;
+  logos: Map<string, string>;
+};
+
+const notOnList = (rows: Row[]) => (r: Row) =>
+  !rows.some(
+    (l) =>
+      (r.college_id && l.college_id === r.college_id) ||
+      String(l.name).trim().toLowerCase() === String(r.name).trim().toLowerCase()
+  );
+
+const SCHOOL_MEDIA = `photo:college_photos(${PHOTO_COLUMNS}), logo:college_logos(college_id, storage_path, checked_at)`;
+
+/** The board in one trip (lib/studentReads.ts): each school brings its photo, logo and this cycle's prompts along. */
+const LIST_READ = (): StudentRead => ({
+  name: "college-list",
+  select: [
+    ofStudent("rows", "student_colleges", `*, college:colleges(${LIST_COLLEGE_COLUMNS}, ${SCHOOL_MEDIA}, supplements:college_supplements(college_id))`),
+    ofStudent(
+      "recs",
+      "student_college_recommendations",
+      `*, by:profiles!student_college_recommendations_recommended_by_fkey(id, full_name), college:colleges(${SCHOOL_MEDIA})`
+    ),
+  ].join(", "),
+  shape: (q) =>
+    q
+      .order("sort_order", { referencedTable: "rows", ascending: true })
+      .order("created_at", { referencedTable: "rows", ascending: true })
+      .limit(200, { referencedTable: "rows" })
+      .eq("rows.college.supplements.admission_cycle", currentCycle())
+      .eq("recs.status", "open")
+      .order("created_at", { referencedTable: "recs", ascending: true })
+      .limit(100, { referencedTable: "recs" }),
+});
+
+function boardFrom(row: Row): Board {
+  const rows = many(row.rows);
+  const recs = many(row.recs);
+  const board: Board = { rows, openRecs: recs.filter(notOnList(rows)), names: new Map(), counts: new Map(), photos: new Map(), logos: new Map() };
+  for (const r of [...rows, ...recs]) {
+    const school = one(r.college);
+    if (!school || typeof r.college_id !== "string") continue;
+    const photo = one(school.photo);
+    if (photo) board.photos.set(r.college_id, photo as unknown as CollegePhotoRow);
+    const logo = logoUrlOf(one(school.logo) as CollegeLogoRow | null);
+    if (logo) board.logos.set(r.college_id, logo);
+    if (school.supplements !== undefined) board.counts.set(r.college_id, many(school.supplements).length);
+  }
+  for (const r of recs) {
+    const by = one(r.by);
+    if (by) board.names.set(String(by.id), String(by.full_name ?? ""));
+  }
+  return board;
+}
+
+/** The board table by table, for a caller the one-trip read doesn't settle; the caller's access is already checked. */
+async function boardRows(request: FastifyRequest, studentId: string): Promise<Board> {
+  const [rows, recs] = await Promise.all([
+    listRows(request, studentId),
+    request.db
+      .from("student_college_recommendations")
+      .select("*")
+      .eq("student_id", studentId)
+      .eq("status", "open")
+      .order("created_at", { ascending: true })
+      .limit(100),
+  ]);
+  if (recs.error) throw fromPostgrest(recs.error);
+  const openRecs = ((recs.data ?? []) as Row[]).filter(notOnList(rows));
+  const idsOf = (list: Row[]) => list.map((r) => r.college_id).filter((v): v is string => typeof v === "string");
+  const collegeIds = idsOf(rows);
+  const shown = [...collegeIds, ...idsOf(openRecs)];
+  const by = [...new Set(openRecs.map((r) => r.recommended_by).filter(Boolean))] as string[];
+  const [counts, photos, logos, people] = await Promise.all([
+    supplementCounts(request, collegeIds),
+    loadCollegePhotos(request.db, shown, request.log),
+    collegeLogoUrls(request.db, shown, request.log),
+    by.length > 0 ? request.db.from("profiles").select("id, full_name").in("id", by) : Promise.resolve({ data: [] as Row[] }),
+  ]);
+  const names = new Map(((people.data ?? []) as Row[]).map((p) => [String(p.id), String(p.full_name ?? "")]));
+  return { rows, openRecs, names, counts, photos, logos };
+}
+
+/** What the Essays section reads: the schools, every essay row, this cycle's prompts, the Docs, the layout choice. */
+type EssaysPage = { colleges: Row[]; essays: Row[]; prompts: Row[]; docs: Row[]; layout: SupplementLayout | null };
+
+/**
+ * This cycle's prompts of the schools on a list. Read on its own, never embedded under each school: campuses that
+ * share a prompt (the UCs) have a row each with the same `sort_order`, the app keeps the first and matches essays to
+ * its id, and embedding would put them in the order of the student's list instead of this query's.
+ */
+async function promptRows(request: FastifyRequest, colleges: Row[], cycle: string): Promise<Row[]> {
+  const collegeIds = colleges.map((r) => r.college_id).filter((v): v is string => typeof v === "string");
+  if (collegeIds.length === 0) return [];
+  const { data, error } = await request.db
+    .from("college_supplements")
+    .select("*")
+    .in("college_id", collegeIds)
+    .eq("admission_cycle", cycle)
+    .order("sort_order");
+  if (error) throw fromPostgrest(error);
+  return (data ?? []) as Row[];
+}
+
+/** The Essays section but its prompts in one trip (lib/studentReads.ts). */
+const ESSAYS_READ: StudentRead = {
+  name: "application-essays",
+  select: [
+    `layout:profile->>${LAYOUT_PROFILE_KEY}`,
+    ofStudent("colleges", "student_colleges"),
+    ofStudent("essays", "essays", ESSAY_SELECT),
+    ofStudent("docs", "supplement_docs"),
+  ].join(", "),
+  shape: (q) =>
+    q
+      .order("sort_order", { referencedTable: "colleges", ascending: true })
+      .order("created_at", { referencedTable: "colleges", ascending: true })
+      .limit(200, { referencedTable: "colleges" })
+      .order("sort_order", { referencedTable: "essays", ascending: true })
+      .order("created_at", { referencedTable: "essays", ascending: true })
+      .limit(300, { referencedTable: "essays" })
+      .order("created_at", { referencedTable: "docs" })
+      .limit(100, { referencedTable: "docs" }),
+};
+
+async function essaysFrom(request: FastifyRequest, row: Row, cycle: string): Promise<EssaysPage> {
+  const colleges = many(row.colleges);
+  return {
+    colleges,
+    essays: many(row.essays),
+    prompts: await promptRows(request, colleges, cycle),
+    docs: many(row.docs),
+    layout: readLayoutPreference({ [LAYOUT_PROFILE_KEY]: row.layout }),
+  };
+}
+
+/** The same table by table, for a caller the one-trip read doesn't settle; the caller's access is already checked. */
+async function essayRows(request: FastifyRequest, studentId: string, cycle: string): Promise<EssaysPage> {
+  const colleges = await listRows(request, studentId);
+  const [essays, prompts, docs, layout] = await Promise.all([
+    request.db
+      .from("essays")
+      .select(ESSAY_SELECT)
+      .eq("student_id", studentId)
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true })
+      .limit(300),
+    promptRows(request, colleges, cycle),
+    request.db.from("supplement_docs").select("*").eq("student_id", studentId).order("created_at").limit(100),
+    loadLayoutPreference(request, studentId),
+  ]);
+  if (essays.error) throw fromPostgrest(essays.error);
+  if (docs.error) throw fromPostgrest(docs.error);
+  return {
+    colleges,
+    essays: (essays.data ?? []) as Row[],
+    prompts,
+    docs: (docs.data ?? []) as Row[],
+    layout,
+  };
+}
+
+/** The counselor's layout choice for a student, from `profiles.profile`; null when none (or unreadable). */
+async function loadLayoutPreference(request: FastifyRequest, studentId: string): Promise<SupplementLayout | null> {
+  const { data, error } = await request.db
+    .from("profiles")
+    .select(`layout:profile->>${LAYOUT_PROFILE_KEY}`)
+    .eq("id", studentId)
+    .maybeSingle<{ layout: unknown }>();
+  if (error || !data) return null;
+  return readLayoutPreference({ [LAYOUT_PROFILE_KEY]: data.layout });
+}
+
+/** Both sheets in one trip (lib/studentReads.ts). */
+const SHEETS_READ: StudentRead = {
+  name: "application-sheets",
+  select: [ofStudent("activities", "activities"), ofStudent("honors", "awards")].join(", "),
+  shape: (q) =>
+    ["activities", "honors"].reduce(
+      (out, sheet) =>
+        out.order("sort_order", { referencedTable: sheet }).order("created_at", { referencedTable: sheet }).limit(100, { referencedTable: sheet }),
+      q
+    ),
+};
+
+async function sheetRows(request: FastifyRequest, studentId: string) {
+  const [activities, honors, fills] = await Promise.all([
+    request.db.from("activities").select("*").eq("student_id", studentId).order("sort_order").order("created_at").limit(100),
+    request.db.from("awards").select("*").eq("student_id", studentId).order("sort_order").order("created_at").limit(100),
+    loadIntakeFills(request.db, studentId, request.log),
+  ]);
+  if (activities.error) throw fromPostgrest(activities.error);
+  if (honors.error) throw fromPostgrest(honors.error);
+  return { activities: (activities.data ?? []) as Row[], honors: (honors.data ?? []) as Row[], fills };
 }
 
 async function loadListRow(request: FastifyRequest, id: string): Promise<Row> {
@@ -418,46 +623,12 @@ export default async function applicationRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("application:college-list", 240, 60)] },
     async (request) => {
       const q = studentQuery.parse(request.query);
-      const studentId = await resolveStudentId(request, q.studentId, "view");
-      const rows = await listRows(request, studentId);
-      const collegeIds = rows.map((r) => r.college_id).filter((v): v is string => typeof v === "string");
-      const [counts, photos] = await Promise.all([
-        supplementCounts(request, collegeIds),
-        loadCollegePhotos(request.db, collegeIds, request.log),
-      ]);
-
-      const recs = await request.db
-        .from("student_college_recommendations")
-        .select("*")
-        .eq("student_id", studentId)
-        .eq("status", "open")
-        .order("created_at", { ascending: true })
-        .limit(100);
-      if (recs.error) throw fromPostgrest(recs.error);
-
-      const by = [...new Set((recs.data ?? []).map((r) => r.recommended_by).filter(Boolean))] as string[];
-      const names = new Map<string, string>();
-      if (by.length > 0) {
-        const { data } = await request.db.from("profiles").select("id, full_name").in("id", by);
-        for (const p of data ?? []) names.set(String(p.id), String(p.full_name ?? ""));
-      }
-      const onList = (r: Row) =>
-        rows.some(
-          (l) =>
-            (r.college_id && l.college_id === r.college_id) ||
-            String(l.name).trim().toLowerCase() === String(r.name).trim().toLowerCase()
-        );
-
-      const openRecs = (recs.data ?? []).filter((r) => !onList(r as Row));
-      const recIds = openRecs.map((r) => r.college_id).filter((v): v is string => typeof v === "string");
-      const [recPhotos, logos] = await Promise.all([
-        loadCollegePhotos(request.db, recIds, request.log),
-        collegeLogoUrls(request.db, [...collegeIds, ...recIds], request.log),
-      ]);
+      const row = await readViewableStudent(request, studentInQuestion(request, q.studentId), LIST_READ());
+      const board = row ? boardFrom(row) : await boardRows(request, await resolveStudentId(request, q.studentId, "view"));
       return {
-        rows: rows.map((r) => toListCollege(r, counts, photos, logos)),
-        recommendations: openRecs.map((r) =>
-          toRecommendation({ ...(r as Row), recommended_by_name: names.get(String(r.recommended_by)) ?? null }, recPhotos, logos)
+        rows: board.rows.map((r) => toListCollege(r, board.counts, board.photos, board.logos)),
+        recommendations: board.openRecs.map((r) =>
+          toRecommendation({ ...r, recommended_by_name: board.names.get(String(r.recommended_by)) ?? null }, board.photos, board.logos)
         ),
       };
     }
@@ -702,42 +873,19 @@ export default async function applicationRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("application:essays", 240, 60)] },
     async (request) => {
       const q = studentQuery.parse(request.query);
-      const studentId = await resolveStudentId(request, q.studentId, "view");
       const cycle = currentCycle();
-      const rows = await listRows(request, studentId);
-      const collegeIds = rows.map((r) => r.college_id).filter((v): v is string => typeof v === "string");
-
-      const [essays, prompts, docs, layout] = await Promise.all([
-        request.db
-          .from("essays")
-          .select(ESSAY_SELECT)
-          .eq("student_id", studentId)
-          .order("sort_order", { ascending: true })
-          .order("created_at", { ascending: true })
-          .limit(300),
-        collegeIds.length > 0
-          ? request.db
-              .from("college_supplements")
-              .select("*")
-              .in("college_id", collegeIds)
-              .eq("admission_cycle", cycle)
-              .order("sort_order")
-          : Promise.resolve({ data: [] as Row[], error: null }),
-        request.db.from("supplement_docs").select("*").eq("student_id", studentId).order("created_at").limit(100),
-        loadLayoutPreference(request, studentId),
-      ]);
-      if (essays.error) throw fromPostgrest(essays.error);
-      if (prompts.error) throw fromPostgrest(prompts.error);
-      if (docs.error) throw fromPostgrest(docs.error);
-
+      const row = await readViewableStudent(request, studentInQuestion(request, q.studentId), ESSAYS_READ);
+      const page = row
+        ? await essaysFrom(request, row, cycle)
+        : await essayRows(request, await resolveStudentId(request, q.studentId, "view"), cycle);
       return {
         cycle,
-        colleges: rows.map((r) => toEssayCollege(r)),
-        essays: (essays.data ?? []).map((r) => essayDto(request, r as Row)),
-        prompts: (prompts.data ?? []).map((r) => toSupplementPrompt(r as Row)),
-        docs: (docs.data ?? []).map((r) => ({
-          ...toSupplementDoc(r as Row, cycle),
-          ownedByMe: (r as Row).owner_id === request.auth.userId,
+        colleges: page.colleges.map((r) => toEssayCollege(r)),
+        essays: page.essays.map((r) => essayDto(request, r)),
+        prompts: page.prompts.map((r) => toSupplementPrompt(r)),
+        docs: page.docs.map((r) => ({
+          ...toSupplementDoc(r, cycle),
+          ownedByMe: r.owner_id === request.auth.userId,
         })),
         /**
          * How the Supplements open (lib/supplementLayout.ts): the counselor's
@@ -745,23 +893,12 @@ export default async function applicationRoutes(app: FastifyInstance) {
          * the page opens Combined unless a choice was made).
          */
         supplementLayout: {
-          preferred: layout,
-          oneDocument: detectOneDocument((essays.data ?? []) as Row[]),
+          preferred: page.layout,
+          oneDocument: detectOneDocument(page.essays),
         },
       };
     }
   );
-
-  /** The counselor's layout choice for a student, from `profiles.profile`; null when none (or unreadable). */
-  async function loadLayoutPreference(request: FastifyRequest, studentId: string): Promise<SupplementLayout | null> {
-    const { data, error } = await request.db
-      .from("profiles")
-      .select(`layout:profile->>${LAYOUT_PROFILE_KEY}`)
-      .eq("id", studentId)
-      .maybeSingle<{ layout: unknown }>();
-    if (error || !data) return null;
-    return readLayoutPreference({ [LAYOUT_PROFILE_KEY]: data.layout });
-  }
 
   /**
    * The counselor picks how a student's Supplements are laid out: "per-school"
@@ -1306,23 +1443,19 @@ export default async function applicationRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("application:sheets", 240, 60)] },
     async (request) => {
       const q = studentQuery.parse(request.query);
-      const studentId = await resolveStudentId(request, q.studentId, "view");
-      const [activities, honors, fills] = await Promise.all([
-        request.db.from("activities").select("*").eq("student_id", studentId).order("sort_order").order("created_at").limit(100),
-        request.db.from("awards").select("*").eq("student_id", studentId).order("sort_order").order("created_at").limit(100),
-        loadIntakeFills(request.db, studentId, request.log),
+      const about = studentInQuestion(request, q.studentId);
+      const [row, ownFills] = await Promise.all([
+        readViewableStudent(request, about, SHEETS_READ),
+        about ? loadIntakeFills(request.db, about, request.log) : Promise.resolve([]),
       ]);
-      if (activities.error) throw fromPostgrest(activities.error);
-      if (honors.error) throw fromPostgrest(honors.error);
+      const { activities, honors, fills } = row
+        ? { activities: many(row.activities), honors: many(row.honors), fills: ownFills }
+        : await sheetRows(request, await resolveStudentId(request, q.studentId, "view"));
       const fromQActivities = questionnaireRowIds(fills, "activities");
       const fromQHonors = questionnaireRowIds(fills, "awards");
       return {
-        activities: (activities.data ?? []).map((r) =>
-          toSheetActivity(r as Row, { fromQuestionnaire: fromQActivities.has(String((r as Row).id)) })
-        ),
-        honors: (honors.data ?? []).map((r) =>
-          toSheetHonor(r as Row, { fromQuestionnaire: fromQHonors.has(String((r as Row).id)) })
-        ),
+        activities: activities.map((r) => toSheetActivity(r, { fromQuestionnaire: fromQActivities.has(String(r.id)) })),
+        honors: honors.map((r) => toSheetHonor(r, { fromQuestionnaire: fromQHonors.has(String(r.id)) })),
       };
     }
   );
