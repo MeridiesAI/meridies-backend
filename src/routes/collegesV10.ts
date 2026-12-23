@@ -28,16 +28,22 @@
  *   POST   /colleges/list-builder         Build College Lists: Reach / Target /
  *                                          Safety for one student
  *
+ * The catalog itself is served from this process's copy (lib/collegeCatalogStore.ts)
+ * and read from the tables when there is none; everything about a caller or
+ * their students is read each time, as them.
+ *
  * Catalog reads are open to any signed-in user, like routes/colleges.ts. The
  * roster, the research folder, tips and the list builder are counselor-only.
  */
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { loadMergedRecords } from "../lib/collegeAccessibility.js";
+import { COLUMNS as ACCESSIBILITY_COLUMNS, loadMergedRecords, loadOverrides, mergeOverride, toRecord, type AccessibilityRecord } from "../lib/collegeAccessibility.js";
+import { matchCatalogNames, programTitlesOf, searchCatalog, type Catalog, type CatalogSchool } from "../lib/collegeCatalog.js";
+import { collegeCatalog, collegeCatalogChanged, collegeRecords, startCollegeCatalog, type CollegeRecord } from "../lib/collegeCatalogStore.js";
 import { FAST_MODEL, enforceNoProse, runStructured } from "../lib/anthropic.js";
 import { HttpError, badRequest, fromPostgrest, notFound, unavailable } from "../lib/errors.js";
-import { PHOTO_COLUMNS, isMissingPhotoSchema, loadCollegePhotos, toCollegePhoto, type CollegePhotoRow } from "../lib/collegePhotos.js";
+import { PHOTO_COLUMNS, isMissingPhotoSchema, loadCollegePhotos, toCollegePhoto, type CollegePhoto, type CollegePhotoRow } from "../lib/collegePhotos.js";
 import { requireRole, requireRoleIn, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoices, logImpressions } from "../lib/listLearning.js";
@@ -54,6 +60,7 @@ import { fetchPageMeta, fetchSitePage, fileKindOf, linkError, normalizeLink } fr
 import { schoolForResearch } from "../lib/collegeMatch.js";
 import { supabasePhotoStore } from "../lib/ingest/collegePhotos.js";
 import { wikimediaClient } from "../lib/ingest/wikimedia.js";
+import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { serviceClient } from "../lib/supabase.js";
 import { requireStudentAiTools } from "../lib/practiceSettings.js";
 import { STAGE_STATUS } from "../lib/studentApplication.js";
@@ -141,8 +148,17 @@ export const listCriteriaSchema = z
   })
   .strict();
 
+/** These schools in the in-memory catalog, in the table's order (as `id in (...)` reads them), or null when one isn't there (added since it was loaded). */
+function schoolsIn(cat: Catalog, ids: string[]): CatalogSchool[] | null {
+  const out = ids.map((id) => cat.byId.get(id));
+  return out.every((c) => c !== undefined) ? (out as CatalogSchool[]).sort((a, b) => a.storedAt - b.storedAt) : null;
+}
+
 /** Every school with a list profile, joined to its catalog row and Meridies need rating. */
 export async function loadListSchools(request: FastifyRequest): Promise<ListSchool[]> {
+  const cat = collegeCatalog();
+  // New objects every time: the list builder writes the practice's own support level on them.
+  if (cat) return cat.listed.map((c) => toListSchool(c.card as Row, c.list as Row, c.needRating));
   const { data: lists, error } = await request.db.from("college_list_profiles").select("*").limit(5000);
   if (error) throw fromPostgrest(error);
   const listRows = (lists ?? []) as Row[];
@@ -182,6 +198,9 @@ export async function catalogListCandidates(request: FastifyRequest, c: ListCrit
   if (c.origin) filters.near = { lat: c.origin.lat, lng: c.origin.lng, miles: c.miles };
   if (c.testOptional === "Yes") filters.testPolicy = ["optional", "blind"];
   if (!Object.keys(filters).length) return [];
+  const cat = collegeCatalog();
+  const found = cat && searchCatalog(cat, { q: "", filters, sort: "enrollment", limit: 100 });
+  if (found) return catalogSchoolsByIds(request, found.hits.map((h) => h.school.id).filter((id) => !have.has(id)));
   const { data, error } = await request.db.rpc("search_colleges", { p_q: "", p_filters: filters, p_sort: "enrollment", p_limit: 100, p_offset: 0 });
   if (error) throw fromPostgrest(error);
   const ids = ((data ?? []) as Row[]).map((r) => String(r.college_id)).filter((id) => !have.has(id));
@@ -189,8 +208,16 @@ export async function catalogListCandidates(request: FastifyRequest, c: ListCrit
   return catalogSchoolsByIds(request, ids);
 }
 
+/** One school of the in-memory catalog in the builder's shape, as catalogSchoolsByIds reads it. */
+const listSchoolOf = (cat: Catalog, c: CatalogSchool): ListSchool | null =>
+  c.stats &&
+  listSchoolFromCatalog(c.card as Row, c.stats as Row, c.factorPolicy ?? ((c.card.test_policy as string | null) ?? null), c.needRating, programTitlesOf(cat, c));
+
 /** Catalog schools (Scorecard facts) by id, in the builder's shape; one with no stats row is left out. */
 export async function catalogSchoolsByIds(request: FastifyRequest, ids: string[]): Promise<ListSchool[]> {
+  const cat = collegeCatalog();
+  const known = cat && schoolsIn(cat, ids);
+  if (known) return known.flatMap((c) => listSchoolOf(cat, c) ?? []);
   const [colleges, stats, factors, ratings, programs] = await Promise.all([
     request.db.from("colleges").select(COLLEGE_CARD_COLUMNS + ", brand_color").in("id", ids),
     request.db.from("college_stats").select("college_id, latitude, longitude, locale, undergrad_enrollment, admit_rate, sat_total_25, sat_total_75").in("college_id", ids),
@@ -257,21 +284,39 @@ export async function studentNumbers(request: FastifyRequest, studentId: string)
 /** Income band the cards quote, as the demo's cards do. */
 const CARD_BAND = "$75k–110k";
 
+type CardExtras = {
+  netPrice: { band: string; priceCents: number } | null;
+  needRating: number | null;
+  meritRating: number | null;
+  satMid: number | null;
+};
+
+const cardNetPrice = (netPriceByIncome: unknown): CardExtras["netPrice"] => {
+  const bands = Array.isArray(netPriceByIncome) ? (netPriceByIncome as { band: string; priceCents: number }[]) : [];
+  return bands.find((b) => b.band === CARD_BAND) ?? bands[0] ?? null;
+};
+
+/** The middle of the official SAT range, when both ends are on file. */
+const officialSatMid = (st: Row | null): number | null =>
+  st?.sat_total_25 == null || st.sat_total_75 == null ? null : Math.round((Number(st.sat_total_25) + Number(st.sat_total_75)) / 2);
+
+/** cardExtras for a school of the in-memory catalog. */
+const extrasOf = (c: CatalogSchool): CardExtras => ({
+  netPrice: cardNetPrice(c.factsNetPrice),
+  needRating: c.needRating,
+  meritRating: c.meritRating,
+  satMid: c.list?.sat_mid != null ? Number(c.list.sat_mid) : officialSatMid(c.stats as Row | null),
+});
+
+const photoOf = (c: CatalogSchool) => toCollegePhoto(c.photo as CollegePhotoRow | null, String(c.card.name));
+
 /**
  * What a college card shows beyond the catalog row: net price at the card's
  * band (sourced), the two curated generosity ratings, and for a school with no
  * profile, the list builder's SAT middle (estimated).
  */
 async function cardExtras(request: FastifyRequest, ids: string[]) {
-  const out = new Map<
-    string,
-    {
-      netPrice: { band: string; priceCents: number } | null;
-      needRating: number | null;
-      meritRating: number | null;
-      satMid: number | null;
-    }
-  >();
+  const out = new Map<string, CardExtras>();
   if (!ids.length) return out;
   const [facts, ratings, lists, stats] = await Promise.all([
     request.db.from("college_profile_facts").select("college_id, net_price_by_income").in("college_id", ids),
@@ -281,10 +326,7 @@ async function cardExtras(request: FastifyRequest, ids: string[]) {
   ]);
   for (const r of [facts, ratings, lists, stats]) if (r.error) throw fromPostgrest(r.error);
   for (const id of ids) out.set(id, { netPrice: null, needRating: null, meritRating: null, satMid: null });
-  for (const f of (facts.data ?? []) as Row[]) {
-    const bands = Array.isArray(f.net_price_by_income) ? (f.net_price_by_income as { band: string; priceCents: number }[]) : [];
-    out.get(String(f.college_id))!.netPrice = bands.find((b) => b.band === CARD_BAND) ?? bands[0] ?? null;
-  }
+  for (const f of (facts.data ?? []) as Row[]) out.get(String(f.college_id))!.netPrice = cardNetPrice(f.net_price_by_income);
   for (const r of (ratings.data ?? []) as Row[]) {
     const e = out.get(String(r.college_id))!;
     if (r.kind === "need-based") e.needRating = Number(r.rating);
@@ -294,8 +336,8 @@ async function cardExtras(request: FastifyRequest, ids: string[]) {
   // has no curated list profile: before, every school outside the 40 curated
   // ones showed "SAT middle: —".
   for (const st of (stats.data ?? []) as Row[]) {
-    if (st.sat_total_25 == null || st.sat_total_75 == null) continue;
-    out.get(String(st.college_id))!.satMid = Math.round((Number(st.sat_total_25) + Number(st.sat_total_75)) / 2);
+    const mid = officialSatMid(st);
+    if (mid !== null) out.get(String(st.college_id))!.satMid = mid;
   }
   for (const l of (lists.data ?? []) as Row[]) {
     if (l.sat_mid != null) out.get(String(l.college_id))!.satMid = Number(l.sat_mid);
@@ -319,6 +361,19 @@ export async function runSearch(request: FastifyRequest, q: SearchQuery) {
 
   const offset = q.cursor ? decodeCursor(q.cursor) : 0;
   const pageSize = q.limit ?? 48;
+  const cat = collegeCatalog();
+  const found = cat && searchCatalog(cat, { q: term, filters, sort: q.sort, limit: pageSize, offset });
+  if (found) {
+    // A page past the end is empty with no total, as the SQL's window count gives it.
+    const total = found.hits.length ? found.total : 0;
+    return {
+      total,
+      nextCursor: offset + found.hits.length < total ? encodeCursor(offset + found.hits.length) : null,
+      results: found.hits.map(({ school, tier, miles, fit, odds }) =>
+        searchResult(school.card as Row, extrasOf(school), photoOf(school), logoUrlOf(school.logo), school.profiled, { tier, miles, fit, odds }, school.stats as Row | null)
+      ),
+    };
+  }
   const { data, error } = await request.db.rpc("search_colleges", {
     p_q: term,
     p_filters: filters,
@@ -357,26 +412,99 @@ export async function runSearch(request: FastifyRequest, q: SearchQuery) {
     .filter((h) => byId.has(String(h.college_id)))
     .map((h) => {
       const id = String(h.college_id);
-      const card = toCollegeCard(byId.get(id)!);
-      const st = statsById.get(id);
-      return {
-        ...card,
-        ...extras.get(id)!,
-        photo: toCollegePhoto(photos.get(id), card.name),
-        logoUrl: logos.get(id) ?? null,
-        profiled: profiled.has(id),
-        // How it matched: 0 exact, 1 name prefix, 2 word prefix, 3 close spelling, 4 text, 5 major, 6 browse.
-        matchTier: Number(h.match_tier),
-        miles: h.miles == null ? null : Number(h.miles),
-        // A Meridies estimate from the student's numbers against the school's
-        // published ranges, never a published figure.
-        fit: (h.fit as Fit | null) ?? null,
-        odds: h.odds == null ? null : Number(h.odds),
-        fitSource: h.fit == null ? null : ("meridies-estimate" as const),
-        official: st ? toSearchStats(st) : null,
-      };
+      const row = byId.get(id)!;
+      return searchResult(
+        row,
+        extras.get(id)!,
+        toCollegePhoto(photos.get(id), String(row.name)),
+        logos.get(id) ?? null,
+        profiled.has(id),
+        {
+          tier: Number(h.match_tier),
+          miles: h.miles == null ? null : Number(h.miles),
+          fit: (h.fit as Fit | null) ?? null,
+          odds: h.odds == null ? null : Number(h.odds),
+        },
+        statsById.get(id) ?? null
+      );
     });
   return { total, nextCursor, results };
+}
+
+/** One search card. */
+function searchResult(
+  row: Row,
+  extras: CardExtras,
+  photo: CollegePhoto | null,
+  logoUrl: string | null,
+  profiled: boolean,
+  hit: { tier: number; miles: number | null; fit: Fit | null; odds: number | null },
+  stats: Row | null
+) {
+  return {
+    ...toCollegeCard(row),
+    ...extras,
+    photo,
+    logoUrl,
+    profiled,
+    // How it matched: 0 exact, 1 name prefix, 2 word prefix, 3 close spelling, 4 text, 5 major, 6 browse.
+    matchTier: hit.tier,
+    miles: hit.miles,
+    // A Meridies estimate from the student's numbers against the school's
+    // published ranges, never a published figure.
+    fit: hit.fit,
+    odds: hit.odds,
+    fitSource: hit.fit === null ? null : ("meridies-estimate" as const),
+    official: stats ? toSearchStats(stats) : null,
+  };
+}
+
+/** public.roster_college_lists: every row on the lists of the caller's own students, first listed first, and those students' names. */
+type RosterLists = { names: Record<string, string | null>; rows: [studentId: string, collegeId: string | null, typed: string | null][] };
+let rosterListsMissingUntil = 0;
+
+/**
+ * GET /colleges/recommended with the schools from memory: one read, the
+ * caller's own students' lists, as them. Null (read it all from the tables)
+ * without the catalog, before the migration, or when a listed school is newer
+ * than the copy in memory.
+ */
+async function recommendedFromMemory(request: FastifyRequest) {
+  const cat = collegeCatalog();
+  if (!cat || Date.now() < rosterListsMissingUntil) return null;
+  const { data, error } = await request.db.rpc("roster_college_lists");
+  if (error) {
+    if (error.code !== "PGRST202" && error.code !== "42883") throw fromPostgrest(error);
+    rosterListsMissingUntil = Date.now() + 5 * 60_000;
+    return null;
+  }
+  const { names, rows } = data as RosterLists;
+
+  // Typed by hand: the exact name or alias first, then close spelling.
+  const typed = [...new Set(rows.flatMap(([, id, name]) => (!id && name ? [name] : [])))].slice(0, 500);
+  const { matches, ask } = matchCatalogNames(cat, typed);
+  const byName = new Map([...matches].map(([name, id]) => [name.toLowerCase(), id]));
+  if (ask.length) {
+    const { data: more, error: e2 } = await request.db.rpc("match_college_names", { p_names: ask });
+    if (e2) throw fromPostgrest(e2);
+    for (const m of (more ?? []) as Row[]) if (m.college_id) byName.set(String(m.name).toLowerCase(), String(m.college_id));
+  }
+
+  // A student counts once per school, however many rows they have.
+  const byCollege = new Map<string, Map<string, { id: string; name: string }>>();
+  for (const [studentId, listed, name] of rows) {
+    const id = listed ?? byName.get(String(name ?? "").toLowerCase());
+    if (!id) continue;
+    const students = byCollege.get(id) ?? new Map<string, { id: string; name: string }>();
+    if (!students.has(studentId)) students.set(studentId, { id: studentId, name: names[studentId] ?? "" });
+    byCollege.set(id, students);
+  }
+  for (const c of cat.schools.filter((x) => x.profiled).slice(0, 500)) if (!byCollege.has(c.id)) byCollege.set(c.id, new Map());
+  const schools = schoolsIn(cat, [...byCollege.keys()]);
+  if (!schools) return null;
+  return schools
+    .map((c) => ({ ...toCollegeCard(c.card as Row), ...extrasOf(c), photo: photoOf(c), profiled: c.profiled, students: [...byCollege.get(c.id)!.values()] }))
+    .sort((a, b) => b.students.length - a.students.length || a.name.localeCompare(b.name));
 }
 
 /**
@@ -469,6 +597,114 @@ async function explainPicks(
   return why;
 }
 
+/** One school's column in Compare. */
+function compareColumn(
+  college: Row,
+  r: Pick<CollegeRecord, "facts" | "listProfile" | "aidProfile" | "aidRatings" | "aidBandRatings" | "admitted" | "stats">,
+  photo: CollegePhoto | null,
+  access: { accessibility?: AccessibilityRecord | null }
+) {
+  return {
+    college: { ...toCollegeCard(college), applicationFeeCents: college.application_fee_cents ?? null, photo },
+    facts: r.facts ? toProfileFacts(r.facts) : null,
+    campusSetting: (r.facts?.campus_setting as string | undefined) ?? (r.listProfile?.campus_setting as string | undefined) ?? null,
+    aidProfile: r.aidProfile,
+    // Curated, kept apart from the reported aid figures above.
+    aidRatings: r.aidRatings.map(toAidRating),
+    aidBandRatings: r.aidBandRatings.map(toAidBandRating),
+    admittedProfile: r.admitted ? toAdmittedProfile(r.admitted) : null,
+    rounds: roundsFrom(college.deadlines),
+    // Federal figures (College Scorecard), with their own freshness; kept
+    // apart from the curated facts and aid profile above.
+    official: r.stats ? toOfficialStats(r.stats) : null,
+    ...access,
+  };
+}
+
+/** GET /colleges/:id/extras: one school's rows as the profile shows them, with the caller's own webinar notes. */
+function extrasAnswer(
+  r: Pick<
+    CollegeRecord,
+    | "id" | "college" | "facts" | "admitted" | "cdsEditions" | "programs" | "listProfile" | "supplements" | "stats" | "factors"
+    | "bachelors" | "associates" | "policies" | "requirements" | "majorAdmitRates" | "siteInfo"
+  >,
+  tips: Row[],
+  viewerId: string
+) {
+  const supplementRows = r.supplements;
+  const latestCycle = supplementRows[0]?.admission_cycle ?? null;
+
+  const c = r.college;
+  const programRows = r.programs.map(toCollegeProgram);
+  const editions = r.cdsEditions.map(toCdsEdition);
+  const site = String(c.website ?? "").replace(/^https?:\/\//, "").split("/")[0];
+  return {
+    collegeId: r.id,
+    // Federal figures (College Scorecard, IPEDS), each with its data year and
+    // a stale flag; kept apart from the curated facts below.
+    official: {
+      stats: r.stats ? toOfficialStats(r.stats) : null,
+      admissionFactors: r.factors ? toAdmissionFactors(r.factors) : null,
+      // Bachelor's (credential level 3) and associate's (2) fields of study,
+      // each most awarded first; stats.predominantDegree says which leads.
+      majors: r.bachelors.map(toFieldOfStudy),
+      associateMajors: r.associates.map(toFieldOfStudy),
+    },
+    // Curated by Meridies from College Board, Common App, UC/CSU and the
+    // schools' own pages, each field with its source.
+    policies: r.policies ? toCollegePolicies(r.policies) : null,
+    applicationRequirements: r.requirements ? toApplicationRequirements(r.requirements) : null,
+    majorAdmitRates: r.majorAdmitRates.map(toMajorAdmitRate),
+    facts: r.facts ? toProfileFacts(r.facts) : null,
+    campusSetting:
+      (r.facts?.campus_setting as string | undefined) ??
+      (r.listProfile?.campus_setting as string | undefined) ??
+      null,
+    // Curated Meridies shape, labelled by ratingKind.
+    admittedProfile: r.admitted ? toAdmittedProfile(r.admitted) : null,
+    cds: editions[0] ?? null,
+    cdsEditions: editions,
+    // No published address on file: a search of the school's own site, which
+    // the UI says it is rather than presenting as the CDS itself.
+    cdsSearchUrl: editions[0]
+      ? null
+      : `https://www.google.com/search?q=${encodeURIComponent(`${c.name} common data set${site ? ` site:${site}` : ""}`)}`,
+    rounds: roundsFrom(c.deadlines),
+    // Read from the school's own site by a counselor's lookup; scraped, never curated, kept apart from `rounds` and `policies`.
+    siteInfo: toSiteInfo(r.siteInfo as SiteInfoRow | null),
+    programs: {
+      combined: programRows.filter((p) => p.kind === "combined"),
+      special: programRows.filter((p) => p.kind === "special"),
+    },
+    webinarTips: tips.map((t) => toWebinarTip(t, viewerId)),
+    supplementCycle: latestCycle == null ? null : String(latestCycle),
+    supplements: supplementRows
+      .filter((s) => s.admission_cycle === latestCycle)
+      .map((s) => ({
+        title: String(s.title),
+        prompt: String(s.prompt),
+        wordLimit: s.word_limit == null ? null : Number(s.word_limit),
+        required: Boolean(s.required),
+        sourceUrl: (s.source_url as string | null) ?? null,
+      })),
+  };
+}
+
+/** One row of the "Add a school" dropdown; Scorecard's admit rate before the catalog's. */
+function suggestion(r: Row, official: unknown, photo: CollegePhoto | null, logoUrl: string | null) {
+  const admit = official != null ? Number(official) : r.acceptance_rate != null ? Number(r.acceptance_rate) : null;
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    slug: String(r.slug ?? ""),
+    city: r.city == null ? null : String(r.city),
+    state: r.state == null ? null : String(r.state),
+    acceptanceRate: admit !== null && Number.isFinite(admit) ? admit : null,
+    photo,
+    logoUrl,
+  };
+}
+
 const PER_TIER_MAX = 12;
 
 /** How long filing a link waits for its page's title before filing it by its address alone. */
@@ -488,6 +724,7 @@ async function pageTitleWithin(url: string, ms: number): Promise<string | null> 
 }
 
 export default async function collegeV10Routes(app: FastifyInstance) {
+  startCollegeCatalog(app);
   const counselor = [app.authenticate, requireRole("counselor")];
   // Build College Lists: a counselor, or a student whose practice has the AI tools on. A student only ever reaches
   // their own record (resolveStudentId pins them), and the student switch is checked before anything is read.
@@ -504,6 +741,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
 
   /** Filter values and how many schools have each, for the search panel. */
   app.get("/filters", { preHandler: [app.authenticate, limit("colleges:filters", 60, 60)] }, async (request) => {
+    const cat = collegeCatalog();
+    if (cat) return cat.facets;
     const { data, error } = await request.db.rpc("college_search_facets");
     if (error) throw fromPostgrest(error);
     return data;
@@ -515,6 +754,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
    * catalog rather than an empty page.
    */
   app.get("/recommended", { preHandler: [...counselor, limit("colleges:recommended", 60, 60)] }, async (request) => {
+    const fast = await recommendedFromMemory(request);
+    if (fast) return fast;
     const [students, profiled] = await Promise.all([
       request.db.from("profiles").select("id, full_name").eq("role", "student").eq("counselor_id", request.auth.userId).limit(2000),
       request.db.from("college_profile_facts").select("college_id").limit(500),
@@ -580,6 +821,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
 
   app.get("/slug/:slug", { preHandler: app.authenticate }, async (request) => {
     const { slug } = z.object({ slug: z.string().trim().min(1).max(120).regex(/^[a-z0-9-]+$/) }).parse(request.params);
+    const known = collegeCatalog()?.bySlug.get(slug);
+    if (known) return { ...toCollegeCard(known.card as Row), photo: photoOf(known) };
     const { data, error } = await request.db.from("colleges").select(COLLEGE_CARD_COLUMNS).eq("slug", slug).maybeSingle();
     if (error) throw fromPostgrest(error);
     if (!data) throw notFound("That college isn't in the catalog");
@@ -633,7 +876,28 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     if (list.length > 12) throw badRequest("Compare up to 12 schools at a time");
     if (list.some((id) => !z.string().uuid().safeParse(id).success)) throw badRequest("ids takes college ids");
 
-    const [colleges, facts, aid, ratings, bands, admitted, lists, stats, photos] = await Promise.all([
+    // Accessibility & Support carries the practice's own edits, so that half is read each time; without it the column is absent.
+    const noAccess = (err: unknown) => {
+      request.log.warn({ err: err instanceof Error ? err.message : "failed" }, "compare: accessibility not read");
+      return "unread" as const;
+    };
+    const ownEdits = loadOverrides(request, list).catch(noAccess);
+    const records = await collegeRecords(list);
+    if (records) {
+      const overrides = await ownEdits;
+      return list.flatMap((id) => {
+        const r = records.get(id);
+        if (!r) return [];
+        return compareColumn(
+          r.college,
+          r,
+          toCollegePhoto(r.photo as CollegePhotoRow | null, String(r.college.name)),
+          overrides === "unread" ? {} : { accessibility: mergeOverride(toRecord(r.accessibility), overrides?.get(id)) }
+        );
+      });
+    }
+
+    const [colleges, facts, aid, ratings, bands, admitted, lists, stats, accessibility, overrides, photos] = await Promise.all([
       request.db.from("colleges").select("*").in("id", list),
       request.db.from("college_profile_facts").select("*").in("college_id", list),
       request.db.from("college_aid_profiles").select("*").in("college_id", list),
@@ -642,7 +906,9 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       request.db.from("college_admitted_profiles").select("*").in("college_id", list),
       request.db.from("college_list_profiles").select("college_id, campus_setting").in("college_id", list),
       request.db.from("college_stats").select("*").in("college_id", list),
-      // Never throws, so it stays out of the error check below.
+      request.db.from("college_accessibility").select(ACCESSIBILITY_COLUMNS).in("college_id", list),
+      // These two never throw, so they stay out of the error check below.
+      ownEdits,
       loadCollegePhotos(request.db, list, request.log),
     ]);
     for (const r of [colleges, facts, aid, ratings, bands, admitted, lists, stats]) if (r.error) throw fromPostgrest(r.error);
@@ -664,33 +930,28 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     const st = by(stats.data);
     const rows = new Map(((colleges.data ?? []) as Row[]).map((c) => [String(c.id), c]));
     // Accessibility & Support, the practice's edits on top; absent (not null) before the migration, so an older API shape holds.
-    const access = await loadMergedRecords(request, list).catch((err) => {
-      request.log.warn({ err: err instanceof Error ? err.message : "failed" }, "compare: accessibility not read");
-      return null;
-    });
+    if (accessibility.error && !isResultsNotApplied(accessibility.error)) noAccess(new Error(accessibility.error.message));
+    const access = accessibility.error || overrides === "unread" ? null : by(accessibility.data);
 
     // In the order asked, so the columns stay where the counselor put them.
     return list
       .filter((id) => rows.has(id))
-      .map((id) => {
-        const c = rows.get(id)!;
-        const card = toCollegeCard(c);
-        return {
-          college: { ...card, applicationFeeCents: c.application_fee_cents ?? null, photo: toCollegePhoto(photos.get(id), card.name) },
-          facts: f.get(id)?.[0] ? toProfileFacts(f.get(id)![0]) : null,
-          campusSetting: (f.get(id)?.[0]?.campus_setting as string | undefined) ?? (ls.get(id)?.[0]?.campus_setting as string | undefined) ?? null,
-          aidProfile: a.get(id)?.[0] ?? null,
-          // Curated, kept apart from the reported aid figures above.
-          aidRatings: (rt.get(id) ?? []).map(toAidRating),
-          aidBandRatings: (bd.get(id) ?? []).map(toAidBandRating),
-          admittedProfile: ad.get(id)?.[0] ? toAdmittedProfile(ad.get(id)![0]) : null,
-          rounds: roundsFrom(c.deadlines),
-          // Federal figures (College Scorecard), with their own freshness; kept
-          // apart from the curated facts and aid profile above.
-          official: st.get(id)?.[0] ? toOfficialStats(st.get(id)![0]) : null,
-          ...(access ? { accessibility: access.get(id) ?? null } : {}),
-        };
-      });
+      .map((id) =>
+        compareColumn(
+          rows.get(id)!,
+          {
+            facts: f.get(id)?.[0] ?? null,
+            listProfile: ls.get(id)?.[0] ?? null,
+            aidProfile: a.get(id)?.[0] ?? null,
+            aidRatings: rt.get(id) ?? [],
+            aidBandRatings: bd.get(id) ?? [],
+            admitted: ad.get(id)?.[0] ?? null,
+            stats: st.get(id)?.[0] ?? null,
+          },
+          toCollegePhoto(photos.get(id), String(rows.get(id)!.name)),
+          access && overrides !== "unread" ? { accessibility: mergeOverride(toRecord(access.get(id)?.[0]), overrides?.get(id)) } : {}
+        )
+      );
   });
 
   // ---- Look up a school's site and picture ---------------------------------------------
@@ -768,6 +1029,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     // The logo, from the school's own site icon (lib/collegeMediaLookup.ts); null without its table.
     const logo = await lookUpLogoOnly(svc, { id, name, unitid: c.unitid == null ? null : Number(c.unitid), website }, request.log);
     const rows = run.photo ? await loadCollegePhotos(svc, [id], request.log) : new Map<string, CollegePhotoRow>();
+    // A facts row, a photo or a logo may be new: every screen here shows it from now on.
+    collegeCatalogChanged(id);
     return {
       collegeId: id,
       site: run.site,
@@ -796,10 +1059,27 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       .parse(request.query);
     const valid = ids.filter((x) => z.string().uuid().safeParse(x).success).slice(0, 60);
     if (!valid.length) return { media: [], lookingUp: [] };
-    const { data, error } = await request.db.from("colleges").select("id, name, unitid, website").in("id", valid);
-    if (error) throw fromPostgrest(error);
-    const colleges = (data ?? []) as Row[];
-    const [photos, logos] = await Promise.all([loadCollegePhotos(request.db, valid, request.log), loadCollegeLogos(request.db, valid, request.log)]);
+    // What a school has comes from memory. What it lacks is read each time: the page asks again a little later to
+    // see whether the lookup found it, and the lookup may have run on another instance.
+    const cat = collegeCatalog();
+    const inMemory = (id: string) => cat?.byId.get(id);
+    const lacking = valid.filter((id) => !inMemory(id)?.photo || !inMemory(id)?.logo?.storage_path);
+    const unknown = valid.filter((id) => !inMemory(id));
+    const [found, photos, logos] = await Promise.all([
+      unknown.length ? request.db.from("colleges").select("id, name, unitid, website").in("id", unknown) : { data: [], error: null },
+      loadCollegePhotos(request.db, lacking, request.log),
+      loadCollegeLogos(request.db, lacking, request.log),
+    ]);
+    if (found.error) throw fromPostgrest(found.error);
+    const colleges = (found.data ?? []) as Row[];
+    for (const id of valid) {
+      const c = inMemory(id);
+      if (!c) continue;
+      colleges.push(c.card as Row);
+      if (c.photo && !photos.has(id)) photos.set(id, c.photo as CollegePhotoRow);
+      if (c.logo?.storage_path && !logos.has(id)) logos.set(id, c.logo);
+    }
+    colleges.sort((a, b) => (inMemory(String(a.id))?.storedAt ?? 0) - (inMemory(String(b.id))?.storedAt ?? 0));
     const missing = colleges
       .filter((c) => !photos.has(String(c.id)) || !logos.get(String(c.id))?.storage_path)
       .map((c) => ({
@@ -825,7 +1105,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
   /**
    * GET /colleges/suggest?q=: the "Add a school" box. The same ranked search,
    * a few rows, and only what a dropdown row shows (name, place, admit rate,
-   * logo, photo), so it answers in one RPC and three small reads.
+   * logo, photo). It runs on every keystroke, so it answers from memory; one
+   * RPC and three small reads without the copy.
    */
   app.get("/suggest", { preHandler: [app.authenticate, limit("colleges:suggest", 240, 60)] }, async (request) => {
     const q = z
@@ -834,6 +1115,11 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       .parse(request.query);
     const term = safeIlikeTerm(q.q);
     if (term.length < 2) return [];
+    const cat = collegeCatalog();
+    const found = cat && searchCatalog(cat, { q: term, limit: q.limit ?? 8 });
+    if (found) {
+      return found.hits.map(({ school: c }) => suggestion(c.card as Row, (c.stats as Row | null)?.admit_rate, photoOf(c), logoUrlOf(c.logo)));
+    }
     const { data, error } = await request.db.rpc("search_colleges", { p_q: term, p_filters: {}, p_sort: null, p_limit: q.limit ?? 8, p_offset: 0 });
     if (error) throw fromPostgrest(error);
     const ids = ((data ?? []) as Row[]).map((h) => String(h.college_id));
@@ -850,21 +1136,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     const rate = new Map(((stats.data ?? []) as Row[]).map((r) => [String(r.college_id), r.admit_rate]));
     return ids
       .filter((id) => byId.has(id))
-      .map((id) => {
-        const r = byId.get(id)!;
-        const official = rate.get(id);
-        const admit = official != null ? Number(official) : r.acceptance_rate != null ? Number(r.acceptance_rate) : null;
-        return {
-          id,
-          name: String(r.name),
-          slug: String(r.slug ?? ""),
-          city: r.city == null ? null : String(r.city),
-          state: r.state == null ? null : String(r.state),
-          acceptanceRate: admit !== null && Number.isFinite(admit) ? admit : null,
-          photo: toCollegePhoto(photos.get(id), String(r.name)),
-          logoUrl: logos.get(id) ?? null,
-        };
-      });
+      .map((id) => suggestion(byId.get(id)!, rate.get(id), toCollegePhoto(photos.get(id), String(byId.get(id)!.name)), logos.get(id) ?? null));
   });
 
   // ---- Profile extras ---------------------------------------------------------------
@@ -872,21 +1144,33 @@ export default async function collegeV10Routes(app: FastifyInstance) {
   app.get("/:id/extras", { preHandler: app.authenticate }, async (request) => {
     const { id } = idParam.parse(request.params);
     const counselorView = request.profile.role === "counselor";
-    const [college, facts, admitted, cds, programs, tips, listProfile, supplements, stats, factors, majors, associateMajors, policies, requirements, majorAdmits, siteInfo] = await Promise.all([
-      request.db.from("colleges").select("id, name, website, deadlines").eq("id", id).maybeSingle(),
-      request.db.from("college_profile_facts").select("*").eq("college_id", id).maybeSingle(),
-      request.db.from("college_admitted_profiles").select("*").eq("college_id", id).maybeSingle(),
-      request.db.from("college_cds_editions").select("*").eq("college_id", id).order("edition", { ascending: false }).limit(5),
-      request.db.from("college_programs").select("*").eq("college_id", id).order("kind").order("sort_order").limit(100),
+    // Webinar notes are the practice's own (RLS per caller), so they are read each time, beside the catalog.
+    const webinarNotes = (async () =>
       counselorView
-        ? request.db
+        ? await request.db
             .from("college_webinar_tips")
             .select("*")
             .eq("college_id", id)
             .order("session_date", { ascending: false, nullsFirst: false })
             .order("created_at", { ascending: false })
             .limit(50)
-        : Promise.resolve({ data: [] as Row[], error: null }),
+        : { data: [] as Row[], error: null })();
+    webinarNotes.catch(() => {});
+    const records = await collegeRecords([id]);
+    if (records) {
+      const r = records.get(id);
+      if (!r) throw notFound("That college isn't in the catalog");
+      const notes = await webinarNotes;
+      if (notes.error) throw fromPostgrest(notes.error);
+      return extrasAnswer(r, (notes.data ?? []) as Row[], request.auth.userId);
+    }
+    const [notes, college, facts, admitted, cds, programs, listProfile, supplements, stats, factors, majors, associateMajors, policies, requirements, majorAdmits, siteInfo] = await Promise.all([
+      webinarNotes,
+      request.db.from("colleges").select("id, name, website, deadlines").eq("id", id).maybeSingle(),
+      request.db.from("college_profile_facts").select("*").eq("college_id", id).maybeSingle(),
+      request.db.from("college_admitted_profiles").select("*").eq("college_id", id).maybeSingle(),
+      request.db.from("college_cds_editions").select("*").eq("college_id", id).order("edition", { ascending: false }).limit(5),
+      request.db.from("college_programs").select("*").eq("college_id", id).order("kind").order("sort_order").limit(100),
       request.db.from("college_list_profiles").select("campus_setting").eq("college_id", id).maybeSingle(),
       // The school's published prompts (student-application's catalog table),
       // newest cycle first; only the latest cycle is shown.
@@ -929,68 +1213,33 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     ]);
     if (college.error) throw fromPostgrest(college.error);
     if (!college.data) throw notFound("That college isn't in the catalog");
-    for (const r of [facts, admitted, cds, programs, tips, listProfile, supplements, stats, factors, majors, associateMajors, policies, requirements, majorAdmits]) {
+    for (const r of [facts, admitted, cds, programs, notes, listProfile, supplements, stats, factors, majors, associateMajors, policies, requirements, majorAdmits]) {
       if (r.error) throw fromPostgrest(r.error);
     }
     // Best effort, like the photo: a missing table or a failed read is "nothing saved", never a failed profile.
     if (siteInfo.error && !isMissingPhotoSchema(siteInfo.error.code)) request.log.warn({ code: siteInfo.error.code }, "college extras: saved site info not read");
-    const supplementRows = (supplements.data ?? []) as Row[];
-    const latestCycle = supplementRows[0]?.admission_cycle ?? null;
-
-    const c = college.data as Row;
-    const programRows = ((programs.data ?? []) as Row[]).map(toCollegeProgram);
-    const editions = ((cds.data ?? []) as Row[]).map(toCdsEdition);
-    const site = String(c.website ?? "").replace(/^https?:\/\//, "").split("/")[0];
-    return {
-      collegeId: id,
-      // Federal figures (College Scorecard, IPEDS), each with its data year and
-      // a stale flag; kept apart from the curated facts below.
-      official: {
-        stats: stats.data ? toOfficialStats(stats.data as Row) : null,
-        admissionFactors: factors.data ? toAdmissionFactors(factors.data as Row) : null,
-        // Bachelor's (credential level 3) and associate's (2) fields of study,
-        // each most awarded first; stats.predominantDegree says which leads.
-        majors: ((majors.data ?? []) as Row[]).map(toFieldOfStudy),
-        associateMajors: ((associateMajors.data ?? []) as Row[]).map(toFieldOfStudy),
+    return extrasAnswer(
+      {
+        id,
+        college: college.data as Row,
+        facts: facts.data as Row | null,
+        admitted: admitted.data as Row | null,
+        cdsEditions: (cds.data ?? []) as Row[],
+        programs: (programs.data ?? []) as Row[],
+        listProfile: listProfile.data as Row | null,
+        supplements: (supplements.data ?? []) as Row[],
+        stats: stats.data as Row | null,
+        factors: factors.data as Row | null,
+        bachelors: (majors.data ?? []) as Row[],
+        associates: (associateMajors.data ?? []) as Row[],
+        policies: policies.data as Row | null,
+        requirements: ((requirements.data ?? []) as Row[])[0] ?? null,
+        majorAdmitRates: (majorAdmits.data ?? []) as Row[],
+        siteInfo: siteInfo.error ? null : (siteInfo.data as Row | null),
       },
-      // Curated by Meridies from College Board, Common App, UC/CSU and the
-      // schools' own pages, each field with its source.
-      policies: policies.data ? toCollegePolicies(policies.data as Row) : null,
-      applicationRequirements: ((requirements.data ?? []) as Row[])[0] ? toApplicationRequirements((requirements.data as Row[])[0]) : null,
-      majorAdmitRates: ((majorAdmits.data ?? []) as Row[]).map(toMajorAdmitRate),
-      facts: facts.data ? toProfileFacts(facts.data as Row) : null,
-      campusSetting:
-        ((facts.data as Row | null)?.campus_setting as string | undefined) ??
-        ((listProfile.data as Row | null)?.campus_setting as string | undefined) ??
-        null,
-      // Curated Meridies shape, labelled by ratingKind.
-      admittedProfile: admitted.data ? toAdmittedProfile(admitted.data as Row) : null,
-      cds: editions[0] ?? null,
-      cdsEditions: editions,
-      // No published address on file: a search of the school's own site, which
-      // the UI says it is rather than presenting as the CDS itself.
-      cdsSearchUrl: editions[0]
-        ? null
-        : `https://www.google.com/search?q=${encodeURIComponent(`${c.name} common data set${site ? ` site:${site}` : ""}`)}`,
-      rounds: roundsFrom(c.deadlines),
-      // Read from the school's own site by a counselor's lookup; scraped, never curated, kept apart from `rounds` and `policies`.
-      siteInfo: siteInfo.error ? null : toSiteInfo(siteInfo.data as SiteInfoRow | null),
-      programs: {
-        combined: programRows.filter((p) => p.kind === "combined"),
-        special: programRows.filter((p) => p.kind === "special"),
-      },
-      webinarTips: ((tips.data ?? []) as Row[]).map((t) => toWebinarTip(t, request.auth.userId)),
-      supplementCycle: latestCycle == null ? null : String(latestCycle),
-      supplements: supplementRows
-        .filter((r) => r.admission_cycle === latestCycle)
-        .map((r) => ({
-          title: String(r.title),
-          prompt: String(r.prompt),
-          wordLimit: r.word_limit == null ? null : Number(r.word_limit),
-          required: Boolean(r.required),
-          sourceUrl: (r.source_url as string | null) ?? null,
-        })),
-    };
+      (notes.data ?? []) as Row[],
+      request.auth.userId
+    );
   });
 
   // ---- Webinar advice ------------------------------------------------------------
@@ -1112,8 +1361,13 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       }
     }
 
-    const { data: catalog, error } = await request.db.from("colleges").select("id, name, aka, website").limit(5000);
-    if (error) throw fromPostgrest(error);
+    // Every school from memory; the read below is cut at PostgREST's own row cap.
+    let catalog = collegeCatalog()?.schools.map((c) => c.card as Row);
+    if (!catalog) {
+      const { data, error } = await request.db.from("colleges").select("id, name, aka, website").limit(5000);
+      if (error) throw fromPostgrest(error);
+      catalog = (data ?? []) as Row[];
+    }
     const school = await schoolForResearch(
       {
         url,
@@ -1122,7 +1376,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
         // Deadlines & Requirements"). Bounded, and a failure is just no title (the link is still filed).
         pageTitle: url ? () => pageTitleWithin(url, TITLE_FETCH_MS) : undefined,
       },
-      ((catalog ?? []) as Row[]).map((c) => ({
+      catalog.map((c) => ({
         id: String(c.id),
         name: String(c.name),
         aka: (c.aka as string[] | null) ?? [],
@@ -1195,9 +1449,11 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       })
       .strict()
       .parse(request.body);
+    // The student's numbers are read (as the caller, under RLS) while the check runs; nothing is used until it passes.
+    const reads = Promise.all([studentNumbers(request, b.studentId), loadListSchools(request)]);
+    reads.catch(() => {});
     await resolveStudentId(request, b.studentId, "view");
-
-    const [student, curated] = await Promise.all([studentNumbers(request, b.studentId), loadListSchools(request)]);
+    const [student, curated] = await reads;
     // The curated list-profile schools, plus the rest of the catalog that fits the hard criteria.
     const schools = [
       ...curated,

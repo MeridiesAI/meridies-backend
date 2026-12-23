@@ -16,6 +16,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchPageMeta, type PageMeta } from "./links.js";
 import { collegeHost } from "./eventsDiscovery.js";
+import { collegeCatalogChanged } from "./collegeCatalogStore.js";
 import { lookUpCollege, type LookupOutcome } from "./collegeLookup.js";
 import { isMissingPhotoSchema } from "./collegePhotos.js";
 import { isMissingLogoSchema, logoPublicUrl, lookUpLogo, supabaseLogoStore } from "./collegeLogos.js";
@@ -142,6 +143,7 @@ function drain(svc: SupabaseClient, log: Log) {
     void (async () => {
       try {
         const o = await lookUpMedia(svc, college, log);
+        if (o.photo || o.logoUrl) collegeCatalogChanged(college.id);
         log.info({ collegeId: college.id, photo: !!o.photo, logo: !!o.logoUrl }, "college media: looked a school up");
       } catch (err) {
         log.warn({ collegeId: college.id, err: err instanceof Error ? err.message : "unknown" }, "college media: lookup failed");

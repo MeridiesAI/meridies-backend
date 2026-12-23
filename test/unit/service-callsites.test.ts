@@ -132,6 +132,10 @@ const REVIEWED = [
   // never replacing what a school has. Queued from GET /colleges/media inside a signed-in request, bounded by a
   // small in-process queue and a week between tries per school.
   "lib/collegeMediaLookup.ts",
+  // lib/collegeCatalogStore.ts: this process's copy of the college catalog, read for nobody in particular through two
+  // functions only service_role may run (20261223400001). They read only catalog tables every signed-in user may read
+  // (SELECT policy `true`), nothing about any account, and write nothing; routes use the copy only after authenticate.
+  "lib/collegeCatalogStore.ts",
   // lib/dbProbe.ts: /health's HEAD probe of the public catalog (colleges), moved here to share with the cron gate.
   // No rows are read and nothing about any account is returned.
   "lib/dbProbe.ts",

@@ -186,15 +186,19 @@ export type AccessibilityAnswer = {
 /** A practice's own override fields for one college, or null: a firm's, else the solo Consultant's. Counselors only. */
 export async function loadOverrides(request: FastifyRequest, collegeIds: string[]): Promise<Map<string, Row> | null> {
   if (request.profile?.role !== "counselor" || collegeIds.length === 0) return new Map();
-  const ws = await loadWorkspace(request);
-  let q = request.db.from("college_accessibility_overrides").select("college_id, fields").in("college_id", collegeIds);
-  q = ws.firmId ? q.eq("firm_id", ws.firmId) : q.is("firm_id", null).eq("counselor_id", request.auth.userId);
-  const { data, error } = await q;
+  // At once: RLS already keeps this to practices the caller belongs to, and the workspace then says which one counts.
+  const [ws, { data, error }] = await Promise.all([
+    loadWorkspace(request),
+    request.db.from("college_accessibility_overrides").select("college_id, fields, firm_id, counselor_id").in("college_id", collegeIds),
+  ]);
   if (error) {
     if (isResultsNotApplied(error)) return null;
     throw fromPostgrest(error);
   }
-  return new Map(((data ?? []) as Row[]).map((r) => [String(r.college_id), (r.fields as Row) ?? {}]));
+  const ours = ((data ?? []) as Row[]).filter((r) =>
+    ws.firmId ? r.firm_id === ws.firmId : r.firm_id == null && r.counselor_id === request.auth.userId
+  );
+  return new Map(ours.map((r) => [String(r.college_id), (r.fields as Row) ?? {}]));
 }
 
 /** The merged records for several colleges at once (compare, the list builder). Null when the migration isn't in. */
