@@ -466,16 +466,17 @@ let rosterListsMissingUntil = 0;
 /**
  * GET /colleges/recommended with the schools from memory: one read, the
  * caller's own students' lists, as them. Null (read it all from the tables)
- * without the catalog, before the migration, or when a listed school is newer
- * than the copy in memory.
+ * without the catalog, when that read isn't there or fails, or when a listed
+ * school is newer than the copy in memory.
  */
 async function recommendedFromMemory(request: FastifyRequest) {
   const cat = collegeCatalog();
   if (!cat || Date.now() < rosterListsMissingUntil) return null;
   const { data, error } = await request.db.rpc("roster_college_lists");
   if (error) {
-    if (error.code !== "PGRST202" && error.code !== "42883") throw fromPostgrest(error);
-    rosterListsMissingUntil = Date.now() + 5 * 60_000;
+    // Not there yet (remembered a while), or too slow for one statement on a very large roster: 200 students at a time.
+    if (error.code === "PGRST202" || error.code === "42883") rosterListsMissingUntil = Date.now() + 5 * 60_000;
+    else request.log.warn({ code: error.code }, "colleges recommended: roster lists not read in one go");
     return null;
   }
   const { names, rows } = data as RosterLists;

@@ -98,6 +98,8 @@ src/
 │   ├── inboundTranslate.ts # a family's reply in English, written on its row by the webhooks; the retry sweep on the dispatch cron
 │   ├── twilioNumbers.ts   # search/buy/release a consultant's own Twilio number
 │   ├── collegeMatch.ts    # which catalog school a research link/file is about: host, admissions domains, path, page title
+│   ├── collegeCatalog.ts  # the catalog in memory: search_colleges and match_college_names ported rule for rule (pure)
+│   ├── collegeCatalogStore.ts # this process's copy of it: load, the once-a-minute version check, per-school records, eviction
 │   ├── collegesV10.ts     # Colleges search query/cards, official stats + freshness, decision rounds, list builder
 │   ├── scorecardCodes.ts  # labels for the coded Scorecard fields (Carnegie, predominant degree, completion windows)
 │   ├── ingest/            # scorecard.ts (catalog), ipeds.ts (admission factors), curated.ts (team CSVs), events.ts (Events Hub CSV), collegePhotos.ts + wikimedia.ts (campus photos), linkCheck.ts, run.ts,
@@ -212,7 +214,7 @@ src/
 │   ├── schoolScholarships.ts # /scholarships/internal, /colleges/:id/scholarships   a school's own awards (counselor)
 │   ├── communication.ts   # /communication composer; /communication/internal/dispatch (cron)
 │   ├── messaging.ts       # /messaging    a consultant's own texting number: find, buy
-│   ├── collegesV10.ts     # /colleges     search (search_colleges RPC), filters, profile extras, list builder
+│   ├── collegesV10.ts     # /colleges     search (from memory, else the search_colleges RPC), filters, profile extras, list builder
 │   ├── collegeAi.ts       # /ai           college research, Build College Lists bar
 │   ├── meetingSummary.ts  # /ai/meeting-summary   a counselor's pasted notes -> a draft summary + action items (stores nothing)
 │   ├── events.ts          # /events       Events Hub
@@ -2631,17 +2633,34 @@ only and never touches ratings or profile copy. Official figures carry
 `source_verified_at`, and the API flags them `stale` after 13 months rather than
 serving them as current. Every load is an `ingest_runs` row.
 
-Search runs in Postgres, not in memory: `public.search_colleges(q, filters,
+**Search is defined in Postgres and served from memory.** `public.search_colleges(q, filters,
 sort, limit, offset)` ranks exact name/alias > name prefix > word prefix >
 close spelling (pg_trgm) > full text > bachelor's major, filters (state,
 distance, size, control, admit rate, test policy, net price at an income band,
 majors, HBCU/HSI/women's/religious, setting, fit) and pages. Fit
 (reach/target/likely) is `studentOdds` in SQL and is labelled a Meridies
 estimate. `GET /colleges/search` keeps its array response; the total and next
-cursor are the `X-Total-Count` / `X-Next-Cursor` headers. Search uses no
-embeddings. (`college_opportunities.embedding`, `vector(384)`, since
+cursor are the `X-Total-Count` / `X-Next-Cursor` headers. `lib/collegeCatalog.ts` is that function (and
+`match_college_names`) ported over this process's copy of the catalog, so a keystroke costs no database trip: **change
+the ranking or a filter in SQL and there together**, then record the answers again
+(`test/fixtures/college-catalog/record.mjs`; `test/unit/college-catalog.test.ts` holds the port to them). What the port
+can't answer exactly (a letter outside the database's accent table, a filter it doesn't know) goes to the SQL. Search
+uses no embeddings. (`college_opportunities.embedding`, `vector(384)`, since
 `20261119000001`, is filled by the in-process model in `lib/embeddings.ts`, the one
 exception to the Anthropic-only rule; see "List-builder learning".)
+
+**The in-memory copy** (`lib/collegeCatalogStore.ts`, `20261223400001`). Search, suggest, filters, Recommended, media,
+the list builder's schools, Compare, a profile, its extras and its majors read one copy per process: a snapshot of
+every school (about 3 MB from the database, 12 MB in memory) and, per school opened, its rows (`college_records`, 400
+kept). Only tables whose SELECT policy is "any signed-in user" may be in it, because it is loaded with the service role
+and shared by everyone; a table whose policy changes must leave the migration's three functions. What depends on the
+caller (webinar notes, a practice's Accessibility & Support edits, the roster's lists, a student's numbers) is read each
+time, as them. **Staleness:** once a minute the database's version of the catalog is asked for
+(`private.college_catalog_version()`, Postgres' own change counters) and everything is read again only when it moved,
+so a change made anywhere shows within about 70 seconds; a route here that writes a catalog table calls
+`collegeCatalogChanged(id | null)`, which drops that school's rows at once. A copy unchecked for five minutes isn't used. Without a copy (starting up, no
+migration, no service key, `COLLEGE_CATALOG_CACHE=off`, any `NODE_ENV` but production unless it is `on`) every route
+reads the tables as before. Not in `REQUIRED_SCHEMA`; deploy order: either.
 
 ### Resource library and curated datasets
 
@@ -3001,9 +3020,8 @@ there).
   scripts/ingest/college-media.ts [--dry-run] [--limit N] [--only ids] [--retry]` looks up every school missing
   either, most-listed first, a second apart. **Deploy order:** either; a missing table reads as no logos (five
   minutes), not in `REQUIRED_SCHEMA`. Tests: `test/unit/college-logos.test.ts`.
-- **`GET /colleges/suggest?q=`**: the "Add a school" typeahead. One `search_colleges` call (8 rows) and three
-  small reads (name/place/acceptance rate, Scorecard's admit rate, photo, logo), instead of the full search's
-  card extras.
+- **`GET /colleges/suggest?q=`**: the "Add a school" typeahead, answered from memory (8 rows: name, place, admit rate,
+  photo, logo). Without the copy: one `search_colleges` call and three small reads.
 - **Tests**: `college-photos*.test.ts` (rules, client, run, serving, the
   review gate, the version check, text holds, pins, the store without the
   migration, and `csvCell`), `test/integration/college-photos.test.mjs`
