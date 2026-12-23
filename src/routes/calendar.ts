@@ -179,24 +179,28 @@ export default async function calendarRoutes(app: FastifyInstance) {
       if (span < 0) throw badRequest("`to` is before `from`");
       if (span > MAX_WINDOW_DAYS) throw badRequest(`Ask for at most ${MAX_WINDOW_DAYS} days at a time`);
 
-      let studentId: string | undefined;
-      if (q.studentId || request.profile.role === "student") {
-        studentId = await resolveStudentId(request, q.studentId, "view");
-      }
-
-      // A counselor's whole calendar names every student they may view (never unscoped).
       const role = request.profile.role;
-      const whole = role === "counselor" && !studentId;
-      const caseload = whole ? await fullCaseloadStudentIds(request.db, request.auth.userId) : undefined;
       const googleAccountEmail = () => connectedAccountEmail(request.auth.userId, "google");
-      return buildCalendarFeed({ db: request.db, ownerId: request.auth.userId, role, caseload, googleAccountEmail }, {
-        from: q.from,
-        to: q.to,
-        tz: q.tz ?? profileZone(request.profile.timezone) ?? "UTC",
-        studentId: request.profile.role === "student" ? undefined : studentId,
-        includeDone: q.includeDone !== "false",
-        includeCancelled: q.includeCancelled === "true",
-      });
+      // A counselor's whole calendar names every student they may view (never unscoped).
+      const caseload = () => fullCaseloadStudentIds(request.db, request.auth.userId);
+      const read = (studentId: string | undefined) =>
+        buildCalendarFeed({ db: request.db, ownerId: request.auth.userId, role, caseload, googleAccountEmail }, {
+          from: q.from,
+          to: q.to,
+          tz: q.tz ?? profileZone(request.profile.timezone) ?? "UTC",
+          studentId: role === "student" ? undefined : studentId,
+          includeDone: q.includeDone !== "false",
+          includeCancelled: q.includeCancelled === "true",
+        });
+
+      if (!q.studentId && role !== "student") return read(undefined);
+      // Whether the caller may view this student decides the answer; the feed, which RLS holds to them anyway, is
+      // read meanwhile and dropped when they may not.
+      const allowed = resolveStudentId(request, q.studentId, "view");
+      const feed = read(q.studentId);
+      feed.catch(() => {});
+      await allowed;
+      return feed;
     }
   );
 

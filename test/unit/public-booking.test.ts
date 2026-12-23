@@ -78,7 +78,9 @@ function fakeDb(tables: Record<string, Row[]>, opts: { onUpdate?: (table: string
     b.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(answer()).then(ok, bad);
     return b;
   };
-  return { db: { from } as unknown as SupabaseClient, updates };
+  // No SQL functions here: the calendar feed reads its tables.
+  const rpc = async () => ({ data: null, error: { code: "PGRST202", message: "no such function" } });
+  return { db: { from, rpc } as unknown as SupabaseClient, updates };
 }
 
 const COUNSELOR = "00000000-0000-4000-8000-000000000001";

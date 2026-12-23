@@ -165,14 +165,22 @@ export function isTimeZone(tz: string): boolean {
   }
 }
 
+/** One formatter per zone: building one costs far more than using it, and a feed asks once per meeting. */
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+function dayFormat(tz: string): Intl.DateTimeFormat {
+  let f = dayFormats.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+    // Zone names come from requests in any letter case, so the map is bounded.
+    if (dayFormats.size >= 500) dayFormats.clear();
+    dayFormats.set(tz, f);
+  }
+  return f;
+}
+
 /** The calendar day an instant falls on, in `tz`. */
 export function dayIn(iso: string, tz: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date(iso));
+  const parts = dayFormat(tz).formatToParts(new Date(iso));
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
@@ -208,10 +216,12 @@ export type FeedContext = {
    * A counselor's whole calendar: every student they may view (their roster,
    * archived included, the students shared with them, and themselves), as
    * `private.can_view_student` decides. MANDATORY for a counselor's whole
-   * calendar: without it the builder throws rather than read unscoped. Read in
-   * batches of FEED_ID_CHUNK, so a big practice works.
+   * calendar: without it the builder throws rather than read unscoped.
+   * `calendar_feed_rows` works the same ids out itself from `ownerId`, so this
+   * is read only when that function isn't there yet: pass a function to keep
+   * from loading a caseload nobody needs.
    */
-  caseload?: string[];
+  caseload?: string[] | (() => Promise<string[]>);
   /**
    * The owner's connected Google address, read only when a public booking has a Google event, for its `htmlLink`.
    * The app's feed passes it; the subscribed iCal feed doesn't (it says only "Meeting").
@@ -456,27 +466,99 @@ async function loadPublicBookings(
   return (data ?? []) as Row[];
 }
 
+/** Everything the items are built from, whichever way it was read. */
+type FeedRows = {
+  deadlines: Row[];
+  /** Deadlines a task or a stage stands for. The table reader leaves this empty: its tasks carry their own `deadline_id`s. */
+  ownedDeadlines: string[];
+  /** Each with `deliverable_stages`; `other_stages` when the task has stages that were left out of it. */
+  tasks: Row[];
+  /** Each with `attendee_ids`. */
+  meetings: Row[];
+  practice: Row[];
+  eventTypes: EventTypeDto[];
+  assignments: TypeAssignmentDto[];
+  colleges: Row[];
+  academics: Row[];
+  personal: Row[];
+  bookings: Row[];
+  /** Whether the meetings were read with `series_id` (20261129000003). */
+  withSeries: boolean;
+};
+
+/** Postgres / PostgREST answers for a database without `calendar_feed_rows` (or a table it reads). */
+const FUNCTION_MISSING = new Set(["PGRST202", "42883", "42P01", "42703"]);
+const MISSING_TTL_MS = 60_000;
+let functionMissingUntil = 0;
+
+/** For tests. */
+export function resetFeedFunction(): void {
+  functionMissingUntil = 0;
+}
+
 /**
- * Build the feed. `q.studentId` is set only after the route proved the caller
- * may view that student; a student caller is always scoped to themselves. A
- * counselor's whole calendar needs `ctx.caseload` (see FeedContext): the
- * student-spanning reads name those students, batch by batch, and never run
- * unscoped, because under the service role (the iCal feed) nothing else would
- * hold them to this counselor's students.
+ * The rows from `public.calendar_feed_rows` (20261223200001): one round trip, the caseload worked out in the
+ * database from `ownerId`, no ids in URLs and no 1,000-row cut. A whole calendar asks for its two halves side by
+ * side, since the tasks are most of the work. Null when the function isn't there yet, remembered for a minute so
+ * the reads that replace it don't wait on the question each time.
  */
-export async function buildCalendarFeed(
-  ctx: FeedContext,
-  q: FeedQuery
-): Promise<{ items: CalendarFeedItem[]; eventTypes: EventTypeDto[]; assignments: TypeAssignmentDto[] }> {
+async function readFeedFunction(ctx: FeedContext, q: FeedQuery): Promise<FeedRows | null> {
+  if (Date.now() < functionMissingUntil) return null;
+  const isStudent = ctx.role === "student";
+  const args = {
+    p_owner: ctx.ownerId,
+    p_from: q.from,
+    p_to: q.to,
+    p_student: isStudent ? null : (q.studentId ?? null),
+    p_as_student: isStudent,
+    p_include_done: q.includeDone,
+    p_include_cancelled: q.includeCancelled,
+  };
+  const parts = isStudent || q.studentId ? ["all"] : ["tasks", "rest"];
+  const answers = await Promise.all(parts.map((part) => ctx.db.rpc("calendar_feed_rows", { ...args, p_part: part })));
+  for (const { error } of answers) {
+    if (!error) continue;
+    if (FUNCTION_MISSING.has(error.code ?? "")) {
+      functionMissingUntil = Date.now() + MISSING_TTL_MS;
+      return null;
+    }
+    throw fromPostgrest(error);
+  }
+  const first = answers[0]!.data as Record<string, Row[]>;
+  const rest = (answers[1]?.data ?? first) as Record<string, Row[]>;
+
+  const stages = new Map<string, Row[]>();
+  for (const st of first.stages!) {
+    const id = s(st.deliverable_id);
+    const list = stages.get(id);
+    if (list) list.push(st);
+    else stages.set(id, [st]);
+  }
+  return {
+    deadlines: rest.deadlines!,
+    ownedDeadlines: rest.owned_deadlines as unknown as string[],
+    tasks: first.tasks!.map((r) => ({ ...r, deliverable_stages: stages.get(s(r.id)) ?? [] })),
+    meetings: rest.meetings!,
+    practice: rest.practice!,
+    eventTypes: rest.event_types!.map(toEventType),
+    assignments: rest.assignments!.map(toAssignment),
+    colleges: rest.colleges!,
+    academics: rest.academics!,
+    personal: rest.personal!,
+    bookings: rest.bookings!,
+    withSeries: true,
+  };
+}
+
+/** The same rows table by table, for a database without `calendar_feed_rows`. */
+async function readFeedTables(ctx: FeedContext, q: FeedQuery): Promise<FeedRows> {
   const { db } = ctx;
   const isStudent = ctx.role === "student";
   const me = ctx.ownerId;
   const scopeStudent = isStudent ? me : q.studentId;
-  if (!scopeStudent && !ctx.caseload) {
-    throw new Error("A counselor's whole calendar needs their caseload");
-  }
+  const caseload = scopeStudent ? [] : typeof ctx.caseload === "function" ? await ctx.caseload() : (ctx.caseload ?? []);
   // One batch per FEED_ID_CHUNK students; `undefined` = one student, already scoped.
-  const batches: Array<string[] | undefined> = scopeStudent ? [undefined] : inChunks(ctx.caseload ?? [], FEED_ID_CHUNK);
+  const batches: Array<string[] | undefined> = scopeStudent ? [undefined] : inChunks(caseload, FEED_ID_CHUNK);
 
   // Meetings are timed; widen the instant window by a day either side so a
   // session late in the evening in `tz` is not lost to UTC, then filter by
@@ -615,10 +697,57 @@ export async function buildCalendarFeed(
     counselor && !scopeStudent ? loadPublicBookings(db, me, fromInstant, toInstant, q.includeCancelled) : Promise.resolve([] as Row[]),
   ]);
   for (const r of [mt, pe]) if (r.error) throw fromPostgrest(r.error);
-  const dl = { data: dlRows };
-  const tk = { data: tkRows };
-  const cl = { data: clRows };
-  const ac = { data: acRows };
+
+  // (via unknown: the select is one of two strings, which the client's column parser can't type)
+  const meetingRows = (mt.data ?? []) as unknown as Row[];
+  // Named batch by batch: every meeting of a 400-student practice in one URL is refused as too long.
+  const attendees = new Map<string, string[]>();
+  const attendeeReads = await Promise.all(
+    inChunks(meetingRows.map((m) => s(m.id)), FEED_ID_CHUNK).map((ids) =>
+      pooled(() => db.from("meeting_attendees").select("meeting_id, student_id").in("meeting_id", ids).limit(5000))
+    )
+  );
+  for (const { data, error } of attendeeReads) {
+    if (error) throw fromPostgrest(error);
+    for (const a of (data ?? []) as Row[]) {
+      const list = attendees.get(s(a.meeting_id)) ?? [];
+      list.push(s(a.student_id));
+      attendees.set(s(a.meeting_id), list);
+    }
+  }
+  return {
+    deadlines: dlRows,
+    ownedDeadlines: [],
+    tasks: tkRows,
+    meetings: meetingRows.map((m) => ({ ...m, attendee_ids: attendees.get(s(m.id)) ?? [] })),
+    practice: (pe.data ?? []) as Row[],
+    eventTypes,
+    assignments,
+    colleges: clRows,
+    academics: acRows,
+    personal,
+    bookings: publicRows,
+    withSeries,
+  };
+}
+
+/**
+ * Build the feed. `q.studentId` is set only after the route proved the caller
+ * may view that student; a student caller is always scoped to themselves. A
+ * counselor's whole calendar needs `ctx.caseload` (see FeedContext): the
+ * student-spanning reads name those students and never run unscoped, because
+ * under the service role (the iCal feed) nothing else would hold them to this
+ * counselor's students. `calendar_feed_rows` keeps the same rule in SQL.
+ */
+export async function buildCalendarFeed(
+  ctx: FeedContext,
+  q: FeedQuery
+): Promise<{ items: CalendarFeedItem[]; eventTypes: EventTypeDto[]; assignments: TypeAssignmentDto[] }> {
+  if (ctx.role !== "student" && !q.studentId && !ctx.caseload) {
+    throw new Error("A counselor's whole calendar needs their caseload");
+  }
+  const rows = (await readFeedFunction(ctx, q)) ?? (await readFeedTables(ctx, q));
+  const { eventTypes, assignments } = rows;
 
   const moved = new Map(assignments.map((a) => [`${a.eventKind}:${a.eventRef}`, a.type]));
   const typeOf = (kind: FeedKind, ref: string) => moved.get(`${kind}:${ref}`) ?? kind;
@@ -632,14 +761,15 @@ export async function buildCalendarFeed(
   };
 
   // Tasks first, so the deadlines they own can be skipped.
-  const ownedDeadlines = new Set<string>();
-  for (const raw of (tk.data ?? []) as Row[]) {
+  const ownedDeadlines = new Set<string>(rows.ownedDeadlines);
+  for (const raw of rows.tasks) {
     const stages = ((raw.deliverable_stages as Row[] | null) ?? []).slice();
     if (raw.deadline_id) ownedDeadlines.add(s(raw.deadline_id));
     for (const st of stages) if (st.deadline_id) ownedDeadlines.add(s(st.deadline_id));
 
     const done = s(raw.status) === "complete";
-    if (stages.length > 0) {
+    if (stages.length > 0 || raw.other_stages === true) {
+      const several = stages.length + (raw.other_stages === true ? 1 : 0) > 1;
       stages.sort((a, b) => Number(a.sequence ?? 0) - Number(b.sequence ?? 0));
       for (const st of stages) {
         const date = ns(st.due_date);
@@ -652,7 +782,7 @@ export async function buildCalendarFeed(
           kind: "task",
           ref,
           type: typeOf("task", ref),
-          title: stages.length > 1 ? `${s(raw.title)}: ${s(st.name)}` : s(raw.title),
+          title: several ? `${s(raw.title)}: ${s(st.name)}` : s(raw.title),
           date,
           startsAt: null,
           endsAt: null,
@@ -686,7 +816,7 @@ export async function buildCalendarFeed(
     }
   }
 
-  for (const r of (dl.data ?? []) as Row[]) {
+  for (const r of rows.deadlines) {
     const ref = s(r.id);
     if (ownedDeadlines.has(ref)) continue;
     items.push({
@@ -709,12 +839,12 @@ export async function buildCalendarFeed(
 
   // A school's deadline the counselor also entered by hand as a deadline is shown once.
   const handEntered = new Set(
-    ((dl.data ?? []) as Row[]).map((r) => `${s(r.student_id)}|${s(r.due_date)}|${s(r.school).toLowerCase()}`)
+    rows.deadlines.map((r) => `${s(r.student_id)}|${s(r.due_date)}|${s(r.school).toLowerCase()}`)
   );
-  items.push(...collegeFeedItems((cl.data ?? []) as Row[], q, handEntered, typeOf));
-  items.push(...testFeedItems((ac.data ?? []) as Row[], q));
+  items.push(...collegeFeedItems(rows.colleges, q, handEntered, typeOf));
+  items.push(...testFeedItems(rows.academics, q));
 
-  for (const r of personal) {
+  for (const r of rows.personal) {
     const ref = s(r.id);
     const startsAt = ns(r.starts_at);
     const date = startsAt ? dayIn(startsAt, q.tz) : s(r.on_date);
@@ -737,32 +867,13 @@ export async function buildCalendarFeed(
     });
   }
 
-  // (via unknown: the select is one of two strings, which the client's column parser can't type)
-  const meetingRows = (mt.data ?? []) as unknown as Row[];
-  const attendees = new Map<string, string[]>();
-  if (meetingRows.length > 0) {
-    const { data, error } = await db
-      .from("meeting_attendees")
-      .select("meeting_id, student_id")
-      .in(
-        "meeting_id",
-        meetingRows.map((m) => s(m.id))
-      )
-      .limit(5000);
-    if (error) throw fromPostgrest(error);
-    for (const a of (data ?? []) as Row[]) {
-      const list = attendees.get(s(a.meeting_id)) ?? [];
-      list.push(s(a.student_id));
-      attendees.set(s(a.meeting_id), list);
-    }
-  }
-  for (const r of meetingRows) {
+  for (const r of rows.meetings) {
     const startsAt = s(r.starts_at);
     const date = dayIn(startsAt, q.tz);
     if (date < q.from || date > q.to) continue;
     const ref = s(r.id);
     const primary = s(r.student_id);
-    const others = (attendees.get(ref) ?? []).filter((id) => id !== primary);
+    const others = (r.attendee_ids as string[]).filter((id) => id !== primary);
     items.push({
       ...base,
       id: `meeting:${ref}`,
@@ -781,16 +892,16 @@ export async function buildCalendarFeed(
       meetingStatus: s(r.status),
       joinUrl: ns(r.join_url),
       mode: ns(r.mode),
-      ...(withSeries ? { seriesId: ns(r.series_id) } : {}),
+      ...(rows.withSeries ? { seriesId: ns(r.series_id) } : {}),
     });
   }
 
   // A booking through the counselor's public link shows as a meeting "<type> with <name>", with no student
   // (`publicBooking: true`: it isn't a `meetings` row, so the app doesn't open it with /meetings/:id).
-  const googleBooked = publicRows.some((r) => r.calendar_provider === "google" && Boolean(r.calendar_event_id));
+  const googleBooked = rows.bookings.some((r) => r.calendar_provider === "google" && Boolean(r.calendar_event_id));
   const googleAddress =
     googleBooked && ctx.googleAccountEmail ? await ctx.googleAccountEmail().catch(() => null) : null;
-  for (const r of publicRows) {
+  for (const r of rows.bookings) {
     const startsAt = s(r.starts_at);
     const date = dayIn(startsAt, q.tz);
     if (date < q.from || date > q.to) continue;
@@ -822,7 +933,7 @@ export async function buildCalendarFeed(
     });
   }
 
-  for (const r of (pe.data ?? []) as Row[]) {
+  for (const r of rows.practice) {
     const ref = s(r.id);
     const own = r.type_id ? s(r.type_id) : null;
     const startsAt = ns(r.starts_at);
