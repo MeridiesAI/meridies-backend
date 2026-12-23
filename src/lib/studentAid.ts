@@ -17,6 +17,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { env } from "../env.js";
 import { fromPostgrest } from "./errors.js";
 import { fourPointGpa } from "./gpa.js";
+import { many, ofStudent, one, readStudent, type StudentRead } from "./studentReads.js";
 import { ttlCache } from "./ttlCache.js";
 
 type Row = Record<string, unknown>;
@@ -102,7 +103,65 @@ export type AidOverview = {
   completion: number | null;
 };
 
+const COLLEGE_AID_COLUMNS =
+  "college_id, css_profile_required, aid_methodology, priority_aid_deadline, sticker_price_cents, cost_of_attendance_cents";
+const LETTER_COLUMNS = "student_college_id, college_id, school_name, net_price_cents, received_at";
+const ESTIMATE_COLUMNS = "student_college_id, college_id, estimated_net_cents, computed_at";
+
+/** What the page is built from. */
+type AidRows = {
+  profile: Row;
+  list: Row[];
+  /** `college_aid_profiles` by college id. */
+  aidById: Map<string, Row>;
+  marks: Row[];
+  letters: Row[];
+  estimates: Row[];
+};
+
+/** The page in one trip (lib/studentReads.ts): each school brings its aid profile along. */
+export const AID_READ: StudentRead = {
+  name: "student-aid",
+  select: [
+    ofStudent("aid", "student_aid_profiles"),
+    ofStudent(
+      "colleges",
+      "student_colleges",
+      `id, college_id, name, deadline, status, sort_order, college:colleges(aid:college_aid_profiles(${COLLEGE_AID_COLUMNS}))`
+    ),
+    ofStudent("marks", "student_aid_checklist"),
+    ofStudent("letters", "award_letters", LETTER_COLUMNS),
+    ofStudent("estimates", "net_price_estimates", ESTIMATE_COLUMNS),
+  ].join(", "),
+  shape: (q) =>
+    q
+      .neq("colleges.status", "withdrawn")
+      .order("sort_order", { referencedTable: "colleges" })
+      .order("computed_at", { referencedTable: "estimates", ascending: false }),
+};
+
+/** The page from a row read with AID_READ. */
+export function aidOverviewFromRow(row: Row): AidOverview {
+  const list = many(row.colleges);
+  const aidById = new Map<string, Row>();
+  for (const c of list) {
+    const aid = one(one(c.college)?.aid);
+    if (aid) aidById.set(String(aid.college_id), aid);
+  }
+  return aidOverview(String(row.id), {
+    profile: one(row.aid) ?? {},
+    list,
+    aidById,
+    marks: many(row.marks),
+    letters: many(row.letters),
+    estimates: many(row.estimates),
+  });
+}
+
 export async function loadAidOverview(db: SupabaseClient, studentId: string): Promise<AidOverview> {
+  const row = await readStudent(db, studentId, AID_READ);
+  if (row) return aidOverviewFromRow(row);
+
   const [profile, colleges, marks, letters, estimates] = await Promise.all([
     db.from("student_aid_profiles").select("*").eq("student_id", studentId).maybeSingle(),
     db
@@ -112,13 +171,10 @@ export async function loadAidOverview(db: SupabaseClient, studentId: string): Pr
       .neq("status", "withdrawn")
       .order("sort_order"),
     db.from("student_aid_checklist").select("*").eq("student_id", studentId),
-    db
-      .from("award_letters")
-      .select("student_college_id, college_id, school_name, net_price_cents, received_at")
-      .eq("student_id", studentId),
+    db.from("award_letters").select(LETTER_COLUMNS).eq("student_id", studentId),
     db
       .from("net_price_estimates")
-      .select("student_college_id, college_id, estimated_net_cents, computed_at")
+      .select(ESTIMATE_COLUMNS)
       .eq("student_id", studentId)
       .order("computed_at", { ascending: false }),
   ]);
@@ -126,25 +182,27 @@ export async function loadAidOverview(db: SupabaseClient, studentId: string): Pr
     if (r.error) throw fromPostgrest(r.error);
   }
 
-  const p = (profile.data ?? {}) as Row;
   const list = (colleges.data ?? []) as Row[];
-
   const collegeIds = [...new Set(list.map((c) => s(c.college_id)).filter((v): v is string => !!v))];
   const aidById = new Map<string, Row>();
   if (collegeIds.length > 0) {
-    const { data, error } = await db
-      .from("college_aid_profiles")
-      .select(
-        "college_id, css_profile_required, aid_methodology, priority_aid_deadline, sticker_price_cents, cost_of_attendance_cents"
-      )
-      .in("college_id", collegeIds);
+    const { data, error } = await db.from("college_aid_profiles").select(COLLEGE_AID_COLUMNS).in("college_id", collegeIds);
     if (error) throw fromPostgrest(error);
     for (const r of (data ?? []) as Row[]) aidById.set(String(r.college_id), r);
   }
 
-  const markRows = (marks.data ?? []) as Row[];
-  const letterRows = (letters.data ?? []) as Row[];
-  const estimateRows = (estimates.data ?? []) as Row[];
+  return aidOverview(studentId, {
+    profile: (profile.data ?? {}) as Row,
+    list,
+    aidById,
+    marks: (marks.data ?? []) as Row[],
+    letters: (letters.data ?? []) as Row[],
+    estimates: (estimates.data ?? []) as Row[],
+  });
+}
+
+function aidOverview(studentId: string, rows: AidRows): AidOverview {
+  const { profile: p, list, aidById, marks: markRows, letters: letterRows, estimates: estimateRows } = rows;
   const cssSubmitted = p.css_status === "submitted";
 
   const schools: SchoolAidRow[] = list.map((c) => {

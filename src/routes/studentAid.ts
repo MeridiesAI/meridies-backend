@@ -19,9 +19,12 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { enforceNoProse, runStructured } from "../lib/anthropic.js";
 import { badRequest, fromPostgrest, notFound } from "../lib/errors.js";
-import { resolveStudentId } from "../lib/guards.js";
+import { resolveStudentId, studentInQuestion } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
+import { readViewableStudent } from "../lib/studentReads.js";
 import {
+  AID_READ,
+  aidOverviewFromRow,
   AUDIENCES,
   DEFAULT_PREFS,
   loadAidOverview,
@@ -73,6 +76,8 @@ export default async function studentAidRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("student-aid:overview", 240, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
+      const row = await readViewableStudent(request, studentInQuestion(request, id), AID_READ);
+      if (row) return aidOverviewFromRow(row);
       const student = await resolveStudentId(request, id, "view");
       return loadAidOverview(request.db, student);
     }

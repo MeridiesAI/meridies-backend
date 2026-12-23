@@ -41,8 +41,9 @@ export const STAGE_STATUS: Record<BoardStage, "not-started" | "in-progress" | "s
 };
 
 /** The catalog columns a list row embeds. */
-export const LIST_SELECT =
-  "*, college:colleges(id, slug, name, city, state, acceptance_rate, test_policy, application_fee_cents, deadlines, website)";
+export const LIST_COLLEGE_COLUMNS =
+  "id, slug, name, city, state, acceptance_rate, test_policy, application_fee_cents, deadlines, website";
+export const LIST_SELECT = `*, college:colleges(${LIST_COLLEGE_COLUMNS})`;
 
 /** "Early Action" / "Regular Decision" / ... in colleges.deadlines, by round. */
 const PLAN_NAMES: Record<string, string[]> = {

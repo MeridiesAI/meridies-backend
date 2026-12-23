@@ -38,6 +38,7 @@ src/
 │   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261215000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
 │   ├── guards.ts          # requireRole, assertCanView/EditStudent, resolveStudentId
+│   ├── studentReads.ts    # one student's data in one trip, the view check in the same answer. See below
 │   ├── collection.ts      # generates the student-scoped CRUD routes
 │   ├── classRank.ts       # weighted GPA -> percentile, or null. See below
 │   ├── polygonHistory.ts  # buckets the recorded axis history; never invents one
@@ -320,6 +321,19 @@ row means stay in TypeScript (`lib/studentSummaries.ts`, `lib/counselorRoster.ts
 and the route reads the tables instead with `readByStudent` / `readPages` (100 ids a slice, every page). **Both roads
 must return the same rows:** a column added to one of these answers goes in the function (a new migration) and in the
 table read. Deploy order: either; not in `REQUIRED_SCHEMA`.
+
+**One student's page is one trip (`lib/studentReads.ts`).** Every round trip a read waits on costs the student page a
+network hop, so a GET about one student reads their `profiles` row with the tables that hang off it embedded (one
+PostgREST query on `request.db`, RLS on every table) instead of check, wait, read, wait. `readViewableStudent(request,
+studentInQuestion(request, id), read)` returns that row **only when the row itself settles the view check** (the student,
+or their primary counselor: `settlesViewAccess` in `lib/guards.ts`). `null` never means "refused": it means run the
+separate path below it, which starts with `assertCanViewStudent` / `resolveStudentId` as ever and words the 403 or 404.
+So keep both paths when you add to one: the separate one also answers a collaborator, a failed query and a database
+without a newer table or column (remembered for 60 seconds). Embed by constraint (`ofStudent(alias, table)`, that is
+`table!table_student_id_fkey`): most of these tables reference `profiles` twice. The counselor is
+`counselor:counselor_id(...)`; `profiles!counselor_id` would be the other direction, the roster. Writes keep checking
+first (`"edit"`). Don't embed a list whose order between equal `sort_order`s matters and wasn't the list's own: the essay
+prompts are a second query for that reason (`promptRows` in `routes/application.ts`).
 
 ### Schema
 

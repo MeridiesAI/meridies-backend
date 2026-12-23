@@ -7,7 +7,7 @@
  * the data underneath is properly relational.
  */
 
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { badRequest, forbidden, fromPostgrest, notFound } from "../lib/errors.js";
 import { assertCanEditStudent, assertCanViewStudent, canArchive, requireRole } from "../lib/guards.js";
@@ -16,6 +16,7 @@ import { limit } from "../lib/limits.js";
 import { loadRoster } from "../lib/counselorRoster.js";
 import { isProfileTooLarge, MAX_PROFILE_BYTES, mergeProfile, profileBytes } from "../lib/profileSize.js";
 import { signAvatarUrls } from "../lib/studentAvatar.js";
+import { many, ofStudent, one, readViewableStudent, type StudentRead } from "../lib/studentReads.js";
 import { serviceClient } from "../lib/supabase.js";
 import {
   toActivity,
@@ -46,6 +47,137 @@ const patchStudentSchema = z
   .partial()
   .strict();
 
+type Row = Record<string, unknown>;
+
+/** Everything GET /students/:id puts together, as rows. */
+type StudentRecord = {
+  profile: Row | null;
+  counselorName: string | null;
+  academics: Row | null;
+  /** RLS keeps this counselor-only, so a student reading their own record gets null, not an assessment of them. */
+  override: Row | null;
+} & Record<
+  "activities" | "awards" | "essays" | "colleges" | "notes" | "flags" | "reports" | "reframing" | "axes" | "deadlines",
+  Row[]
+>;
+
+/** The whole record in one trip (lib/studentReads.ts). The orders and limits are recordRows' own. */
+const RECORD_READ: StudentRead = {
+  name: "student-record",
+  select: [
+    "*",
+    // The primary counselor. A self-reference is embedded by its column; `profiles!counselor_id` would be the roster.
+    "counselor:counselor_id(full_name)",
+    ofStudent("academics", "student_academics"),
+    ofStudent("activities", "activities"),
+    ofStudent("awards", "awards"),
+    ofStudent("essays", "essays"),
+    ofStudent("colleges", "student_colleges"),
+    ofStudent("notes", "meeting_notes"),
+    ofStudent("flags", "narrative_flags"),
+    ofStudent("reports", "family_reports"),
+    ofStudent("reframing", "school_reframing"),
+    ofStudent("axes", "student_polygon_axes"),
+    ofStudent("deadlines", "deadlines"),
+    ofStudent("override", "student_status_overrides"),
+  ].join(", "),
+  shape: (q) =>
+    q
+      .order("sort_order", { referencedTable: "activities" })
+      .order("sort_order", { referencedTable: "awards" })
+      .order("sort_order", { referencedTable: "essays" })
+      .order("sort_order", { referencedTable: "colleges" })
+      .order("meeting_date", { referencedTable: "notes", ascending: false })
+      .limit(100, { referencedTable: "notes" })
+      .order("created_at", { referencedTable: "flags", ascending: false })
+      .order("created_at", { referencedTable: "reports", ascending: false })
+      .limit(50, { referencedTable: "reports" })
+      .order("created_at", { referencedTable: "reframing", ascending: false })
+      .limit(50, { referencedTable: "reframing" })
+      .eq("axes.hidden", false)
+      .order("sort_order", { referencedTable: "axes" })
+      .order("due_date", { referencedTable: "deadlines", ascending: true, nullsFirst: false }),
+};
+
+function recordFrom(row: Row): StudentRecord {
+  return {
+    profile: row,
+    counselorName: (one(row.counselor)?.full_name as string | null | undefined) ?? null,
+    academics: one(row.academics),
+    activities: many(row.activities),
+    awards: many(row.awards),
+    essays: many(row.essays),
+    colleges: many(row.colleges),
+    notes: many(row.notes),
+    flags: many(row.flags),
+    reports: many(row.reports),
+    reframing: many(row.reframing),
+    axes: many(row.axes),
+    deadlines: many(row.deadlines),
+    override: one(row.override),
+  };
+}
+
+/** The same record table by table, access check first: for a caller the one-trip read doesn't settle. */
+async function recordRows(request: FastifyRequest, id: string): Promise<StudentRecord> {
+  await assertCanViewStudent(request, id);
+
+  const db = request.db;
+  const [
+    profile,
+    academics,
+    activities,
+    awards,
+    essays,
+    colleges,
+    notes,
+    flags,
+    reports,
+    reframing,
+    axes,
+    deadlines,
+    override,
+  ] = await Promise.all([
+    db.from("profiles").select("*").eq("id", id).maybeSingle(),
+    db.from("student_academics").select("*").eq("student_id", id).maybeSingle(),
+    db.from("activities").select("*").eq("student_id", id).order("sort_order"),
+    db.from("awards").select("*").eq("student_id", id).order("sort_order"),
+    db.from("essays").select("*").eq("student_id", id).order("sort_order"),
+    db.from("student_colleges").select("*").eq("student_id", id).order("sort_order"),
+    db.from("meeting_notes").select("*").eq("student_id", id).order("meeting_date", { ascending: false }).limit(100),
+    db.from("narrative_flags").select("*").eq("student_id", id).order("created_at", { ascending: false }),
+    db.from("family_reports").select("*").eq("student_id", id).order("created_at", { ascending: false }).limit(50),
+    db.from("school_reframing").select("*").eq("student_id", id).order("created_at", { ascending: false }).limit(50),
+    db.from("student_polygon_axes").select("*").eq("student_id", id).eq("hidden", false).order("sort_order"),
+    db.from("deadlines").select("*").eq("student_id", id).order("due_date", { ascending: true, nullsFirst: false }),
+    db.from("student_status_overrides").select("*").eq("student_id", id).maybeSingle(),
+  ]);
+  if (profile.error) throw fromPostgrest(profile.error);
+
+  let counselorName: string | null = null;
+  if (profile.data?.counselor_id) {
+    const { data } = await db.from("profiles").select("full_name").eq("id", profile.data.counselor_id).maybeSingle();
+    counselorName = data?.full_name ?? null;
+  }
+  const rows = (r: { data: unknown }) => (r.data ?? []) as Row[];
+  return {
+    profile: profile.data as Row | null,
+    counselorName,
+    academics: academics.data as Row | null,
+    activities: rows(activities),
+    awards: rows(awards),
+    essays: rows(essays),
+    colleges: rows(colleges),
+    notes: rows(notes),
+    flags: rows(flags),
+    reports: rows(reports),
+    reframing: rows(reframing),
+    axes: rows(axes),
+    deadlines: rows(deadlines),
+    override: override.data as Row | null,
+  };
+}
+
 export default async function studentRoutes(app: FastifyInstance) {
   /** The counselor's roster, each with their next open deadline. `?archived=true` lists the archived ones instead (to restore one). */
   app.get("/", { preHandler: [app.authenticate, requireRole("counselor"), limit("students:list", 120, 60)] }, async (request) => {
@@ -66,65 +198,21 @@ export default async function studentRoutes(app: FastifyInstance) {
 
   app.get("/:id", { preHandler: app.authenticate }, async (request) => {
     const { id } = idParam.parse(request.params);
-    await assertCanViewStudent(request, id);
+    const row = await readViewableStudent(request, id, RECORD_READ);
+    const record = row ? recordFrom(row) : await recordRows(request, id);
+    const { profile, counselorName } = record;
+    if (!profile) throw notFound("That student isn't on your roster");
+    const a = record.academics;
 
-    const db = request.db;
-    const [
-      profile,
-      academics,
-      activities,
-      awards,
-      essays,
-      colleges,
-      notes,
-      flags,
-      reports,
-      reframing,
-      axes,
-      deadlines,
-      override,
-    ] = await Promise.all([
-      db.from("profiles").select("*").eq("id", id).maybeSingle(),
-      db.from("student_academics").select("*").eq("student_id", id).maybeSingle(),
-      db.from("activities").select("*").eq("student_id", id).order("sort_order"),
-      db.from("awards").select("*").eq("student_id", id).order("sort_order"),
-      db.from("essays").select("*").eq("student_id", id).order("sort_order"),
-      db.from("student_colleges").select("*").eq("student_id", id).order("sort_order"),
-      db.from("meeting_notes").select("*").eq("student_id", id).order("meeting_date", { ascending: false }).limit(100),
-      db.from("narrative_flags").select("*").eq("student_id", id).order("created_at", { ascending: false }),
-      db.from("family_reports").select("*").eq("student_id", id).order("created_at", { ascending: false }).limit(50),
-      db.from("school_reframing").select("*").eq("student_id", id).order("created_at", { ascending: false }).limit(50),
-      db.from("student_polygon_axes").select("*").eq("student_id", id).eq("hidden", false).order("sort_order"),
-      db.from("deadlines").select("*").eq("student_id", id).order("due_date", { ascending: true, nullsFirst: false }),
-      // RLS keeps this counselor-only, so a student reading their own record
-      // gets null here rather than an assessment written about them.
-      db.from("student_status_overrides").select("*").eq("student_id", id).maybeSingle(),
-    ]);
-
-    if (profile.error) throw fromPostgrest(profile.error);
-    if (!profile.data) throw notFound("That student isn't on your roster");
-
-    const a = academics.data as Record<string, unknown> | null;
-
-    let counselorName: string | null = null;
-    if (profile.data.counselor_id) {
-      const { data } = await db
-        .from("profiles")
-        .select("full_name")
-        .eq("id", profile.data.counselor_id)
-        .maybeSingle();
-      counselorName = data?.full_name ?? null;
-    }
-
-    // The photo is signed only after the caller's own client returned the row (assertCanViewStudent ran too).
-    const avatars = await signAvatarUrls(serviceClient(), [profile.data]);
-    const user = toMeridiesUser(profile.data as never, {
+    // The photo is signed only after the caller's own client returned the row (readViewableStudent or assertCanViewStudent).
+    const avatars = await signAvatarUrls(serviceClient(), [profile as { id: unknown; avatar_url?: unknown }]);
+    const user = toMeridiesUser(profile as never, {
       counselorName,
       avatarUrl: avatars.get(id) ?? null,
       // The student themselves, or their primary counselor (profiles' update policy); routes/studentAvatar.ts.
       avatarEditable:
-        profile.data.role === "student" &&
-        (request.auth.userId === id || profile.data.counselor_id === request.auth.userId),
+        profile.role === "student" &&
+        (request.auth.userId === id || profile.counselor_id === request.auth.userId),
       extraProfile: {
         gpaWeighted: a?.gpa_weighted ?? undefined,
         gpaUnweighted: a?.gpa_unweighted ?? undefined,
@@ -133,22 +221,22 @@ export default async function studentRoutes(app: FastifyInstance) {
         sat: a?.sat_superscore ?? undefined,
         act: a?.act_composite ?? undefined,
         testStatus: a?.test_status ?? undefined,
-        activities: (activities.data ?? []).map((r) => toActivity(r as never)),
-        awards: (awards.data ?? []).map((r) => toAward(r as never)),
-        essays: (essays.data ?? []).map((r) => toEssay(r as never)),
-        colleges: (colleges.data ?? []).map((r) => toCollege(r as never)),
-        notes: (notes.data ?? []).map((r) => toNote(r as never)),
-        narrativeFlags: (flags.data ?? []).map((r) => toNarrativeFlag(r as never)),
-        familyReports: (reports.data ?? []).map((r) => toFamilyReport(r as never)),
-        schoolReframing: (reframing.data ?? []).map((r) => toSchoolReframing(r as never)),
-        polygon: (axes.data ?? []).map((r) => toPolygonAxis(r as never)),
+        activities: record.activities.map((r) => toActivity(r as never)),
+        awards: record.awards.map((r) => toAward(r as never)),
+        essays: record.essays.map((r) => toEssay(r as never)),
+        colleges: record.colleges.map((r) => toCollege(r as never)),
+        notes: record.notes.map((r) => toNote(r as never)),
+        narrativeFlags: record.flags.map((r) => toNarrativeFlag(r as never)),
+        familyReports: record.reports.map((r) => toFamilyReport(r as never)),
+        schoolReframing: record.reframing.map((r) => toSchoolReframing(r as never)),
+        polygon: record.axes.map((r) => toPolygonAxis(r as never)),
       },
     });
 
     return {
       ...user,
-      deadlines: (deadlines.data ?? []).map((r) => toDeadline(r as never)),
-      counselorStatus: override.data ? toStudentStatus(override.data as never) : null,
+      deadlines: record.deadlines.map((r) => toDeadline(r as never)),
+      counselorStatus: record.override ? toStudentStatus(record.override as never) : null,
     };
   });
 

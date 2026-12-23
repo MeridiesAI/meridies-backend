@@ -726,7 +726,12 @@ export async function loadTransferredFrom(
     if (!isNotApplied(error)) log?.warn({ code: error.code }, "transferredFrom read failed");
     return null;
   }
-  if (!data) return null;
-  const t = rec((data as Row).caseload_transfers);
-  return { name: typeof t.from_name === "string" ? t.from_name : null, at: str((data as Row).created_at) };
+  return transferredFromRow(data as Row | null);
+}
+
+/** The same answer from a `caseload_transfer_students` row read elsewhere, with its `caseload_transfers(from_name)`. */
+export function transferredFromRow(row: Row | null): { name: string | null; at: string } | null {
+  if (!row) return null;
+  const t = rec(row.caseload_transfers);
+  return { name: typeof t.from_name === "string" ? t.from_name : null, at: str(row.created_at) };
 }

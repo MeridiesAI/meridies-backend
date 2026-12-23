@@ -15,6 +15,7 @@ import type { AiModule } from "./anthropic.js";
 import { loadWorkspace } from "./crm.js";
 import { isSchemaMissing } from "./axis/failsafe.js";
 import { forbidden, fromPostgrest, HttpError } from "./errors.js";
+import { many, one } from "./studentReads.js";
 import { serviceClient } from "./supabase.js";
 
 type Row = Record<string, unknown>;
@@ -141,6 +142,8 @@ export async function studentPracticeSettings(
   if (!counselorId) return null;
   const svc = serviceClient();
   if (!svc) return db ? ownPracticeSettings(db) : null;
+  const asked = await practiceInOneRead(svc, studentId, counselorId);
+  if (asked !== "ask again") return asked;
   try {
     // AI reads nothing for the student of a counselor Meridies hasn't approved (or has revoked).
     if (!(await isCounselorApproved(svc, counselorId))) return null;
@@ -153,6 +156,38 @@ export async function studentPracticeSettings(
     return await readPracticeSettingsFor(svc, firmId, counselorId);
   } catch {
     return null;
+  }
+}
+
+/**
+ * The checks and the switches below in one query: the student's link as it is now, their counselor's approval, and
+ * the practice's row (the firm's, else the counselor's own). Null is the same "no answer"; "ask again" means the
+ * query itself failed (a database without a newer column, an outage) and the separate reads decide.
+ */
+async function practiceInOneRead(
+  svc: NonNullable<ReturnType<typeof serviceClient>>,
+  studentId: string,
+  counselorId: string
+): Promise<PrivacySettings | null | "ask again"> {
+  try {
+    const { data, error } = await svc
+      .from("profiles")
+      .select(
+        "counselor_id, counselor:counselor_id(role, counselor_approved_at, firm_id, " +
+          `own:practice_settings!practice_settings_counselor_id_fkey(${SWITCH_COLUMNS}, student_ai_tools), ` +
+          `firm:firms!profiles_firm_id_fkey(practice:practice_settings!practice_settings_firm_id_fkey(${SWITCH_COLUMNS}, student_ai_tools)))`
+      )
+      .eq("id", studentId)
+      .maybeSingle();
+    if (error) return "ask again";
+    const me = data as unknown as Row | null;
+    const counselor = one(me?.counselor);
+    if (!me || me.counselor_id !== counselorId || !counselor) return null;
+    if (counselor.role !== "counselor" || counselor.counselor_approved_at == null) return null;
+    const rows = counselor.firm_id ? many(one(counselor.firm)?.practice) : many(counselor.own);
+    return rows.length > 1 ? null : toPrivacySettings(rows[0]);
+  } catch {
+    return "ask again";
   }
 }
 
