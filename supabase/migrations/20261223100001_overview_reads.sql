@@ -107,12 +107,15 @@ comment on function public.overview_student_summaries() is
 -- 2. The roster
 -- ---------------------------------------------------------------------------
 
+-- No bitmap scans here: they lose the index's order, so every open deadline would be fetched, asked about by the
+-- policy and sorted to keep one. Walking (student_id, due_date) stops at the first.
 create or replace function public.counselor_roster(p_archived boolean default false)
 returns json
 language sql
 stable
 security invoker
 set search_path = ''
+set enable_bitmapscan = off
 as $$
   select coalesce(json_agg(json_build_object(
     'id', p.id, 'full_name', p.full_name, 'email', p.email, 'role', p.role,
