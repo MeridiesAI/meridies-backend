@@ -110,6 +110,8 @@ src/
 │   ├── collegeLookupRun.ts # the lookup's order and rules: 30-day cache, refresh, facts + picture at once, 45 s deadline; no db, no model client
 │   ├── imageConvert.ts    # PNG/WebP/JPEG to a 1280 px and a 500 px JPEG with sharp 0.35.5 (loaded lazily; JPEG-only without it)
 │   ├── eventsHub.ts       # Events Hub feed, recommendations, calendar saves
+│   ├── eventReads.ts      # a listing read with its college, photo, logo and the caller's save in one select
+│   ├── ifAvailable.ts     # a faster read or null: not in this database yet (remembered a minute) or out of time
 │   ├── eventsDiscovery.ts # colleges' own upcoming events and visit pages, found and checked weekly
 │   ├── rosterColleges.ts  # which colleges a roster's lists point at, most-listed first (topRosterColleges: across every roster)
 │   ├── crm.ts             # the practice workspace (firm or solo) for pipeline/management
@@ -293,10 +295,20 @@ cap) and answers the page's rows as one JSON value, which PostgREST's `max_rows`
 never a join or `in (select ...)`: a join runs the RLS helper on the whole table first. An `.in(...)` filter over about
 200 ids is a second trap: the local gateway answers 414 past an 8 KB address, and a reader that ignores the error shows
 an empty list.
-The calendar feed does not take that fallback: `buildCalendarFeed({ db, ownerId, role, caseload }, q)` needs the
-whole caseload for a counselor's whole calendar (`fullCaseloadStudentIds(db, counselorId)`, read page by page, never
-null), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4, in flight per build), because it also runs on the service
-client for the subscribed feed, where no RLS would hold it to the counselor's students.
+The calendar feed does not take that fallback, because it also runs on the service client for the subscribed feed,
+where no RLS would hold it to the counselor's students. It reads `public.calendar_feed_rows` (`20261223200001`,
+SECURITY INVOKER), which works the whole caseload out from the owner's id and names it in every student-spanning query:
+**a table added there must be filtered by `v_ids` or the owner's own id.** Without the function (or when it runs past the
+statement timeout: `lib/ifAvailable.ts`) `buildCalendarFeed({ db, ownerId, role, caseload }, q)` reads the tables itself:
+it needs the caseload (`fullCaseloadStudentIds(db, counselorId)`, read page by page, never null; an array or a function
+that loads it), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4,
+in flight per build). Both ways feed one builder, so a change to what is read has to be made in both.
+
+**Reading a page in one step.** `my_events_rows` (`GET /me/events`, `20261223200002`) and `work_queue_rows`
+(`GET /work-items?includeDerived=true`, `20261223200003`) are the same idea: SECURITY INVOKER, "me" is `auth.uid()` and
+never an argument, the route builds the answer, and `ifAvailable` falls back to the older reads until the migration is in.
+In such a function, collect ids into arrays and compare with `= any(...)`: Postgres may run that before the RLS helpers,
+while a join can make it check every row of the other table.
 
 **A page's rows in one call** (`lib/oneCallRead.ts`, `20261223100001`). A roster-wide read names its students in the
 URL, which PostgREST refuses past a few hundred, and stops at `max_rows` without saying so. The Overview's reads each

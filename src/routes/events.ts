@@ -33,7 +33,9 @@ import { badRequest, fromPostgrest, notFound, unavailable } from "../lib/errors.
 import { hasAnthropic } from "../env.js";
 import { runWebResearch } from "../lib/anthropic.js";
 import { DISCOVERY_MODEL, DISCOVERY_SYSTEM, LOOKUPS_PER_USER_PER_DAY, blockedDomains, discoverForCollege, lookUpSoon, needsLookup } from "../lib/eventsDiscovery.js";
-import { collegesOnLists, listRowsFor, rankColleges } from "../lib/rosterColleges.js";
+import { COLLEGE_WITH_MEDIA, collegeRefOf, hubEventOf, savedCalendarItems } from "../lib/eventReads.js";
+import { ifAvailable } from "../lib/ifAvailable.js";
+import { collegesOnLists, rankColleges, type ListRow } from "../lib/rosterColleges.js";
 import { serviceClient } from "../lib/supabase.js";
 import { requireRole } from "../lib/guards.js";
 import { consumeRateLimit, limit } from "../lib/limits.js";
@@ -48,7 +50,6 @@ import {
   isUpcoming,
   scoreForRoster,
   seniorClassYear,
-  toCalendarItem,
   toCollegeRef,
   toHubEvent,
   toHubUpdate,
@@ -127,13 +128,20 @@ async function loadEvents(request: FastifyRequest, rows: Row[]): Promise<HubEven
   );
 }
 
-/** Upcoming listings, earliest first. A day of slack covers every time zone. */
-async function upcomingRows(request: FastifyRequest, max = 400): Promise<Row[]> {
+const MAX_UPCOMING = 400;
+
+/** Not over yet, as a filter. A day of slack covers every time zone. */
+function upcomingFilter(): string {
   const since = new Date(Date.now() - 36 * 3600 * 1000).toISOString().slice(0, 10);
+  return `start_date.gte.${since},end_date.gte.${since}`;
+}
+
+/** Upcoming listings, earliest first. */
+async function upcomingRows(request: FastifyRequest, max = MAX_UPCOMING): Promise<Row[]> {
   const { data, error } = await request.db
     .from("hub_events")
     .select(LISTING_COLUMNS)
-    .or(`start_date.gte.${since},end_date.gte.${since}`)
+    .or(upcomingFilter())
     .order("start_date", { ascending: true })
     .limit(max);
   if (error) throw fromPostgrest(error);
@@ -150,17 +158,17 @@ async function updateRows(request: FastifyRequest, max = 60): Promise<Row[]> {
   return (data ?? []) as Row[];
 }
 
-/** The caller's students and the colleges on their lists (lib/rosterColleges.ts). */
+/** The caller's students and the colleges on their lists (lib/rosterColleges.ts), each student read with their list. */
 async function rosterOf(request: FastifyRequest) {
   const { data: students, error } = await request.db
     .from("profiles")
-    .select("id, grad_year")
+    .select("id, grad_year, lists:student_colleges!student_colleges_student_id_fkey(student_id, college_id, name)")
     .eq("role", "student")
     .eq("counselor_id", request.auth.userId)
     .limit(2000);
   if (error) throw fromPostgrest(error);
   const rows = (students ?? []) as Row[];
-  const listRows = await listRowsFor(request.db, rows.map((s) => String(s.id)));
+  const listRows = rows.flatMap((s) => (s.lists ?? []) as ListRow[]);
   const byCollege = await collegesOnLists(request.db, listRows);
   const senior = String(seniorClassYear());
   return {
@@ -171,7 +179,49 @@ async function rosterOf(request: FastifyRequest) {
   };
 }
 
+/** The feed's two lists, each read together with its colleges and the caller's saves; null when that isn't possible yet. */
+async function readFeedAtOnce(request: FastifyRequest): Promise<FeedItem[] | null> {
+  const me = request.auth.userId;
+  const [events, updates] = await Promise.all([
+    upcomingEvents(request),
+    ifAvailable<Row[]>("events:updates", () =>
+      request.db
+        .from("policy_updates")
+        .select(`id, college_id, institution, title, summary, category, published_at, source_url, college_ref:colleges(${COLLEGE_WITH_MEDIA})`)
+        .order("published_at", { ascending: false })
+        .limit(60)
+    ),
+  ]);
+  if (!events || !updates) return null;
+  return [
+    ...events.map((r) => ({ type: "event" as const, item: hubEventOf(r, me) })),
+    ...updates.map((u) => ({ type: "update" as const, item: toHubUpdate(u, u.college_ref ? collegeRefOf(u.college_ref as Row) : null) })),
+  ];
+}
+
+/** `upcomingRows` with each listing's college and the caller's save, or null when that can't be read in one go yet. */
+async function upcomingEvents(request: FastifyRequest): Promise<Row[] | null> {
+  const rows = await ifAvailable<Row[]>("events:listings", () =>
+    request.db
+      .from("hub_events")
+      .select(`${LISTING_COLUMNS}, college_ref:colleges(${COLLEGE_WITH_MEDIA}), saves:hub_event_saves(*)`)
+      .eq("saves.profile_id", request.auth.userId)
+      .or(upcomingFilter())
+      .order("start_date", { ascending: true })
+      .limit(MAX_UPCOMING)
+  );
+  return rows && rows.filter(isUpcoming).map((r) => ({ ...r, save: (r.saves as Row[] | null)?.[0] ?? null }));
+}
+
+/** Upcoming listings as cards, in one read when the database allows it. */
+async function upcomingListings(request: FastifyRequest): Promise<HubEvent[]> {
+  const rows = await upcomingEvents(request);
+  return rows ? rows.map((r) => hubEventOf(r, request.auth.userId)) : loadEvents(request, await upcomingRows(request));
+}
+
 async function buildFeed(request: FastifyRequest): Promise<FeedItem[]> {
+  const atOnce = await readFeedAtOnce(request);
+  if (atOnce) return atOnce;
   const [events, updates] = await Promise.all([upcomingRows(request), updateRows(request)]);
   const [listings, colleges] = await Promise.all([
     loadEvents(request, events),
@@ -245,9 +295,7 @@ export default async function eventRoutes(app: FastifyInstance) {
     const { count } = z.object({ count: z.coerce.number().int().min(1).max(12).optional() }).parse(request.query);
 
     // The caller's own roster and its lists; a typed school name counts too.
-    const roster = await rosterOf(request);
-
-    const listings = await loadEvents(request, await upcomingRows(request));
+    const [roster, listings] = await Promise.all([rosterOf(request), upcomingListings(request)]);
     const ranked = listings
       .map((e, i) => ({ e, i, score: scoreForRoster(e, roster) }))
       .sort((a, b) => b.score - a.score || a.i - b.i)
@@ -273,18 +321,18 @@ export default async function eventRoutes(app: FastifyInstance) {
       counts.set(c.id, entry);
     }
     const missing = top.filter((id) => !counts.has(id));
-    for (const [id, college] of await collegesById(request, missing)) counts.set(id, { college, count: 0 });
     const onRoster = new Set(top);
 
     // The roster's most-listed schools nobody has looked up this week: look
     // three up now, in the background (lib/eventsDiscovery.ts lookUpSoon).
     let lookingUp = new Set<string>();
     if (top.length) {
-      const { data: tops, error: e3 } = await request.db
-        .from("colleges")
-        .select("id, name, website, visit_url_checked_at")
-        .in("id", top);
+      const [refs, { data: tops, error: e3 }] = await Promise.all([
+        collegesById(request, missing),
+        request.db.from("colleges").select("id, name, website, visit_url_checked_at").in("id", top),
+      ]);
       if (e3) throw fromPostgrest(e3);
+      for (const [id, college] of refs) counts.set(id, { college, count: 0 });
       const rank = new Map(top.map((id, i) => [id, i]));
       const stale = ((tops ?? []) as Row[])
         .filter((r) => needsLookup(r.visit_url_checked_at as string | null))
@@ -370,24 +418,7 @@ export default async function eventRoutes(app: FastifyInstance) {
    */
   app.get("/calendar", { preHandler: [...counselor, limit("events:calendar", 240, 60)] }, async (request) => {
     const q = z.object({ from: isoDate.optional(), to: isoDate.optional() }).parse(request.query);
-    const { data, error } = await request.db
-      .from("hub_event_saves")
-      .select("event_id, targets")
-      .eq("profile_id", request.auth.userId)
-      .contains("targets", ["meridies"])
-      .limit(1000);
-    if (error) throw fromPostgrest(error);
-    const ids = ((data ?? []) as Row[]).map((r) => String(r.event_id));
-    if (!ids.length) return [];
-
-    let builder = request.db.from("hub_events").select(LISTING_COLUMNS).in("id", ids);
-    if (q.to) builder = builder.lte("start_date", q.to);
-    const { data: rows, error: e2 } = await builder.order("start_date", { ascending: true });
-    if (e2) throw fromPostgrest(e2);
-    const inRange = ((rows ?? []) as Row[]).filter(
-      (r) => !q.from || String(r.end_date ?? r.start_date) >= q.from
-    );
-    return (await loadEvents(request, inRange)).map(toCalendarItem);
+    return savedCalendarItems(request.db, request.auth.userId, q);
   });
 
   app.put("/:id/save", { preHandler: [...counselor, limit("events:save", 120, 60)] }, async (request) => {
