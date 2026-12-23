@@ -18,7 +18,10 @@
 --
 -- WHY IT IS WRITTEN THIS WAY. The RLS helpers cost far more per row than anything else here, so each table is first
 -- narrowed by index on leakproof comparisons (ids, dates), which Postgres may run before the policy. That is why ids
--- are collected into arrays instead of joined, and why the plan is made for the real values (force_custom_plan).
+-- are collected into arrays instead of joined. The statements in `execute ... using` are the ones that need a plan made
+-- for the real values: only then is a long `= any (ids)` cheap enough to run before the policy, and an `or` on an
+-- argument lets an index be used. Their text is fixed and every value is a parameter. Don't `set plan_cache_mode` on the
+-- function instead: the RLS helpers it runs would inherit it and plan themselves again for every row.
 --
 -- Deploy order: either. Until this is applied the API reads the tables as before (lib/calendarFeed.ts falls back on
 -- PGRST202 and asks again after a minute). Additive, idempotent, not in REQUIRED_SCHEMA.
@@ -39,7 +42,6 @@ language plpgsql
 stable
 security invoker
 set search_path = ''
-set plan_cache_mode = 'force_custom_plan'
 as $$
 declare
   -- A year for a very large practice; far above what the page can show, so an answer is never quietly cut short.
@@ -104,22 +106,23 @@ begin
       limit c_cap
     ) x;
 
-    select coalesce(json_agg(row_to_json(x)), '[]'::json) into v_tasks
-    from (
-      select d.id, d.student_id, d.title, d.status, d.due_date, d.instructions,
-        -- A stage the window leaves out: the task still has stages (so its own due date isn't shown).
-        exists (
-          select 1 from public.deliverable_stages o
-          where o.deliverable_id = d.id
-            and (o.due_date is null or o.due_date < p_from or o.due_date > p_to)
-        ) as other_stages
-      from public.deliverables d
-      where d.student_id = any (v_ids)
-        and ((d.due_date >= p_from and d.due_date <= p_to) or d.id = any (v_staged))
-        and (not p_as_student or d.visible_to_student)
-        and (p_include_done or d.status <> 'complete')
-      limit c_cap
-    ) x;
+    execute $q$
+      select coalesce(json_agg(row_to_json(x)), '[]'::json)
+      from (
+        select d.id, d.student_id, d.title, d.status, d.due_date, d.instructions,
+          -- A stage the window leaves out: the task still has stages (so its own due date isn't shown).
+          exists (
+            select 1 from public.deliverable_stages o
+            where o.deliverable_id = d.id and (o.due_date is null or o.due_date < $3 or o.due_date > $4)
+          ) as other_stages
+        from public.deliverables d
+        where d.student_id = any ($1)
+          and ((d.due_date >= $3 and d.due_date <= $4) or d.id = any ($2))
+          and (not $5 or d.visible_to_student)
+          and ($6 or d.status <> 'complete')
+        limit $7
+      ) x
+    $q$ into v_tasks using v_ids, v_staged, p_from, p_to, p_as_student, p_include_done, c_cap;
   end if;
   if p_part = 'tasks' then
     return json_build_object('tasks', v_tasks, 'stages', v_stages);
@@ -139,27 +142,30 @@ begin
 
   -- Deadlines a task or a stage stands for are shown once, as the task. The stages are found first: joined straight
   -- to their tasks, Postgres checks every task on the caseload.
-  select coalesce(array_agg(s.deadline_id), '{}'), coalesce(array_agg(s.deliverable_id), '{}')
-    into v_stage_deadlines, v_stage_tasks
-  from public.deliverable_stages s
-  where s.student_id = any (v_ids) and s.deadline_id = any (v_deadline_ids);
+  execute $q$
+    select coalesce(array_agg(s.deadline_id), '{}'), coalesce(array_agg(s.deliverable_id), '{}')
+    from public.deliverable_stages s
+    where s.student_id = any ($1) and s.deadline_id = any ($2)
+  $q$ into v_stage_deadlines, v_stage_tasks using v_ids, v_deadline_ids;
 
-  select coalesce(json_agg(distinct x.deadline_id), '[]'::json) into v_owned
-  from (
-    select d.deadline_id
-    from public.deliverables d
-    where d.student_id = any (v_ids)
-      and d.deadline_id = any (v_deadline_ids)
-      and (not p_as_student or d.visible_to_student)
-      and (p_include_done or d.status <> 'complete')
-    union all
-    select u.deadline_id
-    from unnest(v_stage_deadlines, v_stage_tasks) as u(deadline_id, task_id)
-    join public.deliverables d on d.id = u.task_id
-    where d.id = any (v_stage_tasks)
-      and (not p_as_student or d.visible_to_student)
-      and (p_include_done or d.status <> 'complete')
-  ) x;
+  execute $q$
+    select coalesce(json_agg(distinct x.deadline_id), '[]'::json)
+    from (
+      select d.deadline_id
+      from public.deliverables d
+      where d.student_id = any ($1)
+        and d.deadline_id = any ($2)
+        and (not $5 or d.visible_to_student)
+        and ($6 or d.status <> 'complete')
+      union all
+      select u.deadline_id
+      from unnest($3, $4) as u(deadline_id, task_id)
+      join public.deliverables d on d.id = u.task_id
+      where d.id = any ($4)
+        and (not $5 or d.visible_to_student)
+        and ($6 or d.status <> 'complete')
+    ) x
+  $q$ into v_owned using v_ids, v_deadline_ids, v_stage_deadlines, v_stage_tasks, p_as_student, p_include_done;
 
   -- One student's meetings: theirs and the ones they are invited to. A counselor reads only the calendar they own.
   if v_one is not null then
@@ -167,35 +173,39 @@ begin
     from public.meeting_attendees a
     where a.student_id = v_one and a.student_id = any (v_ids);
   end if;
-  select coalesce(json_agg(row_to_json(x)), '[]'::json) into v_meetings
-  from (
-    select m.id, m.student_id, m.title, m.starts_at, m.ends_at, m.status, m.agenda, m.mode, m.join_url, m.series_id,
-      (
-        select coalesce(json_agg(a.student_id order by a.created_at, a.student_id), '[]'::json)
-        from public.meeting_attendees a
-        where a.meeting_id = m.id
-      ) as attendee_ids
-    from public.meetings m
-    where m.starts_at >= v_lo and m.starts_at < v_hi
-      and (p_as_student or m.counselor_id = p_owner)
-      and (v_one is null or (m.student_id = v_one and m.student_id = any (v_ids)) or m.id = any (v_invited))
-      and (p_include_cancelled or m.status <> 'cancelled')
-    order by m.starts_at
-    limit c_cap
-  ) x;
+  execute $q$
+    select coalesce(json_agg(row_to_json(x)), '[]'::json)
+    from (
+      select m.id, m.student_id, m.title, m.starts_at, m.ends_at, m.status, m.agenda, m.mode, m.join_url, m.series_id,
+        (
+          select coalesce(json_agg(a.student_id order by a.created_at, a.student_id), '[]'::json)
+          from public.meeting_attendees a
+          where a.meeting_id = m.id
+        ) as attendee_ids
+      from public.meetings m
+      where m.starts_at >= $1 and m.starts_at < $2
+        and ($3 or m.counselor_id = $4)
+        and ($5 is null or (m.student_id = $5 and m.student_id = any ($6)) or m.id = any ($7))
+        and ($8 or m.status <> 'cancelled')
+      order by m.starts_at
+      limit $9
+    ) x
+  $q$ into v_meetings using v_lo, v_hi, p_as_student, p_owner, v_one, v_ids, v_invited, p_include_cancelled, c_cap;
 
-  select coalesce(json_agg(row_to_json(x)), '[]'::json) into v_practice
-  from (
-    select e.id, e.student_id, e.title, e.detail, e.on_date, e.starts_at, e.ends_at, e.type_id, e.series_id
-    from public.calendar_events e
-    where e.on_date >= p_from and e.on_date <= p_to
-      and case
-        when p_as_student then e.student_id = p_owner and e.shared_with_student
-        else e.owner_id = p_owner and (v_one is null or e.student_id = v_one)
-      end
-    order by e.on_date
-    limit c_cap
-  ) x;
+  execute $q$
+    select coalesce(json_agg(row_to_json(x)), '[]'::json)
+    from (
+      select e.id, e.student_id, e.title, e.detail, e.on_date, e.starts_at, e.ends_at, e.type_id, e.series_id
+      from public.calendar_events e
+      where e.on_date >= $1 and e.on_date <= $2
+        and case
+          when $3 then e.student_id = $4 and e.shared_with_student
+          else e.owner_id = $4 and ($5 is null or e.student_id = $5)
+        end
+      order by e.on_date
+      limit $6
+    ) x
+  $q$ into v_practice using p_from, p_to, p_as_student, p_owner, v_one, c_cap;
 
   select coalesce(json_agg(row_to_json(x)), '[]'::json) into v_colleges
   from (
