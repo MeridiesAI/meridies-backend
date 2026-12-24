@@ -168,6 +168,11 @@ src/
 │   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC; the per-counselor v2 switch
 │   ├── featurePrecedence.ts # list builder v2: which source's value a college attribute takes (official > counselor note > licensed > scraped) (pure)
 │   ├── listPrivacy.ts     # list builder v2: keeps the income range and support services out of log rows, prompts and written reasons (pure)
+│   ├── listV2Odds.ts      # list builder v2: odds from the admit rate and the student's distance from the school's mids; bands (pure)
+│   ├── cipCodes.ts, cipMatch.ts # list builder v2: NCES CIP 2020 4-digit groups (generated) and a typed major to groups (pure)
+│   ├── listV2Score.ts     # list builder v2: official parameters, the thin-data-safe score, percentile blend, what is logged (pure)
+│   ├── listV2.ts          # list builder v2: dealbreakers with unknown kept, relax order with Region, bands, quotas (pure)
+│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs) on top of v1's loader
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -3712,11 +3717,47 @@ this phase; it lays what the later phases (odds and scoring, the form, CDS, craw
 - **Who gets v2** (`profiles.list_match_v2`, `20261222000005`): set by hand, no client grant
   (`update public.profiles set list_match_v2 = true where id = '<counselor id>';`). `listMatchV2For(svc, studentId,
   log)` is true only with `LIST_MATCH_ENABLED` on, the student's own counselor flagged and approved; false on any error
-  or a missing column. Nothing branches on it yet (phase 2).
+  or a missing column. The list builder branches on it (phase 2, below).
 - **Deploy order:** every file either order with the code; none in `REQUIRED_SCHEMA`. Tests:
   `test/unit/feature-precedence.test.ts`, `list-privacy.test.ts`, `list-match-flag.test.ts`, `list-learning.test.ts`,
   `list-match.test.ts`; `test/integration/college-feature-values.test.mjs`, `college-counselor-notes.test.mjs`,
   `student-list-answers.test.mjs`, `list-learning.test.mjs`.
+
+## List builder v2: odds and scoring on official data (phase 2; no migration)
+
+Plan: `docs/superpowers/plans/2026-12-22-list-builder-v2-phase2-odds-scoring.md`. **Only for students of a counselor
+with `profiles.list_match_v2`** (and `LIST_MATCH_ENABLED` on; `listMatchV2For`); everyone else gets v1 byte for byte.
+`POST /colleges/list-builder` then answers `version: "v2"`, and each school adds `oddsLabel` (`"no admit data"` or null)
+and `notVerified` (the dealbreakers it was kept for because its data is unknown).
+
+- **Odds** (`lib/listV2Odds.ts`, `ODDS_V2`): the school's admit rate (clamped 1-99%) moved on the log-odds scale by the
+  student's SAT distance from the school's mid (per 80 points) and, only when the school's GPA mid is an unweighted
+  4-point one, the GPA distance (per 0.2), times 0.35; capped at 90%. Reach under 25% admit or under 35% odds, target
+  under 70, else likely. No admit rate: a reach labelled "no admit data", never a guess.
+- **Majors** (`lib/cipCodes.ts`, generated from NCES CIP 2020, 4-digit groups; `lib/cipMatch.ts`): a typed major maps
+  to CIP groups (nickname, code, exact title, then word overlap >= 0.5 with at least two shared words unless both
+  sides are one word; "A/B" maps each part; residency and basic-skills families left out). A school passes the Majors
+  dealbreaker on the same 4-digit group (bachelor's `college_fields_of_study`, read 4 colleges at a time; a read that
+  hits the 1,000-row cap makes those schools unknown) or, for a major that maps to nothing, v1's field test; no data
+  is "not verified".
+- **Dealbreakers** (`lib/listV2.ts`): pass, fail or unknown, and unknown keeps the school (`notVerified`). Relaxed in
+  `RELAX_ORDER_V2`, v1's order then Majors, then **Region** (v1 never relaxed the miles limit).
+- **Scores** (`lib/listV2Score.ts`): the ten core features (card weights, per-source values) plus `net_cost` (the
+  student's income range's net price, else the average; a **public** school only when the student's home state is
+  known and is the school's), `graduation` (on-time else overall rate, with retention), `career_outcomes` (major #1's
+  earnings) and `program_quality` (the major's share of degrees, #1/#2/#3 weighted 1/0.7/0.4), the four at 0.5
+  (the last two only with a mapped major). Parameter score `(Σ w·v + k·0.5)/(Σ w + k)`, `MATCH_CONFIG.shrinkK` = 2, so
+  thin data can't win; a negative weight scores 1 - v. Parameter and opportunity scores are percentile-ranked across
+  the list and blended 50/50. Scores order a band, never change it.
+- **Quotas** (`bandCounts`): without `perTier`, 4 reach / 5 target / 4 likely, a short band topped up from the nearest.
+- **Privacy:** the income range and home state are read on the CALLER's client (`lib/listV2Load.ts`), so for anyone
+  but the student and their primary counselor they are unknown and the average price is used. The range never leaves
+  the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"`), the weights and each school's
+  attributes **without `net_cost`** (`UNLOGGED_ATTRIBUTES`), and `assertNoSensitive` runs on every row. Written
+  reasons that mention income or a support need are dropped (`reasonMentionsSensitive` in `explainPicks`, v1 too).
+- **Deploy order:** no migration of its own; reads phase 1's tables and degrades without them (unknown answers, v1
+  feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
+  `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
 ## Anthropic / AI rules
 
