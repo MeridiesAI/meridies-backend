@@ -116,6 +116,31 @@ export async function resolveStudentId(
   return requested;
 }
 
+/**
+ * resolveStudentId's first half, without a read: which student the request is about, or null when resolveStudentId
+ * refuses it outright (a student naming someone else, a counselor naming nobody).
+ */
+export function studentInQuestion(request: FastifyRequest, requested: string | undefined): string | null {
+  const me = request.auth.userId;
+  if (request.profile.role === "student") return requested && requested !== me ? null : me;
+  return requested ?? null;
+}
+
+/**
+ * Whether a `profiles` row just read on the caller's own client settles the view check by itself: the caller is
+ * that student, or their primary counselor. The same two answers studentAccess gives first, from the same row, so a
+ * route may read the row and the student's data in one trip (lib/studentReads.ts). False says nothing about access:
+ * anyone else (a collaborator, a stranger) must go through assertCanViewStudent, which decides and words the refusal.
+ */
+export function settlesViewAccess(
+  request: FastifyRequest,
+  studentId: string,
+  row: { id?: unknown; counselor_id?: unknown } | null | undefined
+): boolean {
+  if (!row || row.id !== studentId) return false;
+  return request.auth.userId === studentId || row.counselor_id === request.auth.userId;
+}
+
 /** The most students a scoped list query names in its URL; past it the query runs on RLS alone, as before. */
 export const CASELOAD_SCOPE_MAX = 250;
 

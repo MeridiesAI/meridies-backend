@@ -47,7 +47,16 @@ import { replyAddressFor } from "./replyRouting.js";
 import { consumeRateLimit } from "./limits.js";
 import { isLanguageChoice, languageFromName, type FamilyLanguageChoice, type LanguageCode } from "./languages.js";
 import { isResultsNotApplied } from "./resultsAvailability.js";
-import { labelList, loadFamilyVisibility, revealsHidden, type FamilyCategory } from "./familyVisibility.js";
+import {
+  FAMILY_COLUMNS as VISIBILITY_COLUMNS,
+  labelList,
+  loadFamilyVisibility,
+  revealsHidden,
+  visibilityStateFrom,
+  type FamilyCategory,
+  type FamilyVisibilityState,
+} from "./familyVisibility.js";
+import { many, ofStudent, one, type StudentRead } from "./studentReads.js";
 
 type Row = Record<string, unknown>;
 type Log = { warn: (obj: unknown, msg?: string) => void; error: (obj: unknown, msg?: string) => void };
@@ -87,10 +96,13 @@ export async function loadComposerPref(db: SupabaseClient, studentId: string): P
     .eq("student_id", studentId)
     .maybeSingle();
   if (error) throw fromPostgrest(error);
-  const row = (data ?? {}) as Row;
+  return composerPrefFrom(data as Row | null);
+}
+
+function composerPrefFrom(row: Row | null): ComposerPref {
   return {
-    audience: row.composer_audience === "student" ? "student" : "parent",
-    channel: row.composer_channel === "sms" ? "sms" : "email",
+    audience: row?.composer_audience === "student" ? "student" : "parent",
+    channel: row?.composer_channel === "sms" ? "sms" : "email",
   };
 }
 
@@ -106,7 +118,11 @@ export async function loadFamilyLanguage(db: SupabaseClient, studentId: string):
     if (isResultsNotApplied(error)) return null;
     throw fromPostgrest(error);
   }
-  const v = (data as Row | null)?.family_language;
+  return familyLanguageFrom(data as Row | null);
+}
+
+function familyLanguageFrom(row: Row | null): FamilyLanguageChoice | null {
+  const v = row?.family_language;
   return isLanguageChoice(v) ? v : null;
 }
 
@@ -155,7 +171,11 @@ export async function loadFamily(db: SupabaseClient, studentId: string): Promise
   // Before 20261122000001 there is no added_by: the list is the same without the label.
   if (error?.code === "42703") ({ data, error } = await read(FAMILY_COLUMNS));
   if (error) throw fromPostgrest(error);
-  return ((data ?? []) as unknown as Row[]).map((g) => ({
+  return familyFrom((data ?? []) as unknown as Row[], studentId);
+}
+
+function familyFrom(rows: Row[], studentId: string): FamilyContact[] {
+  return rows.map((g) => ({
     id: String(g.id),
     name: String(g.full_name),
     email: s(g.email),
@@ -570,7 +590,32 @@ export async function loadComposerFacts(db: SupabaseClient, studentId: string, n
     if (r.error) throw fromPostgrest(r.error);
   }
 
-  const list = ((colleges.data ?? []) as Row[]).filter((c) => c.status !== "withdrawn");
+  return composerFacts(
+    {
+      studentName: (profile.data as Row | null)?.full_name,
+      colleges: (colleges.data ?? []) as Row[],
+      behind: (overdue.data?.length ?? 0) + (flags.data?.length ?? 0) > 0,
+      hasAid: Boolean(aid.data) || (letters.data?.length ?? 0) > 0,
+      guardian: guardian.data as Row | null,
+      unstartedEssay: ((essays.data ?? []) as Row[])[0]?.title,
+    },
+    now
+  );
+}
+
+type FactRows = {
+  studentName: unknown;
+  colleges: Row[];
+  behind: boolean;
+  hasAid: boolean;
+  /** The primary guardian, or the first on file. */
+  guardian: Row | null;
+  unstartedEssay: unknown;
+};
+
+function composerFacts(on: FactRows, now: Date): ComposerFacts {
+  const today = now.toISOString().slice(0, 10);
+  const list = on.colleges.filter((c) => c.status !== "withdrawn");
   const applicationsIn = list.length > 0 && list.every((c) => SUBMITTED.has(String(c.status)));
   const next = list
     .filter((c) => !SUBMITTED.has(String(c.status)))
@@ -582,18 +627,91 @@ export async function loadComposerFacts(db: SupabaseClient, studentId: string, n
     .filter((x): x is { c: Row; date: string; custom: boolean } => !!x.date && x.date >= today)
     .sort((a, b) => a.date.localeCompare(b.date))[0];
 
-  const parent = s((guardian.data as Row | null)?.full_name);
+  const parent = s(on.guardian?.full_name);
   return {
-    studentName: String((profile.data as Row | null)?.full_name ?? ""),
+    studentName: String(on.studentName ?? ""),
     applicationsIn,
-    behind: (overdue.data?.length ?? 0) + (flags.data?.length ?? 0) > 0,
-    hasAid: Boolean(aid.data) || (letters.data?.length ?? 0) > 0,
+    behind: on.behind,
+    hasAid: on.hasAid,
     parentFirstName: parent ? firstName(parent) : null,
     nextDeadline: next
       ? { school: String(next.c.name), round: s(next.c.round), date: next.date, custom: next.custom }
       : null,
-    unstartedEssay: s(((essays.data ?? []) as Row[])[0]?.title),
+    unstartedEssay: s(on.unstartedEssay),
     month: MONTHS[now.getUTCMonth()],
+  };
+}
+
+/** Everything on the student's record the composer opens with. */
+export type ComposerStudent = {
+  pref: ComposerPref;
+  familyLanguage: FamilyLanguageChoice | null;
+  /** Financial aid's home language, offered only while the family's isn't set. */
+  languageSuggestion: LanguageCode | null;
+  family: FamilyContact[];
+  contact: StudentContact;
+  facts: ComposerFacts;
+  visibility: FamilyVisibilityState;
+};
+
+/**
+ * All of that in one trip (lib/studentReads.ts). Every column is named: on a database without one of them the read
+ * fails as a whole, and the separate loaders above answer, each with its own fallback.
+ */
+export const COMPOSER_READ = (now: Date = new Date()): StudentRead => ({
+  name: "composer",
+  select: [
+    "full_name, email, phone",
+    ofStudent("alerts", "student_alert_prefs", ["composer_audience, composer_channel, family_language, updated_at", ...Object.values(VISIBILITY_COLUMNS)].join(", ")),
+    ofStudent("family", "guardians", `${FAMILY_COLUMNS}, added_by`),
+    ofStudent("colleges", "student_colleges", "name, round, deadline, custom_deadline, status"),
+    ofStudent("overdue", "deliverables", "id"),
+    ofStudent("flags", "red_flags", "id"),
+    ofStudent("aid", "student_aid_profiles", "student_id"),
+    ofStudent("letters", "award_letters", "id"),
+    ofStudent("unstarted", "essays", "title, status"),
+    ofStudent("matching", "scholarship_match_prefs", "home_language"),
+  ].join(", "),
+  shape: (q) =>
+    q
+      .order("is_primary", { referencedTable: "family", ascending: false })
+      .order("created_at", { referencedTable: "family", ascending: true })
+      .eq("overdue.visible_to_student", true)
+      .neq("overdue.status", "complete")
+      .lt("overdue.due_date", now.toISOString().slice(0, 10))
+      .limit(1, { referencedTable: "overdue" })
+      .in("flags.status", ["open", "escalated"])
+      .limit(1, { referencedTable: "flags" })
+      .limit(1, { referencedTable: "letters" })
+      .eq("unstarted.status", "not-started")
+      .limit(1, { referencedTable: "unstarted" }),
+});
+
+/** The same from a row read with COMPOSER_READ. */
+export function composerStudentFromRow(row: Row, now: Date = new Date()): ComposerStudent {
+  const id = String(row.id);
+  const alerts = one(row.alerts);
+  const family = many(row.family);
+  const familyLanguage = familyLanguageFrom(alerts);
+  return {
+    pref: composerPrefFrom(alerts),
+    familyLanguage,
+    languageSuggestion:
+      familyLanguage === null ? languageFromName(one(row.matching)?.home_language as string | null | undefined) : null,
+    family: familyFrom(family, id),
+    contact: studentContactFrom(row),
+    facts: composerFacts(
+      {
+        studentName: row.full_name,
+        colleges: many(row.colleges),
+        behind: many(row.overdue).length + many(row.flags).length > 0,
+        hasAid: one(row.aid) !== null || many(row.letters).length > 0,
+        guardian: family[0] ?? null,
+        unstartedEssay: many(row.unstarted)[0]?.title,
+      },
+      now
+    ),
+    visibility: visibilityStateFrom(alerts),
   };
 }
 

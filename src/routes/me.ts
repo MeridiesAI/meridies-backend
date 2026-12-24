@@ -31,24 +31,35 @@ import { requireRole } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { hiddenByCounselor, visibilityOf } from "../lib/polygonVisibility.js";
 import { studentAiToolsEnabled } from "../lib/practiceSettings.js";
+import { loadIntakeFills } from "../lib/intakeFills.js";
 import {
   applyInfoPatch,
+  hiddenOnRow,
   infoPatchSchema,
+  infoRead,
   loadPolygon,
   loadPolygonYears,
   loadStudentInfo,
+  POLYGON_READ,
+  polygonFromRow,
+  studentInfoFromRow,
+  YEARS_READ,
+  yearsFromRow,
   type StudentInfo,
 } from "../lib/studentPage.js";
+import { ofStudent, one, readStudent } from "../lib/studentReads.js";
 import {
   BANNER_TYPES,
   bannerUploadUrl,
   loadPreferences,
+  preferencesFrom,
   preferencesPatch,
   savePreferences,
   THEMES,
+  type StudentPreferences,
 } from "../lib/studentView.js";
-import { loadMyIntake, saveMyAnswer, submitMyIntake } from "../lib/newStudentIntake.js";
-import { STUDENT_STEPS, openSteps, setupFacts } from "../lib/studentSetup.js";
+import { loadMyIntakeCard, saveMyAnswer, submitMyIntake, withWaived } from "../lib/newStudentIntake.js";
+import { STUDENT_STEPS, mySetupFacts, openSteps } from "../lib/studentSetup.js";
 import { acceptMyInvitation, listMyInvitations } from "../lib/myInvitations.js";
 import { toMeridiesUser } from "../lib/serialize.js";
 import { hydrate } from "./tasks.js";
@@ -83,14 +94,38 @@ async function counselorOf(request: FastifyRequest) {
 }
 
 /** A counselor who hid the strength profile keeps it from the data too, not only the screen. */
-async function assertCounselorShowsPolygon(request: FastifyRequest): Promise<void> {
-  if (await hiddenByCounselor(request.db, request.auth.userId)) {
-    throw new HttpError(403, "Your counselor has hidden your strength profile", "polygon_hidden");
-  }
+function assertPolygonShown(hidden: boolean): void {
+  if (hidden) throw new HttpError(403, "Your counselor has hidden your strength profile", "polygon_hidden");
 }
+
+/** Everything the student's Dashboard opens on, in one trip (lib/studentReads.ts). */
+const OVERVIEW_READ = infoRead("me-overview", [
+  "counselor:counselor_id(id, full_name)",
+  ofStudent("preferences", "student_preferences"),
+  ofStudent("settings", "student_polygon_settings", "hidden_by_counselor"),
+]);
 
 async function overview(request: FastifyRequest, info?: StudentInfo) {
   const me = request.auth.userId;
+  if (!info) {
+    const [row, fills] = await Promise.all([
+      readStudent(request.db, me, OVERVIEW_READ, request.log),
+      loadIntakeFills(request.db, me, request.log),
+    ]);
+    if (row) {
+      const counselor = one(row.counselor);
+      const [card, preferences] = await Promise.all([
+        studentInfoFromRow(request.db, row, fills),
+        preferencesFrom(request.db, one(row.preferences)),
+      ]);
+      return overviewOf(
+        card,
+        counselor ? { id: String(counselor.id), name: String(counselor.full_name ?? "") } : null,
+        preferences,
+        hiddenOnRow(row)
+      );
+    }
+  }
   const [card, counselor, preferences, hidden] = await Promise.all([
     info ? Promise.resolve(info) : loadStudentInfo(request.db, me, request.log),
     counselorOf(request),
@@ -98,6 +133,15 @@ async function overview(request: FastifyRequest, info?: StudentInfo) {
     hiddenByCounselor(request.db, me),
   ]);
   if (!card) throw notFound("Your profile isn't set up yet");
+  return overviewOf(card, counselor, preferences, hidden);
+}
+
+function overviewOf(
+  card: StudentInfo,
+  counselor: { id: string; name: string } | null,
+  preferences: StudentPreferences,
+  hidden: boolean
+) {
   return {
     // The header: "Class of 2027 · Ithaca High School · with <counselor>".
     classYear: card.gradYear,
@@ -206,8 +250,10 @@ export default async function meRoutes(app: FastifyInstance) {
     "/polygon",
     { preHandler: [...student, limit("me:polygon", 240, 60)] },
     async (request) => {
-      await assertCounselorShowsPolygon(request);
-      return loadPolygon(request.db, request.auth.userId, { persist: false });
+      const me = request.auth.userId;
+      const row = await readStudent(request.db, me, POLYGON_READ, request.log);
+      assertPolygonShown(row ? hiddenOnRow(row) : await hiddenByCounselor(request.db, me));
+      return (row && (await polygonFromRow(request.db, row, { persist: false }))) ?? loadPolygon(request.db, me, { persist: false });
     }
   );
 
@@ -248,23 +294,31 @@ export default async function meRoutes(app: FastifyInstance) {
     "/polygon/years",
     { preHandler: [...student, limit("me:polygon-years", 120, 60)] },
     async (request) => {
-      await assertCounselorShowsPolygon(request);
-      return loadPolygonYears(request.db, request.auth.userId);
+      const me = request.auth.userId;
+      const row = await readStudent(request.db, me, YEARS_READ, request.log);
+      assertPolygonShown(row ? hiddenOnRow(row) : await hiddenByCounselor(request.db, me));
+      return row ? yearsFromRow(row) : loadPolygonYears(request.db, me);
     }
   );
 
   // New-student onboarding (20261015000001): the red-outlined request card.
   async function myIntake(request: FastifyRequest) {
-    const intake = await loadMyIntake(request);
-    if (!intake) return null;
-    const { data, error } = await request.db
-      .from("deliverables")
-      .select("*")
-      .eq("student_id", request.auth.userId)
-      .eq("intake_invitation_id", intake.invitationId)
-      .order("created_at");
+    // The student's intake tasks are read beside the card, before it says which invitation: almost always one
+    // invitation's or none, and the filter below keeps that one's.
+    const [card, { data, error }] = await Promise.all([
+      loadMyIntakeCard(request),
+      request.db
+        .from("deliverables")
+        .select("*")
+        .eq("student_id", request.auth.userId)
+        .not("intake_invitation_id", "is", null)
+        .order("created_at"),
+    ]);
+    if (!card) return null;
     if (error) throw fromPostgrest(error);
-    return { ...intake, tasks: await hydrate(request, (data ?? []) as Record<string, unknown>[]) };
+    const rows = ((data ?? []) as Record<string, unknown>[]).filter((t) => t.intake_invitation_id === card.invitationId);
+    const [intake, tasks] = await Promise.all([withWaived(request, card), hydrate(request, rows)]);
+    return { ...intake, tasks };
   }
 
   app.get(
@@ -302,9 +356,8 @@ export default async function meRoutes(app: FastifyInstance) {
     "/setup",
     { preHandler: [...student, limit("me:setup", 240, 60)] },
     async (request) => {
-      const intake = await loadMyIntake(request);
+      const [intake, facts] = await Promise.all([loadMyIntakeCard(request), mySetupFacts(request)]);
       const steps = intake?.confirmedAt ? STUDENT_STEPS : STUDENT_STEPS.filter((s) => s.key === "profile");
-      const facts = (await setupFacts(request, [request.auth.userId])).get(request.auth.userId);
       return { steps: facts ? openSteps(steps, facts) : [] };
     }
   );

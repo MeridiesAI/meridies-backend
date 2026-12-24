@@ -14,7 +14,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { rankPercentile } from "../lib/classRank.js";
-import { loadCollegePhotos, toCollegePhoto } from "../lib/collegePhotos.js";
+import { collegeRecords, type CollegeRecord } from "../lib/collegeCatalogStore.js";
+import { loadCollegePhotos, toCollegePhoto, type CollegePhotoRow } from "../lib/collegePhotos.js";
 import { fromPostgrest, notFound } from "../lib/errors.js";
 import { escapeIlike } from "../lib/collegesV10.js";
 import { limit } from "../lib/limits.js";
@@ -34,6 +35,66 @@ import {
 type Row = Record<string, unknown>;
 
 const idParam = z.object({ id: z.string().uuid() });
+
+/** GET /colleges/:id from one school's rows. */
+function profileAnswer(
+  r: Pick<
+    CollegeRecord,
+    "id" | "college" | "photo" | "intel" | "admissionStats" | "aidProfile" | "aidRatings" | "aidBandRatings" | "cdsFactors" | "courseRequirements" | "rigorFlags"
+  >
+) {
+  const cdsRows = r.cdsFactors;
+  const latestCdsYear = cdsRows.length
+    ? Math.max(...cdsRows.map((f) => Number(f.cds_year ?? 0)))
+    : null;
+  const latestCds = cdsRows.filter((f) => Number(f.cds_year ?? 0) === latestCdsYear);
+
+  return {
+    college: r.college,
+    /** The campus photo with its credit and license (lib/collegePhotos.ts); outside `college`, which is the raw row. */
+    photo: toCollegePhoto(r.photo as CollegePhotoRow | null, String(r.college.name ?? "")),
+    intel: r.intel ? toCollegeIntel(r.intel) : null,
+    admissionStats: r.admissionStats,
+    aidProfile: r.aidProfile,
+    // Curated, and served under its own key so it cannot be mistaken for one
+    // more reported statistic inside aidProfile. Three ratings, not one:
+    // need-based, merit-based, and how *consistent* generosity is across
+    // income bands — the third is only readable next to the band table below.
+    aidRatings: r.aidRatings.map((x) => toAidRating(x)),
+    aidBandRatings: r.aidBandRatings.map((x) => toAidBandRating(x)),
+    cdsFactors: latestCds.map((f) => toCdsFactor(f)),
+    /** The two the brief singles out, pulled forward for the UI. */
+    apWeight: latestCds.find((f) => f.factor === "ap-coursework")?.weight ?? null,
+    ibWeight: latestCds.find((f) => f.factor === "ib-coursework")?.weight ?? null,
+    classRankWeight: latestCds.find((f) => f.factor === "class-rank")?.weight ?? null,
+    courseRequirements: r.courseRequirements.map((x) => toCourseRequirement(x)),
+    rigorFlags: r.rigorFlags.map((x) => toRigorFlag(x)),
+  };
+}
+
+/** GET /colleges/:id/majors from one school's majors and their rows. */
+function majorsAnswer(r: Pick<CollegeRecord, "majors" | "majorStats" | "majorRequirements" | "majorFlags">) {
+  const group = <T>(rows: Row[], map: (r: Row) => T) => {
+    const out = new Map<string, T[]>();
+    for (const row of rows) {
+      const key = row.college_major_id as string;
+      if (!out.has(key)) out.set(key, []);
+      out.get(key)!.push(map(row));
+    }
+    return out;
+  };
+
+  const statsBy = group(r.majorStats, toMajorAdmitStat);
+  const reqBy = group(r.majorRequirements, toCourseRequirement);
+  const flagBy = group(r.majorFlags, toRigorFlag);
+
+  return r.majors.map((m) => ({
+    ...toCollegeMajor(m),
+    admitStats: statsBy.get(m.id as string) ?? [],
+    courseRequirements: reqBy.get(m.id as string) ?? [],
+    rigorFlags: flagBy.get(m.id as string) ?? [],
+  }));
+}
 
 export default async function collegeRoutes(app: FastifyInstance) {
   /**
@@ -72,6 +133,12 @@ export default async function collegeRoutes(app: FastifyInstance) {
    */
   app.get("/colleges/:id", { preHandler: app.authenticate }, async (request) => {
     const { id } = idParam.parse(request.params);
+    const records = await collegeRecords([id]);
+    if (records) {
+      const r = records.get(id);
+      if (!r) throw notFound("That college isn't in the catalog");
+      return profileAnswer(r);
+    }
 
     const [college, intel, stats, aid, rating, bandRatings, cds, requirements, flags, photos] =
       await Promise.all([
@@ -117,33 +184,19 @@ export default async function collegeRoutes(app: FastifyInstance) {
     if (college.error) throw fromPostgrest(college.error);
     if (!college.data) throw notFound("That college isn't in the catalog");
 
-    const cdsRows = (cds.data ?? []) as Row[];
-    const latestCdsYear = cdsRows.length
-      ? Math.max(...cdsRows.map((r) => Number(r.cds_year ?? 0)))
-      : null;
-    const latestCds = cdsRows.filter((r) => Number(r.cds_year ?? 0) === latestCdsYear);
-
-    return {
-      college: college.data,
-      /** The campus photo with its credit and license (lib/collegePhotos.ts); outside `college`, which is the raw row. */
-      photo: toCollegePhoto(photos.get(id), String((college.data as Row).name ?? "")),
-      intel: intel.data ? toCollegeIntel(intel.data as Row) : null,
-      admissionStats: stats.data ?? [],
-      aidProfile: aid.data ?? null,
-      // Curated, and served under its own key so it cannot be mistaken for one
-      // more reported statistic inside aidProfile. Three ratings, not one:
-      // need-based, merit-based, and how *consistent* generosity is across
-      // income bands — the third is only readable next to the band table below.
-      aidRatings: (rating.data ?? []).map((r) => toAidRating(r as Row)),
-      aidBandRatings: (bandRatings.data ?? []).map((r) => toAidBandRating(r as Row)),
-      cdsFactors: latestCds.map((r) => toCdsFactor(r)),
-      /** The two the brief singles out, pulled forward for the UI. */
-      apWeight: latestCds.find((r) => r.factor === "ap-coursework")?.weight ?? null,
-      ibWeight: latestCds.find((r) => r.factor === "ib-coursework")?.weight ?? null,
-      classRankWeight: latestCds.find((r) => r.factor === "class-rank")?.weight ?? null,
-      courseRequirements: (requirements.data ?? []).map((r) => toCourseRequirement(r as Row)),
-      rigorFlags: (flags.data ?? []).map((r) => toRigorFlag(r as Row)),
-    };
+    return profileAnswer({
+      id,
+      college: college.data as Row,
+      photo: (photos.get(id) ?? null) as Row | null,
+      intel: intel.data as Row | null,
+      admissionStats: (stats.data ?? []) as Row[],
+      aidProfile: aid.data as Row | null,
+      aidRatings: (rating.data ?? []) as Row[],
+      aidBandRatings: (bandRatings.data ?? []) as Row[],
+      cdsFactors: (cds.data ?? []) as Row[],
+      courseRequirements: (requirements.data ?? []) as Row[],
+      rigorFlags: (flags.data ?? []) as Row[],
+    });
   });
 
   /**
@@ -162,6 +215,12 @@ export default async function collegeRoutes(app: FastifyInstance) {
           .optional(),
       })
       .parse(request.query);
+
+    // Every active major is on file with the school; a search or a filter is Postgres' (ILIKE).
+    if (!q.search && !q.discipline && !q.admissionModel) {
+      const records = await collegeRecords([id]);
+      if (records) return records.has(id) ? majorsAnswer(records.get(id)!) : [];
+    }
 
     let builder = request.db
       .from("college_majors")
@@ -192,26 +251,12 @@ export default async function collegeRoutes(app: FastifyInstance) {
       request.db.from("college_rigor_flags").select("*").in("college_major_id", majorIds),
     ]);
 
-    const group = <T>(rows: Row[], map: (r: Row) => T) => {
-      const out = new Map<string, T[]>();
-      for (const row of rows) {
-        const key = row.college_major_id as string;
-        if (!out.has(key)) out.set(key, []);
-        out.get(key)!.push(map(row));
-      }
-      return out;
-    };
-
-    const statsBy = group((stats.data ?? []) as Row[], toMajorAdmitStat);
-    const reqBy = group((requirements.data ?? []) as Row[], toCourseRequirement);
-    const flagBy = group((flags.data ?? []) as Row[], toRigorFlag);
-
-    return majors.map((m) => ({
-      ...toCollegeMajor(m),
-      admitStats: statsBy.get(m.id as string) ?? [],
-      courseRequirements: reqBy.get(m.id as string) ?? [],
-      rigorFlags: flagBy.get(m.id as string) ?? [],
-    }));
+    return majorsAnswer({
+      majors,
+      majorStats: (stats.data ?? []) as Row[],
+      majorRequirements: (requirements.data ?? []) as Row[],
+      majorFlags: (flags.data ?? []) as Row[],
+    });
   });
 
   // ---- High schools ---------------------------------------------------------

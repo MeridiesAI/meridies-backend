@@ -32,7 +32,8 @@ import {
   toOutcome,
   unexpected,
 } from "../lib/outcomes.js";
-import { buildPastStudents, chunk } from "../lib/pastStudents.js";
+import { oneCallRead, readByStudent } from "../lib/oneCallRead.js";
+import { buildPastStudents, type PastStudentSources } from "../lib/pastStudents.js";
 
 type Row = Record<string, unknown>;
 
@@ -350,42 +351,46 @@ const alumPatch = z
 
 /** Past students read at once; past this the page says it shows the newest. */
 const PAST_STUDENTS_MAX = 500;
-/** Students per `in` filter, so the URL stays short. */
-const ID_CHUNK = 100;
-/** PostgREST's row cap (`max_rows`): a slice is read page by page under it. */
-const PAGE = 1000;
 
-/**
- * Every row of `table` for these students, read in slices of ids and pages of
- * rows (an alum can have dozens of activities). A failed read throws.
- */
-async function readByStudent(
-  request: FastifyRequest,
-  ids: string[],
-  table: string,
-  columns: string,
-  key = "student_id",
-  /** A unique column, so the pages neither skip nor repeat a row. */
-  orderBy = "id"
-): Promise<Row[]> {
-  const out: Row[] = [];
-  await Promise.all(
-    chunk(ids, ID_CHUNK).map(async (slice) => {
-      for (let from = 0; ; from += PAGE) {
-        const { data, error } = await request.db
-          .from(table)
-          .select(columns)
-          .in(key, slice)
-          .order(orderBy)
-          .range(from, from + PAGE - 1);
-        if (error) throw fromPostgrest(error);
-        const rows = (data ?? []) as unknown as Row[];
-        out.push(...rows);
-        if (rows.length < PAGE) return;
-      }
-    })
+/** The caller's past students and the rows their page is built from: one database call, or the table reads. */
+async function pastStudentSources(request: FastifyRequest): Promise<PastStudentSources> {
+  return (
+    (await oneCallRead<PastStudentSources>(request, "past_student_sources", { p_limit: PAST_STUDENTS_MAX + 1 })) ??
+    (await pastStudentsFromTables(request))
   );
-  return out;
+}
+
+async function pastStudentsFromTables(request: FastifyRequest): Promise<PastStudentSources> {
+  const caseload = await caseloadStudentIds(request);
+  let alumniQuery = request.db
+    .from("alumni_records")
+    .select("student_id, cycle, college_id, institution_name");
+  if (caseload) alumniQuery = alumniQuery.in("student_id", caseload);
+  const { data, error } = await alumniQuery
+    .order("cycle", { ascending: false })
+    .order("student_id")
+    .limit(PAST_STUDENTS_MAX + 1);
+  if (error) throw fromPostgrest(error);
+  const alumni = (data ?? []) as unknown as Row[];
+  const ids = alumni.slice(0, PAST_STUDENTS_MAX).map((a) => String(a.student_id));
+  const read = async (table: string, columns: string, key = "student_id", orderBy = ["id"]) => {
+    const rows = await readByStudent(request.db, ids, { table, columns, key, orderBy });
+    if (rows.error) throw fromPostgrest(rows.error);
+    return rows.data;
+  };
+  const [profiles, academics, activities, colleges, outcomes] = await Promise.all([
+    read("profiles", "id, full_name, email, grad_year, high_school", "id"),
+    read(
+      "student_academics",
+      "student_id, gpa_unweighted, gpa_weighted, gpa_scale, sat_superscore, act_composite",
+      "student_id",
+      ["student_id"]
+    ),
+    read("activities", "id, student_id, name, position, organization, sort_order"),
+    read("student_colleges", "id, student_id, college_id, name, status, round, decision_date"),
+    read("admission_outcomes", "id, student_id, college_id, college_name, round, result, enrolled"),
+  ]);
+  return { alumni, profiles, academics, activities, colleges, outcomes };
 }
 
 export async function alumniRoutes(app: FastifyInstance) {
@@ -417,44 +422,11 @@ export async function alumniRoutes(app: FastifyInstance) {
     "/analysis",
     { preHandler: [app.authenticate, requireRole("counselor"), limit("alumni:analysis", 30, 60)] },
     async (request, reply) => {
-      const caseload = await caseloadStudentIds(request);
-      let alumniQuery = request.db
-        .from("alumni_records")
-        .select("student_id, cycle, college_id, institution_name");
-      if (caseload) alumniQuery = alumniQuery.in("student_id", caseload);
-      const { data, error } = await alumniQuery
-        .order("cycle", { ascending: false })
-        .order("student_id")
-        .limit(PAST_STUDENTS_MAX + 1);
-      if (error) throw fromPostgrest(error);
-      const all = (data ?? []) as unknown as Row[];
-      const alumni = all.slice(0, PAST_STUDENTS_MAX);
-      const ids = alumni.map((a) => String(a.student_id));
-
-      const [profiles, academics, activities, colleges, outcomes] = await Promise.all([
-        readByStudent(request, ids, "profiles", "id, full_name, email, grad_year, high_school", "id"),
-        readByStudent(
-          request,
-          ids,
-          "student_academics",
-          "student_id, gpa_unweighted, gpa_weighted, gpa_scale, sat_superscore, act_composite",
-          "student_id",
-          "student_id"
-        ),
-        readByStudent(request, ids, "activities", "id, student_id, name, position, organization, sort_order"),
-        readByStudent(request, ids, "student_colleges", "id, student_id, college_id, name, status, round, decision_date"),
-        readByStudent(
-          request,
-          ids,
-          "admission_outcomes",
-          "id, student_id, college_id, college_name, round, result, enrolled"
-        ),
-      ]);
-
+      const sources = await pastStudentSources(request);
       reply.header("Cache-Control", "no-store");
       return {
-        students: buildPastStudents({ alumni, profiles, academics, activities, colleges, outcomes }),
-        truncated: all.length > PAST_STUDENTS_MAX,
+        students: buildPastStudents({ ...sources, alumni: sources.alumni.slice(0, PAST_STUDENTS_MAX) }),
+        truncated: sources.alumni.length > PAST_STUDENTS_MAX,
       };
     }
   );

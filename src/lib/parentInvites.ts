@@ -112,10 +112,14 @@ export async function loadParentAccounts(db: SupabaseClient, studentIds: string[
       if (!parentSchemaMissing(error)) log?.warn({ code: error.code }, "parent account status unreadable");
       return null;
     }
-    const now = Date.now();
-    for (const r of (data ?? []) as Row[]) out.set(String(r.guardian_id), toParentAccount(r, now));
+    for (const [id, account] of parentAccountsFrom((data ?? []) as Row[])) out.set(id, account);
   }
   return out;
+}
+
+/** `parent_invite_status` rows by guardian (also as `guardian_directory_read` carries them). */
+export function parentAccountsFrom(rows: readonly Row[], now = Date.now()): Map<string, ParentAccount> {
+  return new Map(rows.map((r) => [String(r.guardian_id), toParentAccount(r, now)]));
 }
 
 export type CounselorInviteResult = { parentAccount: ParentAccount; emailed: boolean };

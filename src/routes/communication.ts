@@ -47,6 +47,8 @@ import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { enforceQuota, limit } from "../lib/limits.js";
 import {
   alertThrottleReason,
+  COMPOSER_READ,
+  composerStudentFromRow,
   deliverMessage,
   dispatchDueMessages,
   familyName,
@@ -63,6 +65,7 @@ import {
   recordReferralAsk,
   resolveRecipients,
   suggestionsFor,
+  type ComposerStudent,
   type MessageRow,
 } from "../lib/studentMessages.js";
 import { dispatchParentAlerts } from "../lib/parentAlertDispatch.js";
@@ -70,6 +73,7 @@ import { cronErrorHandler, cronGate } from "../lib/cronGuard.js";
 import { sendStudentReminders } from "../lib/studentReminders.js";
 import { runWeeklyDigest } from "../lib/weeklyDigest.js";
 import { sendFamilyAddressNotices } from "../lib/familyAddressNotice.js";
+import { many, ofStudent, readViewableStudent, type StudentRead } from "../lib/studentReads.js";
 import { serviceClient } from "../lib/supabase.js";
 
 type Row = Record<string, unknown>;
@@ -147,6 +151,67 @@ function withLiveStatus(attempt: unknown, live: Map<string, InviteDelivery>) {
   return d ? { ...a, status: d.status, deliveredAt: d.deliveredAt, error: d.reason ?? a.error ?? null } : a;
 }
 
+/** COMPOSER_READ's answer loader by loader, for a caller it doesn't settle; their access is already checked. */
+async function composerStudent(
+  request: FastifyRequest,
+  student: string
+): Promise<Omit<ComposerStudent, "visibility"> & { visibility: ComposerStudent["visibility"] | null }> {
+  const db = request.db;
+  const [pref, family, contact, facts, familyLanguage, visibility] = await Promise.all([
+    loadComposerPref(db, student),
+    loadFamily(db, student),
+    loadStudentContact(db, student),
+    loadComposerFacts(db, student),
+    loadFamilyLanguage(db, student),
+    // A reminder only: the composer is written by hand and is not filtered, so an unreadable switch shows nothing
+    // rather than failing the composer. What is sent on its own reads it again and fails closed.
+    loadFamilyVisibility(db, student).catch(() => null),
+  ]);
+  if (!contact) throw notFound("That student isn't on your roster");
+  // Financial aid already knows what some families speak: offered, never copied silently.
+  const languageSuggestion = familyLanguage === null ? await loadLanguageSuggestion(db, student) : null;
+  return { pref, family, contact, facts, familyLanguage, languageSuggestion, visibility };
+}
+
+/** Their delivery rows are a second query, asked only for messages that went out: `message_deliveries` is slow to plan. */
+const MESSAGES_READ: StudentRead = {
+  name: "composer-messages",
+  select: ofStudent("messages", "student_messages"),
+  shape: (q) =>
+    q.order("created_at", { referencedTable: "messages", ascending: false }).limit(100, { referencedTable: "messages" }),
+};
+
+const REPLIES_READ: StudentRead = {
+  name: "family-replies",
+  select: ofStudent("replies", "inbound_messages", "*, guardian:guardians(full_name)"),
+  shape: (q) =>
+    q.order("received_at", { referencedTable: "replies", ascending: false }).limit(100, { referencedTable: "replies" }),
+};
+
+/** GET /:id/replies, from the reply rows newest first. */
+function familyReplies(rows: Row[]) {
+  const replies = rows.map((r) => ({
+    id: String(r.id),
+    channel: r.channel === "sms" ? ("sms" as const) : ("email" as const),
+    party: r.party === "student" ? ("student" as const) : ("parent" as const),
+    // Our own record of who they are when we have one, else the address they wrote from.
+    fromName: ((r.guardian as { full_name?: string } | null)?.full_name ?? null) || String(r.from_addr),
+    fromAddress: String(r.from_addr),
+    subject: (r.subject as string | null) ?? null,
+    body: String(r.body),
+    senderKnown: r.sender_known === true,
+    receivedAt: String(r.received_at),
+    read: r.read_at != null,
+    // The English of a reply written in another language, and the language it was detected as (null before the migration).
+    bodyEn: typeof r.body_en === "string" ? r.body_en : null,
+    detectedLanguage: typeof r.detected_language === "string" ? r.detected_language : null,
+  }));
+  // What the parents' replies look like, when the family's language isn't set: one click to set it.
+  const looksLike = replies.find((x) => x.party === "parent" && x.detectedLanguage && x.detectedLanguage !== "en")?.detectedLanguage ?? null;
+  const suggestedFamilyLanguage = looksLike && isLanguageCode(looksLike) ? looksLike : null;
+  return { available: true, unread: replies.filter((x) => !x.read).length, suggestedFamilyLanguage, replies };
+}
+
 export default async function communicationRoutes(app: FastifyInstance) {
   const counselorOnly = [app.authenticate, requireRole("counselor")];
 
@@ -155,29 +220,26 @@ export default async function communicationRoutes(app: FastifyInstance) {
     { preHandler: [...counselorOnly, limit("communication:composer", 240, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
-      const student = await resolveStudentId(request, id, "view");
-      const db = request.db;
-
-      const [pref, family, contact, facts, settings, familyLanguage, visibility] = await Promise.all([
-        loadComposerPref(db, student),
-        loadFamily(db, student),
-        loadStudentContact(db, student),
-        loadComposerFacts(db, student),
-        loadSettings(request, request.auth.userId, student),
-        loadFamilyLanguage(db, student),
-        // A reminder only: the composer is written by hand and is not filtered, so an unreadable switch shows nothing
-        // rather than failing the composer. What is sent on its own reads it again and fails closed.
-        loadFamilyVisibility(db, student).catch(() => null),
+      const me = request.auth.userId;
+      // One wave for the student's own counselor (lib/studentReads.ts). A settings read that fails counts only once
+      // the caller is known to be allowed: until then it must not change the answer.
+      const settingsRead = loadSettings(request, me, id);
+      settingsRead.catch(() => undefined);
+      const [row, ownAccounts] = await Promise.all([
+        readViewableStudent(request, id, COMPOSER_READ()),
+        loadParentAccounts(request.db, [id], request.log),
       ]);
-      if (!contact) throw notFound("That student isn't on your roster");
+      const student = row ? id : await resolveStudentId(request, id, "view");
+      const [{ pref, family, contact, facts, familyLanguage, languageSuggestion, visibility }, settings] = await Promise.all([
+        row ? composerStudentFromRow(row) : composerStudent(request, student),
+        settingsRead,
+      ]);
       // Each parent's account state for the chip's Invite / Resend (20261123000002). Absent when it can't be read
       // or the migration isn't in, which the app reads as "not switched on": no Invite at all.
-      const accounts = await loadParentAccounts(db, [student], request.log);
+      const accounts = row ? ownAccounts : await loadParentAccounts(request.db, [student], request.log);
       const familyOut = accounts
         ? family.map((g) => ({ ...g, parentAccount: accounts.get(g.id) ?? { state: "none" as const, invitedAt: null, expiresAt: null, delivery: null } }))
         : family;
-      // Financial aid already knows what some families speak: offered, never copied silently.
-      const languageSuggestion = familyLanguage === null ? await loadLanguageSuggestion(db, student) : null;
 
       const quiet = inQuietHours(settings);
       return {
@@ -540,6 +602,16 @@ export default async function communicationRoutes(app: FastifyInstance) {
     { preHandler: [...counselorOnly, limit("communication:messages", 240, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
+      const answer = async (rows: Row[]) => {
+        const live = await liveAttemptStatus(request, rows);
+        return rows.map((r) => {
+          const m = toMessage(r);
+          return { ...m, attempts: m.attempts.map((a) => withLiveStatus(a, live)) };
+        });
+      };
+      const row = await readViewableStudent(request, id, MESSAGES_READ);
+      if (row) return answer(many(row.messages));
+
       const student = await resolveStudentId(request, id, "view");
       const { data, error } = await request.db
         .from("student_messages")
@@ -548,12 +620,7 @@ export default async function communicationRoutes(app: FastifyInstance) {
         .order("created_at", { ascending: false })
         .limit(100);
       if (error) throw fromPostgrest(error);
-      const rows = (data ?? []) as Row[];
-      const live = await liveAttemptStatus(request, rows);
-      return rows.map((r) => {
-        const m = toMessage(r);
-        return { ...m, attempts: m.attempts.map((a) => withLiveStatus(a, live)) };
-      });
+      return answer((data ?? []) as Row[]);
     }
   );
 
@@ -569,6 +636,9 @@ export default async function communicationRoutes(app: FastifyInstance) {
     { preHandler: [...counselorOnly, limit("communication:replies", 240, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
+      const row = await readViewableStudent(request, id, REPLIES_READ);
+      if (row) return familyReplies(many(row.replies));
+
       const student = await resolveStudentId(request, id, "view");
       const { data, error } = await request.db
         .from("inbound_messages")
@@ -582,27 +652,7 @@ export default async function communicationRoutes(app: FastifyInstance) {
         if (isResultsNotApplied(error)) return { available: false, unread: 0, replies: [] };
         throw fromPostgrest(error);
       }
-      const rows = (data ?? []) as unknown as Row[];
-      const replies = rows.map((r) => ({
-        id: String(r.id),
-        channel: r.channel === "sms" ? ("sms" as const) : ("email" as const),
-        party: r.party === "student" ? ("student" as const) : ("parent" as const),
-        // Our own record of who they are when we have one, else the address they wrote from.
-        fromName: ((r.guardian as { full_name?: string } | null)?.full_name ?? null) || String(r.from_addr),
-        fromAddress: String(r.from_addr),
-        subject: (r.subject as string | null) ?? null,
-        body: String(r.body),
-        senderKnown: r.sender_known === true,
-        receivedAt: String(r.received_at),
-        read: r.read_at != null,
-        // The English of a reply written in another language, and the language it was detected as (null before the migration).
-        bodyEn: typeof r.body_en === "string" ? r.body_en : null,
-        detectedLanguage: typeof r.detected_language === "string" ? r.detected_language : null,
-      }));
-      // What the parents' replies look like, when the family's language isn't set: one click to set it.
-      const looksLike = replies.find((x) => x.party === "parent" && x.detectedLanguage && x.detectedLanguage !== "en")?.detectedLanguage ?? null;
-      const suggestedFamilyLanguage = looksLike && isLanguageCode(looksLike) ? looksLike : null;
-      return { available: true, unread: replies.filter((x) => !x.read).length, suggestedFamilyLanguage, replies };
+      return familyReplies((data ?? []) as unknown as Row[]);
     }
   );
 

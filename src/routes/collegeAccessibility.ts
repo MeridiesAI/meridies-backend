@@ -13,6 +13,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { env, hasAnthropic } from "../env.js";
 import { FAST_MODEL, runStructured } from "../lib/anthropic.js";
+import { collegeCatalogChanged } from "../lib/collegeCatalogStore.js";
 import { loadWorkspace } from "../lib/crm.js";
 import {
   COLUMNS, applyOverridePatch, fixtureDeps, isStale, loadOverrides, mergeOverride, mergeResearch, overriddenFields,
@@ -133,6 +134,7 @@ export default async function collegeAccessibilityRoutes(app: FastifyInstance) {
           if (isResultsNotApplied(error)) throw notSwitchedOn();
           throw fromPostgrest(error);
         }
+        collegeCatalogChanged(id);
       } finally {
         inFlight.delete(id);
       }

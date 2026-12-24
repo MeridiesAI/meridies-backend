@@ -28,6 +28,7 @@ import {
   studentCollegeSummary,
   type ProposalField,
 } from "../lib/collegeIntel.js";
+import { collegeCatalogChanged } from "../lib/collegeCatalogStore.js";
 import { searchQuery } from "../lib/collegesV10.js";
 import { badRequest, forbidden, fromPostgrest, notFound, unavailable } from "../lib/errors.js";
 import { requireRole, resolveStudentId } from "../lib/guards.js";
@@ -246,6 +247,7 @@ export default async function collegeIntelRoutes(app: FastifyInstance) {
     const rpc = await request.db.rpc("review_catalog_proposal", { p_id: id, p_decision: b.decision, p_note: b.note ?? null });
     if (!rpc.error) {
       const out = rpc.data as Row;
+      if (b.decision === "approve") collegeCatalogChanged(null);
       return { id, status: String(out.status) };
     }
     if (rpc.error.code === "42501") throw forbidden("Only a Meridies catalog editor can review catalog changes");
@@ -288,6 +290,7 @@ export default async function collegeIntelRoutes(app: FastifyInstance) {
       .eq("id", id)
       .eq("status", "pending");
     if (e3) throw fromPostgrest(e3);
+    if (b.decision === "approve") collegeCatalogChanged(null);
     return { id, status: b.decision === "approve" ? "approved" : "rejected" };
   });
 

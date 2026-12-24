@@ -34,10 +34,13 @@ src/
 │   └── rateLimit.ts       # @fastify/rate-limit, per-user then per-IP
 ├── lib/
 │   ├── supabase.ts        # userClient (RLS applies) / serviceClient (bypasses)
+│   ├── keepAlive.ts       # connections to Supabase stay open 60 s between requests (Node's fetch closes them after 4)
+│   ├── bearer.ts          # the one place a token's signature is checked; a good token's claims are reused for up to a minute
 │   ├── access.ts          # counselor approval: the one definition (request gate + jobs)
 │   ├── mfaGate.ts         # two-step login enforced: an aal1 token of a user with a verified factor is 401 mfa_required (the database agrees, 20261215000002)
 │   ├── accessReview.ts    # the emailed one-time review link, its page and email
 │   ├── guards.ts          # requireRole, assertCanView/EditStudent, resolveStudentId
+│   ├── studentReads.ts    # one student's data in one trip, the view check in the same answer. See below
 │   ├── collection.ts      # generates the student-scoped CRUD routes
 │   ├── classRank.ts       # weighted GPA -> percentile, or null. See below
 │   ├── polygonHistory.ts  # buckets the recorded axis history; never invents one
@@ -98,6 +101,8 @@ src/
 │   ├── inboundTranslate.ts # a family's reply in English, written on its row by the webhooks; the retry sweep on the dispatch cron
 │   ├── twilioNumbers.ts   # search/buy/release a consultant's own Twilio number
 │   ├── collegeMatch.ts    # which catalog school a research link/file is about: host, admissions domains, path, page title
+│   ├── collegeCatalog.ts  # the catalog in memory: search_colleges and match_college_names ported rule for rule (pure)
+│   ├── collegeCatalogStore.ts # this process's copy of it: load, the once-a-minute version check, per-school records, eviction
 │   ├── collegesV10.ts     # Colleges search query/cards, official stats + freshness, decision rounds, list builder
 │   ├── scorecardCodes.ts  # labels for the coded Scorecard fields (Carnegie, predominant degree, completion windows)
 │   ├── ingest/            # scorecard.ts (catalog), ipeds.ts (admission factors), curated.ts (team CSVs), events.ts (Events Hub CSV), collegePhotos.ts + wikimedia.ts (campus photos), linkCheck.ts, run.ts,
@@ -108,6 +113,8 @@ src/
 │   ├── collegeLookupRun.ts # the lookup's order and rules: 30-day cache, refresh, facts + picture at once, 45 s deadline; no db, no model client
 │   ├── imageConvert.ts    # PNG/WebP/JPEG to a 1280 px and a 500 px JPEG with sharp 0.35.5 (loaded lazily; JPEG-only without it)
 │   ├── eventsHub.ts       # Events Hub feed, recommendations, calendar saves
+│   ├── eventReads.ts      # a listing read with its college, photo, logo and the caller's save in one select
+│   ├── ifAvailable.ts     # a faster read or null: not in this database yet (remembered a minute) or out of time
 │   ├── eventsDiscovery.ts # colleges' own upcoming events and visit pages, found and checked weekly
 │   ├── rosterColleges.ts  # which colleges a roster's lists point at, most-listed first (topRosterColleges: across every roster)
 │   ├── crm.ts             # the practice workspace (firm or solo) for pipeline/management
@@ -212,7 +219,7 @@ src/
 │   ├── schoolScholarships.ts # /scholarships/internal, /colleges/:id/scholarships   a school's own awards (counselor)
 │   ├── communication.ts   # /communication composer; /communication/internal/dispatch (cron)
 │   ├── messaging.ts       # /messaging    a consultant's own texting number: find, buy
-│   ├── collegesV10.ts     # /colleges     search (search_colleges RPC), filters, profile extras, list builder
+│   ├── collegesV10.ts     # /colleges     search (from memory, else the search_colleges RPC), filters, profile extras, list builder
 │   ├── collegeAi.ts       # /ai           college research, Build College Lists bar
 │   ├── meetingSummary.ts  # /ai/meeting-summary   a counselor's pasted notes -> a draft summary + action items (stores nothing)
 │   ├── events.ts          # /events       Events Hub
@@ -282,10 +289,70 @@ other practices grow (the speed test below caught the calendar feed and
 (`lib/guards.ts`) returns exactly what `private.can_view_student` allows (the
 roster, archived included, the students shared with them, and the caller), or
 null past 250 ids, when the query runs unscoped as before. RLS still applies on top.
-The calendar feed does not take that fallback: `buildCalendarFeed({ db, ownerId, role, caseload }, q)` needs the
-whole caseload for a counselor's whole calendar (`fullCaseloadStudentIds(db, counselorId)`, read page by page, never
-null), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4, in flight per build), because it also runs on the service
-client for the subscribed feed, where no RLS would hold it to the counselor's students.
+On the tables read for many students at once the policy itself now compares against the caller's list
+(`student_id = any ((select private.viewable_student_ids())::uuid[])`, `20261223600002`: asked once per query, and
+Postgres can find the rows by it), so an unfiltered list there reads its own rows only. Every other student table still
+asks `can_view_student` per row. **When a table starts being listed across students, move its read policy to the list**,
+with the row counts of `test/integration/rls-once-per-query.sql` as proof.
+**The helpers are `language plpgsql` on purpose** (`20261223600001`): Postgres keeps their plans, while a nested
+`language sql` SECURITY DEFINER function is planned again for every row (0.1 ms and up each). Keep them that way, keep
+`is_counselor` the only definition of an approved counselor, write parameters as `function_name.parameter`, and run
+`test/integration/rls-helpers-equivalence.sql` after changing one. Both proofs roll back; they need a local database, and
+the policy one locks the tables while it runs, so give it a copy (`createdb` + `pg_dump`) when others share the database.
+Better still, one trip: a SECURITY INVOKER function that names the students itself (`private.list_caseload_ids()`, no
+cap) and answers the page's rows as one JSON value, which PostgREST's `max_rows` can't cut. `lib/listReads.ts`
+(`listRead`) calls one and answers undefined while its migration isn't in, and the route then reads the older way;
+`guardedRead` runs a student check beside the read instead of before it. In use (`20261223300001` to `03`): `GET /tasks`,
+`/files/folders`, `/files/documents`, `/guardians/roster`, `/blasts/audiences` and every blast's audience, `/pipeline`,
+`/pipeline/payments`, `/management`, `/management/firm-roster`. Inside such a function filter with `= any (an array)`,
+never a join or `in (select ...)`: a join runs the RLS helper on the whole table first. An `.in(...)` filter over about
+200 ids is a second trap: the local gateway answers 414 past an 8 KB address, and a reader that ignores the error shows
+an empty list.
+The calendar feed does not take that fallback, because it also runs on the service client for the subscribed feed,
+where no RLS would hold it to the counselor's students. It reads `public.calendar_feed_rows` (`20261223200001`,
+SECURITY INVOKER), which works the whole caseload out from the owner's id and names it in every student-spanning query:
+**a table added there must be filtered by `v_ids` or the owner's own id.** Without the function (or when it runs past the
+statement timeout: `lib/ifAvailable.ts`) `buildCalendarFeed({ db, ownerId, role, caseload }, q)` reads the tables itself:
+it needs the caseload (`fullCaseloadStudentIds(db, counselorId)`, read page by page, never null; an array or a function
+that loads it), throws without it, and reads in batches of `FEED_ID_CHUNK` (200) ids (at most `FEED_BATCH_CONCURRENCY`, 4,
+in flight per build). Both ways feed one builder, so a change to what is read has to be made in both.
+
+**Reading a page in one step.** `my_events_rows` (`GET /me/events`, `20261223200002`) and `work_queue_rows`
+(`GET /work-items?includeDerived=true`, `20261223200003`) are the same idea: SECURITY INVOKER, "me" is `auth.uid()` and
+never an argument, the route builds the answer, and `ifAvailable` falls back to the older reads until the migration is in.
+In such a function, collect ids into arrays and compare with `= any(...)`: Postgres may run that before the RLS helpers,
+while a join can make it check every row of the other table.
+**Read a table once for everyone, not once per student.** The read policies on the tables in `20261223600002` compare
+`student_id` with a list of everyone the caller may see. Named beside your own `student_id = any(ids)`, both lists meet in
+the index once; in a subquery per student (`where x.student_id = r.id`) Postgres sorts that list again for every student
+(about 45 microseconds each at 400 students, per table). So group by student and key the answer by id, or test
+`id in (select ...)`. Per student is still right for "the first one only" on a table whose policy isn't that one list
+(`meetings`, or one that asks about each row).
+
+**A page's rows in one call** (`lib/oneCallRead.ts`, `20261223100001`). A roster-wide read names its students in the
+URL, which PostgREST refuses past a few hundred, and stops at `max_rows` without saying so. The Overview's reads each
+have a SQL function that returns the raw rows as one `json` value: `overview_student_summaries()` (one object per table, keyed by
+student; axes and colleges come as arrays, in the order `lib/studentSummaries.ts` names),
+`counselor_roster(archived)`, `counselor_invitations()`, `building_invitations()`, `past_student_sources(limit)`. They
+are SECURITY INVOKER and start from `auth.uid()`'s own rows, so RLS decides exactly what it did; the rules about what a
+row means stay in TypeScript (`lib/studentSummaries.ts`, `lib/counselorRoster.ts`, `lib/counselorInvitations.ts`,
+`lib/pastStudents.ts`). `oneCallRead` answers null when the function is missing (remembered a minute) or fails (logged),
+and the route reads the tables instead with `readByStudent` / `readPages` (100 ids a slice, every page). **Both roads
+must return the same rows:** a column added to one of these answers goes in the function (a new migration) and in the
+table read. Deploy order: either; not in `REQUIRED_SCHEMA`.
+
+**One student's page is one trip (`lib/studentReads.ts`).** Every round trip a read waits on costs the student page a
+network hop, so a GET about one student reads their `profiles` row with the tables that hang off it embedded (one
+PostgREST query on `request.db`, RLS on every table) instead of check, wait, read, wait. `readViewableStudent(request,
+studentInQuestion(request, id), read)` returns that row **only when the row itself settles the view check** (the student,
+or their primary counselor: `settlesViewAccess` in `lib/guards.ts`). `null` never means "refused": it means run the
+separate path below it, which starts with `assertCanViewStudent` / `resolveStudentId` as ever and words the 403 or 404.
+So keep both paths when you add to one: the separate one also answers a collaborator, a failed query and a database
+without a newer table or column (remembered for 60 seconds). Embed by constraint (`ofStudent(alias, table)`, that is
+`table!table_student_id_fkey`): most of these tables reference `profiles` twice. The counselor is
+`counselor:counselor_id(...)`; `profiles!counselor_id` would be the other direction, the roster. Writes keep checking
+first (`"edit"`). Don't embed a list whose order between equal `sort_order`s matters and wasn't the list's own: the essay
+prompts are a second query for that reason (`promptRows` in `routes/application.ts`).
 
 ### Schema
 
@@ -446,7 +513,8 @@ Two things the database enforces that the API must not be trusted to:
 - **Two-step login is enforced in the API and the database** (bug sweep 2026-11-28, P1; `lib/mfaGate.ts`,
   `20261215000002`). A password or Google sign-in is an `aal1` token; once a user has a VERIFIED factor, only an
   `aal2` token (the 6-digit code checked) opens anything. The API answers 401 `mfa_required` in `authenticate`,
-  before the profile read (the app sends that to `/login/two-step`). The database has the same rule,
+  whatever the profile read says (the two are asked together, and this verdict is looked at first; the app sends it to
+  `/login/two-step`). The database has the same rule,
   `private.mfa_satisfied(viewer)`, in two places: `private.account_open` (so every table's and `storage.objects`'
   restrictive `approval_gate` hides everything from that token, like a pending counselor) and PostgREST's
   pre-request check `request_guard.check` (`authenticator`'s `pgrst.db_pre_request`), which answers HTTP 401
@@ -1121,7 +1189,8 @@ forget it.
   time on purpose (see Email blasts above), so a curated "parents list" would be a second source of truth that goes
   stale and emails people who opted out. Don't add a send, a tag, a saved selection or an edit here; those belong on the
   student page, where the guardian row lives. **Read as the caller** (`request.db`, no service client), scoped by
-  `caseloadStudentIds` (past 250 ids it reads the roster from `profiles` and names its students in chunks of 200),
+  the caller's caseload (`guardian_directory_read`, one trip; before `20261223300002`, `caseloadStudentIds`, and past
+  250 ids the roster from `profiles` with its students named in chunks of 200),
   RLS underneath. Query: `q` (100 characters; matches a parent's name or email or the student's name, case and accents
   ignored, never an id or a phone), `classYear`, `includeArchived=true` (archived students are left out otherwise),
   `limit` (default 100, max 500), and `cursor` **or** `offset` (not both). Answers `{ guardians: [{ id, name,
@@ -2412,7 +2481,7 @@ and `requirements` (`[{ id, label, done }]`). "Applying to N" is `student_person
 `applying`, `results` and `scholarships` per student, and `recommendations` (`{ planned, done }`: the student's
 `deliverables` of kind `recommendation`, and how many are `complete`; the card's "Recs" stat, no migration, the app
 treats it as optional). `lib/resultsAvailability.ts` turns a missing column into
-`503 college_results_unavailable`; the summaries read the new columns separately so they degrade, never fail.
+`503 college_results_unavailable`; the summaries' table reads take the new columns separately so they degrade, never fail.
 `scholarships.awards` is what the Overview's per-student dropdown shows, and it is detail only (a failed read leaves it
 empty, never fails the page): `won` is the tracker's awarded rows by name (`{ name, cents }`; the tracker stores no
 school and no per-year figure, so neither is claimed) and `bySchool` is one row per award letter with a scholarship
@@ -2453,7 +2522,7 @@ counselor's own earlier date and is not the round's.
   and the curated summary fills as before; not in `REQUIRED_SCHEMA`. Tests: `test/unit/round-deadlines.test.ts`,
   `test/integration/round-deadlines.test.mjs`.
 
-### Past students (`GET /alumni/analysis`, no migration)
+### Past students (`GET /alumni/analysis`)
 
 A past student is an `alumni_records` row (Close cycle writes one per senior). `GET /alumni/analysis` (counselor,
 `limit("alumni:analysis", 30, 60)`, `request.db`) answers `{ students, truncated }` in one read: per alum `gradYear`,
@@ -2462,8 +2531,8 @@ scale), `sat` (superscore), `act`, `activities: { count, top }` (first 3 by `sor
 organization), `schools` (`{ name, collegeId, result, round, decisionDate }`: the college list's statuses in the app's
 words, `submitted` as `result: null`; an `admission_outcomes` row fills a school the list doesn't have, matched by
 college id or name, `admitted` read as `accepted`/`enrolled`) and `enrolled` (the alum record's institution, else the
-list's `enrolled` row). Scoped by `caseloadStudentIds` (unscoped under RLS past 250), at most 500 alumni
-(`truncated`), child tables read in 100-id slices paged under `max_rows`. Nothing is aggregated, so no small-number
+list's `enrolled` row). Scoped to the caseload (`past_student_sources`; the table reads use `caseloadStudentIds`,
+unscoped under RLS past 250), at most 500 alumni (`truncated`). Nothing is aggregated, so no small-number
 rule applies. Rules in `lib/pastStudents.ts`, tested by `test/unit/past-students.test.ts`.
 
 ### School-specific scholarships (`20261111000006`)
@@ -2631,17 +2700,34 @@ only and never touches ratings or profile copy. Official figures carry
 `source_verified_at`, and the API flags them `stale` after 13 months rather than
 serving them as current. Every load is an `ingest_runs` row.
 
-Search runs in Postgres, not in memory: `public.search_colleges(q, filters,
+**Search is defined in Postgres and served from memory.** `public.search_colleges(q, filters,
 sort, limit, offset)` ranks exact name/alias > name prefix > word prefix >
 close spelling (pg_trgm) > full text > bachelor's major, filters (state,
 distance, size, control, admit rate, test policy, net price at an income band,
 majors, HBCU/HSI/women's/religious, setting, fit) and pages. Fit
 (reach/target/likely) is `studentOdds` in SQL and is labelled a Meridies
 estimate. `GET /colleges/search` keeps its array response; the total and next
-cursor are the `X-Total-Count` / `X-Next-Cursor` headers. Search uses no
-embeddings. (`college_opportunities.embedding`, `vector(384)`, since
+cursor are the `X-Total-Count` / `X-Next-Cursor` headers. `lib/collegeCatalog.ts` is that function (and
+`match_college_names`) ported over this process's copy of the catalog, so a keystroke costs no database trip: **change
+the ranking or a filter in SQL and there together**, then record the answers again
+(`test/fixtures/college-catalog/record.mjs`; `test/unit/college-catalog.test.ts` holds the port to them). What the port
+can't answer exactly (a letter outside the database's accent table, a filter it doesn't know) goes to the SQL. Search
+uses no embeddings. (`college_opportunities.embedding`, `vector(384)`, since
 `20261119000001`, is filled by the in-process model in `lib/embeddings.ts`, the one
 exception to the Anthropic-only rule; see "List-builder learning".)
+
+**The in-memory copy** (`lib/collegeCatalogStore.ts`, `20261223400001`). Search, suggest, filters, Recommended, media,
+the list builder's schools, Compare, a profile, its extras and its majors read one copy per process: a snapshot of
+every school (about 3 MB from the database, 12 MB in memory) and, per school opened, its rows (`college_records`, 400
+kept). Only tables whose SELECT policy is "any signed-in user" may be in it, because it is loaded with the service role
+and shared by everyone; a table whose policy changes must leave the migration's three functions. What depends on the
+caller (webinar notes, a practice's Accessibility & Support edits, the roster's lists, a student's numbers) is read each
+time, as them. **Staleness:** once a minute the database's version of the catalog is asked for
+(`private.college_catalog_version()`, Postgres' own change counters) and everything is read again only when it moved,
+so a change made anywhere shows within about 70 seconds; a route here that writes a catalog table calls
+`collegeCatalogChanged(id | null)`, which drops that school's rows at once. A copy unchecked for five minutes isn't used. Without a copy (starting up, no
+migration, no service key, `COLLEGE_CATALOG_CACHE=off`, any `NODE_ENV` but production unless it is `on`) every route
+reads the tables as before. Not in `REQUIRED_SCHEMA`; deploy order: either.
 
 ### Resource library and curated datasets
 
@@ -3001,9 +3087,8 @@ there).
   scripts/ingest/college-media.ts [--dry-run] [--limit N] [--only ids] [--retry]` looks up every school missing
   either, most-listed first, a second apart. **Deploy order:** either; a missing table reads as no logos (five
   minutes), not in `REQUIRED_SCHEMA`. Tests: `test/unit/college-logos.test.ts`.
-- **`GET /colleges/suggest?q=`**: the "Add a school" typeahead. One `search_colleges` call (8 rows) and three
-  small reads (name/place/acceptance rate, Scorecard's admit rate, photo, logo), instead of the full search's
-  card extras.
+- **`GET /colleges/suggest?q=`**: the "Add a school" typeahead, answered from memory (8 rows: name, place, admit rate,
+  photo, logo). Without the copy: one `search_colleges` call and three small reads.
 - **Tests**: `college-photos*.test.ts` (rules, client, run, serving, the
   review gate, the version check, text holds, pins, the store without the
   migration, and `csvCell`), `test/integration/college-photos.test.mjs`
@@ -5358,6 +5443,9 @@ step 1's and is never gated.
   check and by the conditional update's `.in("status", [...])` alike, so the two can't drift.
   `test/unit/open-statuses.test.ts` walks every status of each type.
 - CORS is an allowlist from `CORS_ORIGIN` — never `*`
+- Every answer says `Cache-Control: no-store` (`app.ts`; a route may set its own). So browser code calling this API must
+  not pass `cache: "no-store"` to `fetch`: Chrome then ignores its preflight cache, and every call pays an OPTIONS round
+  trip first (preflights are otherwise kept for two hours, per URL)
 - Treat model output as untrusted user content
 
 ## Caseload transfer

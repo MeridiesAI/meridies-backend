@@ -48,6 +48,7 @@ import { essayBodyReadable } from "../lib/context/sections.js";
 import { composeTrackerNote } from "../lib/trackerNote.js";
 import { caseloadStudentIds, requireRole, resolveStudentId } from "../lib/guards.js";
 import { enforceRateLimit, limit, startLimit } from "../lib/limits.js";
+import { guardedRead, listRead } from "../lib/listReads.js";
 import { checkLiveDocuments, holdsNoActivity, isGrantProblem, liveStatusOf, type LiveFileCheck } from "../lib/liveDocuments.js";
 import { loadPracticeSettings } from "../lib/practiceSettings.js";
 import { HAND_INS_PER_STUDENT_DAY, HAND_INS_PER_TASK_HOUR, startSubmissionReview } from "../lib/submissionReview.js";
@@ -184,12 +185,72 @@ async function settingsFor(
   return loadSettings(request, counselorId, studentId);
 }
 
-/** Load a task's children in one round trip each, never per task. */
+/** A list of tasks' children as read, before they are matched to their tasks. */
+export type TaskChildren = {
+  stages: Row[];
+  documents: Row[];
+  checks: Row[];
+  /** student_academics by student, for a check that holds values copied off a file. */
+  academics: Map<string, Row>;
+  /** Tasks accepted from Research; null when that couldn't be read. */
+  research: ReadonlySet<string> | null;
+};
+
+/** Each task with its own children. `role` is the caller's: only a counselor is told what came from Research. */
+export function assembleTasks(role: string, tasks: Row[], c: TaskChildren): ReturnType<typeof toTask>[] {
+  const stageBy = new Map<string, Row[]>();
+  for (const s of c.stages) {
+    const key = s.deliverable_id as string;
+    if (!stageBy.has(key)) stageBy.set(key, []);
+    stageBy.get(key)!.push(s);
+  }
+  const docBy = new Map<string, Row[]>();
+  for (const d of c.documents) {
+    const key = d.deliverable_id as string;
+    if (!docBy.has(key)) docBy.set(key, []);
+    docBy.get(key)!.push(d);
+  }
+  const trackerBy = new Map<string, Row>();
+  for (const t of c.checks) trackerBy.set(t.deliverable_id as string, t);
+
+  return tasks.map((t) =>
+    toTask(t, {
+      stages: stageBy.get(t.id as string) ?? [],
+      documents: docBy.get(t.id as string) ?? [],
+      tracker: trackerBy.get(t.id as string) ?? null,
+      academics: c.academics.get(String(t.student_id)) ?? null,
+      // Unreadable: every counselor task may be one (AxIS then treats them as outside content).
+      ...(role === "counselor" ? { fromResearch: t.source !== "student" && (c.research === null || c.research.has(t.id as string)) } : {}),
+    })
+  );
+}
+
+/** The most ids one filter names: a longer address is refused (414), and a refused read here is only a missing list. */
+const HYDRATE_CHUNK = 200;
+
+/** Load the tasks' children in one round trip each (per 200 tasks), never per task. */
 export async function hydrate(
   request: FastifyRequest,
   tasks: Row[]
 ): Promise<ReturnType<typeof toTask>[]> {
   if (tasks.length === 0) return [];
+  const parts = await Promise.all(
+    Array.from({ length: Math.ceil(tasks.length / HYDRATE_CHUNK) }, (_, i) =>
+      loadChildren(request, tasks.slice(i * HYDRATE_CHUNK, (i + 1) * HYDRATE_CHUNK))
+    )
+  );
+  const checks = parts.flatMap((p) => p.checks);
+  return assembleTasks(request.profile.role, tasks, {
+    stages: parts.flatMap((p) => p.stages),
+    documents: parts.flatMap((p) => p.documents),
+    checks,
+    // A hand-in's values are shown beside the profile's value now: one academics read, only when a check has values.
+    academics: await academicsFor(request.db, checks),
+    research: parts.some((p) => p.research === null) ? null : new Set(parts.flatMap((p) => [...(p.research ?? [])])),
+  });
+}
+
+async function loadChildren(request: FastifyRequest, tasks: Row[]): Promise<Omit<TaskChildren, "academics">> {
   const ids = tasks.map((t) => t.id as string);
 
   // Which counselor tasks were accepted from Research (lib/research/origin.ts): AxIS reads their
@@ -212,35 +273,44 @@ export async function hydrate(
     counselorTasks.length ? researchTaskIds(request.db, { taskIds: counselorTasks }) : Promise.resolve(new Set<string>()),
   ]);
 
-  const stageBy = new Map<string, Row[]>();
-  for (const s of stages.data ?? []) {
-    const key = s.deliverable_id as string;
-    if (!stageBy.has(key)) stageBy.set(key, []);
-    stageBy.get(key)!.push(s as Row);
-  }
-  const docBy = new Map<string, Row[]>();
-  // The embedded `document:documents(...)` select confuses supabase-js's row
-  // typing; the shape is checked by the serializer, so widen it here.
-  for (const d of (docs.data ?? []) as unknown as Row[]) {
-    const key = d.deliverable_id as string;
-    if (!docBy.has(key)) docBy.set(key, []);
-    docBy.get(key)!.push(d);
-  }
-  const trackerBy = new Map<string, Row>();
-  for (const t of tracker.data ?? []) trackerBy.set(t.deliverable_id as string, t as Row);
-  // A hand-in's values are shown beside the profile's value now: one academics read, only when a check has values.
-  const academics = await academicsFor(request.db, (tracker.data ?? []) as Row[]);
+  return {
+    stages: (stages.data ?? []) as Row[],
+    // The embedded `document:documents(...)` select confuses supabase-js's row
+    // typing; the shape is checked by the serializer, so widen it here.
+    documents: (docs.data ?? []) as unknown as Row[],
+    checks: (tracker.data ?? []) as Row[],
+    research,
+  };
+}
 
-  return tasks.map((t) =>
-    toTask(t, {
-      stages: stageBy.get(t.id as string) ?? [],
-      documents: docBy.get(t.id as string) ?? [],
-      tracker: trackerBy.get(t.id as string) ?? null,
-      academics: academics.get(String(t.student_id)) ?? null,
-      // Unreadable: every counselor task may be one (AxIS then treats them as outside content).
-      ...(request.profile.role === "counselor" ? { fromResearch: t.source !== "student" && (research === null || research.has(t.id as string)) } : {}),
-    })
-  );
+type TaskListRead = {
+  tasks: Row[];
+  stages?: Row[];
+  documents?: Row[];
+  checks?: Row[];
+  academics?: Row[];
+  researchTaskIds?: string[];
+};
+
+/** `GET /tasks` in one trip (`task_list_read`); undefined before its migration. */
+async function readTaskList(
+  request: FastifyRequest,
+  q: { student?: string; status?: string; includeComplete: boolean; source?: string }
+): Promise<ReturnType<typeof toTask>[] | undefined> {
+  const r = await listRead<TaskListRead>(request.db, "task_list_read", {
+    p_student: q.student ?? null,
+    p_status: q.status || null,
+    p_include_complete: q.includeComplete,
+    p_source: q.source ?? null,
+  });
+  if (!r) return undefined;
+  return assembleTasks(request.profile.role, r.tasks, {
+    stages: r.stages ?? [],
+    documents: r.documents ?? [],
+    checks: r.checks ?? [],
+    academics: new Map((r.academics ?? []).map((a) => [String(a.student_id), a])),
+    research: new Set(r.researchTaskIds ?? []),
+  });
 }
 
 export type CreateTaskInput = z.infer<typeof createTaskBody>;
@@ -493,12 +563,20 @@ export default async function taskRoutes(app: FastifyInstance) {
       })
       .parse(request.query);
 
+    // One student: whoever asks must be able to see them. The check runs beside the read (guardedRead).
+    const one = request.profile.role === "student" ? request.auth.userId : q.studentId;
+    const list = await guardedRead(
+      one ? resolveStudentId(request, q.studentId, "view") : Promise.resolve(),
+      readTaskList(request, { student: one, status: q.status, includeComplete: q.includeComplete === "true", source: q.source })
+    );
+    if (list) return list;
+
+    // Before task_list_read's migration: the same rows, one read after another.
     let builder = request.db.from("deliverables").select("*");
     if (q.source) builder = builder.eq("source", q.source);
 
-    if (q.studentId || request.profile.role === "student") {
-      const student = await resolveStudentId(request, q.studentId, "view");
-      builder = builder.eq("student_id", student);
+    if (one) {
+      builder = builder.eq("student_id", one);
     } else {
       // The whole caseload. RLS already scopes a counselor to their own; naming
       // the students lets Postgres read only theirs (lib/guards.ts).
@@ -511,6 +589,8 @@ export default async function taskRoutes(app: FastifyInstance) {
 
     const { data, error } = await builder
       .order("due_date", { ascending: true, nullsFirst: false })
+      .order("created_at")
+      .order("id")
       .limit(500);
     if (error) throw fromPostgrest(error);
 

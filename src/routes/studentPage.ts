@@ -23,21 +23,30 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { loadTransferredFrom } from "../lib/caseloadTransfer.js";
+import { loadTransferredFrom, transferredFromRow } from "../lib/caseloadTransfer.js";
 import { HttpError, badRequest, fromPostgrest, notFound } from "../lib/errors.js";
 import { hiddenByCounselor, setHiddenByCounselor } from "../lib/polygonVisibility.js";
-import { assertCanEditStudent, assertCanViewStudent, requireRole, resolveStudentId } from "../lib/guards.js";
+import { assertCanEditStudent, assertCanViewStudent, requireRole, resolveStudentId, studentInQuestion } from "../lib/guards.js";
+import { loadIntakeFills } from "../lib/intakeFills.js";
 import { limit } from "../lib/limits.js";
 import { EXTRA_NODE_KEYS } from "../lib/polygonEstimate.js";
 import {
   applyInfoPatch,
   axisKeyFor,
+  hiddenOnRow,
   infoPatchSchema,
+  infoRead,
   loadPolygon,
   loadPolygonYears,
   loadStudentInfo,
   MAX_AXES,
+  POLYGON_READ,
+  polygonFromRow,
+  studentInfoFromRow,
+  YEARS_READ,
+  yearsFromRow,
 } from "../lib/studentPage.js";
+import { ofStudent, one, readViewableStudent, type StudentRead } from "../lib/studentReads.js";
 
 type Row = Record<string, unknown>;
 
@@ -62,11 +71,41 @@ const patchAxisBody = z
   })
   .strict();
 
+const OWN_INFO_READ = infoRead("student-page-info-own", []);
+/** The counselor's card also says where the student came from after a caseload transfer. */
+const COUNSELOR_INFO_READ = infoRead(
+  "student-page-info",
+  [ofStudent("moved", "caseload_transfer_students", "created_at, caseload_transfers(from_name)")],
+  (q) => q.order("created_at", { referencedTable: "moved", ascending: false }).limit(1, { referencedTable: "moved" })
+);
+
+const NOTE_READ: StudentRead = {
+  name: "student-page-note",
+  select: ofStudent("note", "student_private_notes", "body, updated_at"),
+};
+
+const toNoteBody = (r: Row | null) => ({
+  body: (r?.body as string | undefined) ?? "",
+  updatedAt: (r?.updated_at as string | undefined) ?? null,
+});
+
 export default async function studentPageRoutes(app: FastifyInstance) {
   // ---- Info card ------------------------------------------------------------
 
   app.get("/:id/info", { preHandler: app.authenticate }, async (request) => {
     const { id } = idParam.parse(request.params);
+    // One wave when the caller is the student or their counselor (lib/studentReads.ts); anyone else, check first.
+    const counselor = request.profile.role === "counselor";
+    const about = studentInQuestion(request, id);
+    const [row, fills] = await Promise.all([
+      readViewableStudent(request, about, counselor ? COUNSELOR_INFO_READ : OWN_INFO_READ),
+      about ? loadIntakeFills(request.db, about, request.log) : Promise.resolve([]),
+    ]);
+    if (row) {
+      const card = await studentInfoFromRow(request.db, row, fills);
+      return { ...card, transferredFrom: counselor ? transferredFromRow(one(row.moved)) : null };
+    }
+
     const student = await resolveStudentId(request, id, "view");
     const [info, transferredFrom] = await Promise.all([
       loadStudentInfo(request.db, student, request.log),
@@ -102,6 +141,9 @@ export default async function studentPageRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, requireRole("counselor")] },
     async (request) => {
       const { id } = idParam.parse(request.params);
+      const row = await readViewableStudent(request, id, NOTE_READ);
+      if (row) return toNoteBody(one(row.note));
+
       await assertCanViewStudent(request, id);
       const { data, error } = await request.db
         .from("student_private_notes")
@@ -109,7 +151,7 @@ export default async function studentPageRoutes(app: FastifyInstance) {
         .eq("student_id", id)
         .maybeSingle();
       if (error) throw fromPostgrest(error);
-      return { body: (data?.body as string | undefined) ?? "", updatedAt: (data?.updated_at as string | undefined) ?? null };
+      return toNoteBody(data as Row | null);
     }
   );
 
@@ -141,17 +183,20 @@ export default async function studentPageRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("student-page:polygon", 240, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
-      const student = await resolveStudentId(request, id, "view");
+      const row = await readViewableStudent(request, studentInQuestion(request, id), POLYGON_READ);
+      const student = row ? String(row.id) : await resolveStudentId(request, id, "view");
       // The student reads their own strength profile and never writes it
       // (RLS refuses a student's axis writes since 20261010000002), so their
       // read derives today's scores in memory instead of storing them.
       const counselor = request.profile.role === "counselor";
-      const hidden = await hiddenByCounselor(request.db, student);
+      const hidden = row ? hiddenOnRow(row) : await hiddenByCounselor(request.db, student);
       // A student whose counselor hid it gets none of the data, not just no card.
       if (!counselor && hidden) {
         throw new HttpError(403, "Your counselor has hidden your strength profile", "polygon_hidden");
       }
-      const polygon = await loadPolygon(request.db, student, { persist: counselor });
+      const polygon =
+        (row && (await polygonFromRow(request.db, row, { persist: counselor }))) ??
+        (await loadPolygon(request.db, student, { persist: counselor }));
       return counselor ? { ...polygon, hiddenFromStudent: hidden } : polygon;
     }
   );
@@ -355,6 +400,8 @@ export default async function studentPageRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("student-page:polygon-years", 120, 60)] },
     async (request) => {
       const { id } = idParam.parse(request.params);
+      const row = await readViewableStudent(request, studentInQuestion(request, id), YEARS_READ);
+      if (row) return yearsFromRow(row);
       const student = await resolveStudentId(request, id, "view");
       return loadPolygonYears(request.db, student);
     }

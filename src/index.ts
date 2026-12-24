@@ -1,5 +1,6 @@
 import { buildApp } from "./app.js";
 import { env } from "./env.js";
+import { warmKeySet } from "./lib/bearer.js";
 import { bookingBusyFixtureRefusal } from "./lib/booking.js";
 import { verifyImportWorkerAtBoot } from "./lib/imports/db.js";
 import { researchFakeRefusal } from "./lib/research/bootGuard.js";
@@ -68,6 +69,12 @@ if (busyRefusal) {
 if (env.BOOKING_BUSY_FIXTURE) app.log.warn("BOOKING_BUSY_FIXTURE is on: calendar busy time is read from a file, not Google or Microsoft");
 
 await verifyImportWorkerAtBoot(app.log);
+
+// The first signed-in request after a deploy would otherwise wait for the key set tokens are checked against.
+// Not waited for and never fails boot: a request that needs it before it lands fetches it as before.
+warmKeySet().catch((err: unknown) =>
+  app.log.warn({ err }, "the sign-in key set could not be fetched at boot; the first request will fetch it")
+);
 
 app.listen({ port: env.PORT, host: "0.0.0.0" }).catch((err) => {
   app.log.error(err);

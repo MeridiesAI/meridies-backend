@@ -154,6 +154,14 @@ export function buildApp() {
   } else {
     app.log.info({ trustProxyHops: trustProxy.hops, source: trustProxy.source }, "proxy hops trusted for the client address");
   }
+  // Nothing here may be kept by a browser or a proxy: every answer is one person's, as of now. A route that wants
+  // otherwise (the subscribed calendar feed) sets its own Cache-Control over this one. Said by the API so that the
+  // app's browser calls don't have to ask for it: a fetch with `cache: "no-store"` makes Chrome skip its preflight
+  // cache too, and every call then pays an OPTIONS round trip first, whatever maxAge below says.
+  app.addHook("onRequest", async (_request, reply) => {
+    reply.header("Cache-Control", "no-store");
+  });
+
   let proxyWarned = false;
   app.addHook("onRequest", async (request) => {
     if (proxyWarned) return;
@@ -174,14 +182,15 @@ export function buildApp() {
   });
 
   // Paged lists (GET /colleges/search) carry their total and next cursor in headers.
-  // maxAge: the browser keeps a preflight answer for 10 minutes, so the app's
-  // direct PATCH/DELETE calls don't pay an OPTIONS round trip each time
-  // (browsers otherwise keep it for about 5 seconds).
+  // maxAge: the browser keeps a preflight answer for two hours (the most Chrome allows; Safari keeps it for less),
+  // so the app's direct calls don't pay an OPTIONS round trip each time (browsers otherwise keep it for about
+  // 5 seconds). It is kept per URL, and only for a fetch in the default cache mode (see Cache-Control above).
+  // What it answers is the same for every signed-in person: the allowed origin, methods and headers.
   app.register(cors, {
     origin: corsOrigins,
     credentials: true,
     exposedHeaders: ["X-Total-Count", "X-Next-Cursor"],
-    maxAge: 600,
+    maxAge: 7200,
   });
   // JSON answers over 1 KB go out compressed; event streams never (lib/compression.ts).
   app.register(compress, COMPRESS_OPTIONS);

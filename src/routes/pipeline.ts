@@ -27,9 +27,9 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { crmError, fillTemplate, loadWorkspace, paragraphs, todayIn, type Workspace } from "../lib/crm.js";
+import { crmError, fillTemplate, loadWorkspace, paragraphs, todayIn, workspaceFrom, type Workspace } from "../lib/crm.js";
 import { brandedEmail, brandedText, sendEmail, sendSms } from "../lib/email.js";
-import { invoiceStatus, readPractice, type PracticeIdentity } from "../lib/invoiceDocument.js";
+import { invoiceStatus, practiceFrom, readPractice, type PracticeIdentity } from "../lib/invoiceDocument.js";
 import { draftInvoice, draftStatus, invoiceEmail, type InvoiceDraft } from "../lib/invoiceSend.js";
 import {
   checkAgreementRecipients,
@@ -50,6 +50,7 @@ import { activeStudentMessage, isValidPhone, missingForActiveStudent } from "../
 import { createInvitation } from "../lib/invites.js";
 import { contactHasSignedAgreement, isSignedAgreementRestrict, SIGNED_AGREEMENT_CONTACT_MESSAGE } from "../lib/agreements.js";
 import { enforceQuota, limit } from "../lib/limits.js";
+import { listRead } from "../lib/listReads.js";
 import { readCardIssues, withCardIssues } from "../lib/cardIssues.js";
 import { deriveAccount, formatUsd, PAYMENT_METHODS, planInvoice, planLine, planPayment, totals, type AccountDTO } from "../lib/payments.js";
 import {
@@ -574,6 +575,48 @@ async function savePackage(
   return account;
 }
 
+/** `pipeline_board_read`; null for someone with no practice workspace. */
+type BoardRead = { firm_id: string | null; is_admin: boolean; stages: Row[]; contacts: Row[]; followups: Row[]; consultants: Row[] };
+
+/** Everything the Payment Tracker is derived from: `payment_tracker_read`, or the reads it replaces. */
+type TrackerRows = {
+  contacts: Row[];
+  packages: Row[];
+  invoices: Row[];
+  payments: Row[];
+  refunds: Row[];
+  cardIssues: Row[];
+};
+type TrackerRead = TrackerRows & { firm_id: string | null; is_admin: boolean; practice: Row | null };
+
+/** The tracker's page from its rows: every family with a package and its derived balances, then those without one. */
+export function trackerPage(rows: TrackerRows, o: { today: string; userId: string; isAdmin: boolean }) {
+  const group = (list: Row[]) => {
+    const m = new Map<string, Row[]>();
+    for (const r of list) {
+      const k = String(r.contact_id);
+      const hit = m.get(k);
+      if (hit) hit.push(r);
+      else m.set(k, [r]);
+    }
+    return m;
+  };
+  const inv = group(rows.invoices);
+  const pay = group(rows.payments);
+  const ref = group(rows.refunds);
+  const issues = group(rows.cardIssues);
+  const accounts = rows.packages.map((p) => {
+    const id = String(p.contact_id);
+    const payments = pay.get(id) ?? [];
+    return withCardIssues(deriveAccount(p, inv.get(id) ?? [], payments, o.today, ref.get(id) ?? []), issues.get(id) ?? [], payments);
+  });
+  const billed = new Set(accounts.map((a) => a.contactId));
+  const unbilled = rows.contacts
+    .filter((c) => !billed.has(String(c.id)) && (o.isAdmin || c.owner_id === o.userId))
+    .map((c) => ({ contactId: String(c.id), studentName: String(c.student_name ?? "") }));
+  return { today: o.today, accounts, totals: totals(accounts), unbilled, canBillAll: o.isAdmin };
+}
+
 export default async function pipelineRoutes(app: FastifyInstance) {
   const counselor = [app.authenticate, requireRole("counselor")];
   const read = (name: string, max = 120) => [...counselor, limit(name, max, 60)];
@@ -583,6 +626,26 @@ export default async function pipelineRoutes(app: FastifyInstance) {
 
   /** The whole board: stages (seeded on first open), contacts, consultants. */
   app.get("/", { preHandler: read("pipeline:board") }, async (request) => {
+    const board = await listRead<BoardRead | null>(request.db, "pipeline_board_read", {}, crmError);
+    // One trip (migration 20261223300003). A board with no stages is a practice's first open: the reads below seed it.
+    const own = board === undefined ? null : workspaceFrom(board);
+    if (board && own && board.stages.length > 0) {
+      const today = todayIn(request.profile.timezone);
+      const ctx = {
+        today,
+        timezone: request.profile.timezone,
+        groups: new Map(board.stages.map((s) => [String(s.id), String(s.lifecycle_group) as LifecycleGroup])),
+        followups: summarizeFollowups(board.followups, today),
+      };
+      return {
+        workspace: { firmId: own.firmId, isAdmin: own.isAdmin },
+        historyEnabled: true, // the function reads the history columns, so it exists only where they do
+        stages: board.stages.map(toStage),
+        contacts: board.contacts.map((r) => toContact(r, ctx)),
+        consultants: board.consultants.map((r) => ({ id: String(r.profile_id), name: String(r.full_name ?? "") })),
+      };
+    }
+
     const ws = await loadWorkspace(request);
     const history = await pipelineExtrasReady(request);
     const today = todayIn(request.profile.timezone);
@@ -1113,63 +1176,53 @@ export default async function pipelineRoutes(app: FastifyInstance) {
    * workspace's contacts that have no package yet (for "set up a package").
    */
   app.get("/payments", { preHandler: read("pipeline:payments") }, async (request) => {
+    const today = todayIn(request.profile.timezone);
+    const userId = request.auth.userId;
+    const all = await listRead<TrackerRead | null>(request.db, "payment_tracker_read", {}, crmError);
+    if (all !== undefined) {
+      const ws = workspaceFrom(all);
+      // Whose invoices these are: the header every invoice view draws (additive).
+      const practice = practiceFrom(all!.practice, ws.firmId ? null : request.profile.full_name ?? null);
+      return { ...trackerPage(all!, { today, userId, isAdmin: ws.isAdmin }), practice };
+    }
+
+    // Before the migration (20261223300003): the same rows, one read after another.
     const ws = await loadWorkspace(request);
-    // Whose invoices these are: the header every invoice view draws (additive).
     const practice = await readPractice(
       request.db,
-      { firmId: ws.firmId, counselorId: request.auth.userId },
+      { firmId: ws.firmId, counselorId: userId },
       ws.firmId ? null : request.profile.full_name ?? null
     );
     let cq = request.db.from("pipeline_contacts").select("id, student_name, owner_id");
-    cq = ws.firmId ? cq.eq("firm_id", ws.firmId) : cq.is("firm_id", null).eq("counselor_id", request.auth.userId);
+    cq = ws.firmId ? cq.eq("firm_id", ws.firmId) : cq.is("firm_id", null).eq("counselor_id", userId);
     const contacts = await cq.limit(2000);
     if (contacts.error) throw crmError(contacts.error);
     const ids = ((contacts.data ?? []) as Row[]).map((r) => String(r.id));
-    if (ids.length === 0) {
-      return { today: todayIn(request.profile.timezone), accounts: [], totals: totals([]), unbilled: [], canBillAll: ws.isAdmin, practice };
-    }
-
-    const credits = await paymentCreditsReady(request);
-    const [pkgs, invoices, payments, refunds] = await Promise.all([
-      request.db.from("pipeline_packages").select("*").in("contact_id", ids).limit(2000),
-      request.db.from("pipeline_invoices").select("*").in("contact_id", ids).limit(10000),
-      request.db.from("pipeline_payments").select("*").in("contact_id", ids).limit(10000),
-      credits
-        ? request.db.from("pipeline_credit_refunds").select("*").in("contact_id", ids).limit(10000)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
+    const none = { data: [], error: null };
+    const credits = ids.length > 0 && (await paymentCreditsReady(request));
+    const [pkgs, invoices, payments, refunds] =
+      ids.length === 0
+        ? [none, none, none, none]
+        : await Promise.all([
+            request.db.from("pipeline_packages").select("*").in("contact_id", ids).limit(2000),
+            request.db.from("pipeline_invoices").select("*").in("contact_id", ids).limit(10000),
+            request.db.from("pipeline_payments").select("*").in("contact_id", ids).limit(10000),
+            credits ? request.db.from("pipeline_credit_refunds").select("*").in("contact_id", ids).limit(10000) : none,
+          ]);
     if (pkgs.error) throw crmError(pkgs.error);
     if (invoices.error) throw crmError(invoices.error);
     if (payments.error) throw crmError(payments.error);
     if (refunds.error) throw crmError(refunds.error);
-
-    const today = todayIn(request.profile.timezone);
-    const group = (rows: Row[]) => {
-      const m = new Map<string, Row[]>();
-      for (const r of rows) {
-        const k = String(r.contact_id);
-        m.set(k, [...(m.get(k) ?? []), r]);
-      }
-      return m;
+    const packages = (pkgs.data ?? []) as Row[];
+    const rows: TrackerRows = {
+      contacts: (contacts.data ?? []) as Row[],
+      packages,
+      invoices: (invoices.data ?? []) as Row[],
+      payments: (payments.data ?? []) as Row[],
+      refunds: (refunds.data ?? []) as Row[],
+      cardIssues: await cardIssuesFor(request, packages.map((p) => String(p.contact_id))),
     };
-    const inv = group((invoices.data ?? []) as Row[]);
-    const pay = group((payments.data ?? []) as Row[]);
-    const ref = group((refunds.data ?? []) as Row[]);
-    const pkgRows = (pkgs.data ?? []) as Row[];
-    const issues = await cardIssuesFor(request, pkgRows.map((p) => String(p.contact_id)));
-    const accounts = pkgRows.map((p) =>
-      withCardIssues(
-        deriveAccount(p, inv.get(String(p.contact_id)) ?? [], pay.get(String(p.contact_id)) ?? [], today, ref.get(String(p.contact_id)) ?? []),
-        issues,
-        pay.get(String(p.contact_id)) ?? []
-      )
-    );
-    const billed = new Set(accounts.map((a) => a.contactId));
-    const unbilled = ((contacts.data ?? []) as Row[])
-      .filter((c) => !billed.has(String(c.id)) && (ws.isAdmin || c.owner_id === request.auth.userId))
-      .map((c) => ({ contactId: String(c.id), studentName: String(c.student_name ?? "") }));
-
-    return { today, accounts, totals: totals(accounts), unbilled, canBillAll: ws.isAdmin, practice };
+    return { ...trackerPage(rows, { today, userId, isAdmin: ws.isAdmin }), practice };
   });
 
   /** Set up (or change) a family's package. */

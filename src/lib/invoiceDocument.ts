@@ -130,27 +130,27 @@ export async function readPractice(
   try {
     if (scope.firmId) {
       const { data } = await db.from("firms").select("name, logo_url, accent_color").eq("id", scope.firmId).maybeSingle();
-      const r = (data as Row | null) ?? {};
-      return {
-        name: String(r.name ?? "").trim() || fallback,
-        logoUrl: typeof r.logo_url === "string" ? r.logo_url : null,
-        accentColor: isHex(r.accent_color) ? r.accent_color : null,
-      };
+      return practiceFrom(data as Row | null, fallback);
     }
     const [profile, branding] = await Promise.all([
       fallbackName ? Promise.resolve({ data: null }) : db.from("profiles").select("full_name").eq("id", scope.counselorId).maybeSingle(),
       db.from("counselor_branding").select("logo_url, accent_color").eq("counselor_id", scope.counselorId).maybeSingle(),
     ]);
     const p = (profile.data as Row | null) ?? {};
-    const b = (branding.data as Row | null) ?? {};
-    return {
-      name: String(p.full_name ?? "").trim() || fallback,
-      logoUrl: typeof b.logo_url === "string" ? b.logo_url : null,
-      accentColor: isHex(b.accent_color) ? b.accent_color : null,
-    };
+    return practiceFrom({ ...((branding.data as Row | null) ?? {}), name: p.full_name }, fallback);
   } catch {
     return { name: fallback, logoUrl: null, accentColor: null };
   }
+}
+
+/** A firm's row (name, logo_url, accent_color), or a solo counselor's branding (no name: `fallbackName` is theirs). */
+export function practiceFrom(row: Row | null, fallbackName: string | null): PracticeIdentity {
+  const r = row ?? {};
+  return {
+    name: String(r.name ?? "").trim() || (fallbackName ?? "").trim() || "Your counselor",
+    logoUrl: typeof r.logo_url === "string" ? r.logo_url : null,
+    accentColor: isHex(r.accent_color) ? r.accent_color : null,
+  };
 }
 
 // ---- Colour and safety ---------------------------------------------------------------

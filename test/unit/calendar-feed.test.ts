@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildCalendarFeed, collegeFeedItems, FEED_BATCH_CONCURRENCY, FEED_ID_CHUNK, inChunks, testFeedItems, type FeedKind } from "../../src/lib/calendarFeed.js";
+import { resetAvailability } from "../../src/lib/ifAvailable.js";
 import { resetSeriesReady } from "../../src/lib/seriesSchema.js";
 
 const window = { from: "2027-01-01", to: "2027-01-31" };
@@ -108,6 +109,9 @@ test("tests already taken, test-optional, undated or outside the window are skip
   assert.equal(items[1]!.detail, "Retaking");
 });
 
+/** A database without calendar_feed_rows (20261223200001): the feed reads table by table. */
+const noFunction = async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function" } });
+
 // ---- The builder's scope (it also runs under the service role for the iCal feed) ----
 
 /**
@@ -142,7 +146,7 @@ function fakeDb(rows: Record<string, unknown[]> = {}, opts: { seriesMissing?: bo
         },
       }
     );
-  return { db: { from: (t: string) => make(t) } as never, ins, selects };
+  return { db: { from: (t: string) => make(t), rpc: noFunction } as never, ins, selects };
 }
 const q = { from: "2027-01-01", to: "2027-01-31", tz: "UTC", includeDone: true, includeCancelled: false };
 
@@ -279,7 +283,7 @@ function slowDb() {
         },
       }
     );
-  return { db: { from: (t: string) => make(t, []) } as never, stats: () => ({ maxInFlight, reads }) };
+  return { db: { from: (t: string) => make(t, []), rpc: noFunction } as never, stats: () => ({ maxInFlight, reads }) };
 }
 
 test("a big caseload's batch reads are bounded in flight, and the answer is the same", async () => {
@@ -291,4 +295,142 @@ test("a big caseload's batch reads are bounded in flight, and the answer is the 
   assert.ok(FEED_BATCH_CONCURRENCY >= 1 && FEED_BATCH_CONCURRENCY <= 4);
   // Every student's deadline, once, in caseload order (all on one day, sorted by title).
   assert.deepEqual(out.items.map((i) => i.studentId), caseload);
+});
+
+test("a counselor with hundreds of meetings: who attends is asked in batches, never one URL", async () => {
+  const meetings = Array.from({ length: FEED_ID_CHUNK * 2 + 1 }, (_, i) => ({
+    id: `m${i}`, student_id: `s${i}`, counselor_id: "c1", title: "Check-in", starts_at: "2027-01-10T15:00:00Z", ends_at: null, status: "scheduled",
+  }));
+  const { db, ins } = fakeDb({ meetings, meeting_attendees: [{ meeting_id: "m0", student_id: "s0" }, { meeting_id: "m0", student_id: "guest" }] });
+  const { items } = await buildCalendarFeed({ db, ownerId: "c1", role: "counselor", caseload: [] }, q);
+  assert.equal(items.length, meetings.length);
+  const asked = ins.filter((x) => x.table === "meeting_attendees");
+  assert.deepEqual(asked.map((x) => x.ids.length), [FEED_ID_CHUNK, FEED_ID_CHUNK, 1]);
+  // (The stand-in answers every batch with the same rows.)
+  assert.deepEqual([...new Set(items.find((i) => i.id === "meeting:m0")?.attendeeIds)], ["s0", "guest"]);
+});
+
+// ---- calendar_feed_rows (20261223200001): one round trip, the same items ----
+
+const EMPTY_ROWS = {
+  deadlines: [], owned_deadlines: [], tasks: [], stages: [], meetings: [], practice: [], event_types: [], assignments: [],
+  colleges: [], academics: [], personal: [], bookings: [],
+};
+
+/** A client whose only answer is the function's; any table read fails the test. */
+function functionDb(rows: Partial<Record<keyof typeof EMPTY_ROWS, unknown[]>>) {
+  const calls: Array<Record<string, unknown>> = [];
+  const all: Record<string, unknown> = { ...EMPTY_ROWS, ...rows };
+  const db = {
+    from: (t: string) => assert.fail(`read ${t} table by table`),
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      assert.equal(name, "calendar_feed_rows");
+      calls.push(args);
+      if (args.p_part === "tasks") return { data: { tasks: all.tasks, stages: all.stages }, error: null };
+      return { data: args.p_part === "rest" ? { ...all, tasks: [], stages: [] } : all, error: null };
+    },
+  };
+  return { db: db as never, calls };
+}
+
+test("a whole calendar is the function's two halves, keyed by the owner, and never loads the caseload", async () => {
+  resetAvailability();
+  const { db, calls } = functionDb({});
+  const caseload = async () => assert.fail("the function works the caseload out itself");
+  await buildCalendarFeed({ db, ownerId: "c1", role: "counselor", caseload }, q);
+  assert.deepEqual(calls.map((c) => c.p_part), ["tasks", "rest"]);
+  for (const c of calls) {
+    assert.equal(c.p_owner, "c1");
+    assert.equal(c.p_as_student, false);
+    assert.equal(c.p_student, null);
+  }
+});
+
+test("a student's feed asks as themselves, whatever student is named; a counselor's names the one they picked", async () => {
+  resetAvailability();
+  const student = functionDb({});
+  await buildCalendarFeed({ db: student.db, ownerId: "s1", role: "student" }, { ...q, studentId: "someone-else" });
+  assert.deepEqual(student.calls.map((c) => [c.p_part, c.p_owner, c.p_as_student, c.p_student]), [["all", "s1", true, null]]);
+  const counselor = functionDb({});
+  await buildCalendarFeed({ db: counselor.db, ownerId: "c1", role: "counselor", caseload: [] }, { ...q, studentId: "s1" });
+  assert.deepEqual(counselor.calls.map((c) => [c.p_part, c.p_owner, c.p_as_student, c.p_student]), [["all", "c1", false, "s1"]]);
+});
+
+test("without a caseload the function isn't called either", async () => {
+  resetAvailability();
+  const { db, calls } = functionDb({});
+  await assert.rejects(buildCalendarFeed({ db, ownerId: "c1", role: "counselor" }, q), /caseload/i);
+  assert.equal(calls.length, 0);
+});
+
+test("the function's rows make the same items as the tables'", async () => {
+  const task = { id: "t1", student_id: "s1", title: "Essay", status: "assigned", due_date: "2027-01-20", instructions: "Write it" };
+  const inside = { id: "st2", name: "Draft", detail: null, due_date: "2027-01-12", done: false, sequence: 2 };
+  const outside = { id: "st1", name: "Outline", detail: null, due_date: "2026-12-01", done: true, sequence: 1 };
+  const alone = { id: "t2", student_id: "s1", title: "Transcript", status: "complete", due_date: "2027-01-15", instructions: null };
+  const single = { id: "t3", student_id: "s2", title: "Resume", status: "assigned", due_date: null, instructions: null };
+  const only = { id: "st3", name: "Send it", detail: "By email", due_date: "2027-01-09", done: false, sequence: 1 };
+  const deadlines = [
+    { id: "d1", student_id: "s1", title: "SAT", school: null, due_date: "2027-01-05", done: false, description: null },
+    { id: "d2", student_id: "s1", title: "Essay", school: null, due_date: "2027-01-20", done: false, description: null },
+  ];
+  const meeting = { id: "m1", student_id: "s1", title: "Check-in", starts_at: "2027-01-10T15:00:00+00:00", ends_at: null, status: "held", agenda: "Plan", mode: "phone", join_url: null, series_id: null };
+  const practice = [{ id: "p1", title: "Office hours", on_date: "2027-01-12", starts_at: null, ends_at: null, student_id: null, detail: null, type_id: "ty1", series_id: null }];
+  const assignments = [{ event_kind: "meeting", event_ref: "m1", builtin_type: null, type_id: "ty2" }];
+
+  resetSeriesReady();
+  resetAvailability();
+  const tables = fakeDb({
+    deliverables: [
+      { ...task, deadline_id: "d2", deliverable_stages: [inside, outside] },
+      { ...alone, deadline_id: null, deliverable_stages: [] },
+      { ...single, deadline_id: null, deliverable_stages: [only] },
+    ],
+    deadlines,
+    meetings: [meeting],
+    meeting_attendees: [{ meeting_id: "m1", student_id: "s1" }, { meeting_id: "m1", student_id: "s2" }],
+    calendar_events: practice,
+    calendar_event_type_assignments: assignments,
+  });
+  const ctx = { ownerId: "c1", role: "counselor" as const, caseload: ["s1", "s2"] };
+  const before = await buildCalendarFeed({ ...ctx, db: tables.db }, q);
+
+  resetAvailability();
+  const fn = functionDb({
+    // The stage before the window is only a flag here: the title still says which stage it is.
+    tasks: [{ ...task, other_stages: true }, { ...alone, other_stages: false }, { ...single, other_stages: false }],
+    stages: [{ ...inside, deliverable_id: "t1" }, { ...only, deliverable_id: "t3" }],
+    deadlines,
+    owned_deadlines: ["d2"],
+    meetings: [{ ...meeting, attendee_ids: ["s1", "s2"] }],
+    practice,
+    assignments,
+  });
+  const after = await buildCalendarFeed({ ...ctx, db: fn.db }, q);
+  assert.deepEqual(after, before);
+  assert.deepEqual(after.items.map((i) => i.id), ["deadline:d1", "task:st3", "meeting:m1", "task:st2", "milestone:p1", "task:t2"]);
+  assert.equal(after.items.find((i) => i.id === "task:st2")?.title, "Essay: Draft");
+  assert.equal(after.items.find((i) => i.id === "task:st3")?.title, "Resume");
+  resetSeriesReady();
+});
+
+test("a missing function is remembered for a while, any other failure is not a reason to read the tables", async () => {
+  resetAvailability();
+  let asked = 0;
+  const base = fakeDb();
+  const db = { from: (base.db as unknown as { from: unknown }).from, rpc: async () => (asked++, noFunction()) } as never;
+  const ctx = { db, ownerId: "s1", role: "student" as const };
+  await buildCalendarFeed(ctx, q);
+  await buildCalendarFeed(ctx, q);
+  assert.equal(asked, 1);
+  resetAvailability();
+  // Out of time: the tables are read instead, and the function is asked again next time.
+  let slow = 0;
+  const late = { from: (base.db as unknown as { from: unknown }).from, rpc: async () => (slow++, { data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } }) } as never;
+  await buildCalendarFeed({ ...ctx, db: late }, q);
+  await buildCalendarFeed({ ...ctx, db: late }, q);
+  assert.equal(slow, 2);
+  const down = { from: () => assert.fail("read the tables"), rpc: async () => ({ data: null, error: { code: "XX000", message: "broken" } }) } as never;
+  await assert.rejects(buildCalendarFeed({ db: down, ownerId: "s1", role: "student" }, q), /Database error/);
+  resetAvailability();
 });

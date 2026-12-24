@@ -11,6 +11,7 @@
 
 import type { FastifyRequest } from "fastify";
 import { fromPostgrest } from "./errors.js";
+import { many, ofStudent, one, readStudent, type StudentRead } from "./studentReads.js";
 
 export type SetupLink =
   | "overview"
@@ -142,4 +143,51 @@ export async function setupFacts(request: FastifyRequest, studentIds: string[]):
     });
   }
   return out;
+}
+
+/** One student's facts in one trip (lib/studentReads.ts): one row per table is enough to know there is any. */
+const SETUP_READ: StudentRead = {
+  name: "me-setup",
+  select: [
+    "high_school, skipped:profile->profileSkipped, answers:profile->intakeAnswers",
+    ofStudent("academics", "student_academics", "gpa_weighted, gpa_unweighted"),
+    ofStudent("personal", "student_personal_details", "intended_majors"),
+    ofStudent("scores", "test_scores", "id"),
+    ofStudent("polygon", "polygon_axis_history", "id"),
+    ofStudent("recommend", "student_college_recommendations", "id"),
+    ofStudent("activities", "activities", "id"),
+    ofStudent("awards", "awards", "id"),
+    ofStudent("guardians", "guardians", "id"),
+    ofStudent("meetings", "meetings", "id"),
+    ofStudent("colleges", "student_colleges", "id"),
+  ].join(", "),
+  shape: (q) =>
+    ["scores", "polygon", "recommend", "activities", "awards", "guardians", "meetings", "colleges"].reduce(
+      (out, table) => out.limit(1, { referencedTable: table }),
+      q.eq("polygon.is_manual", true)
+    ),
+};
+
+export function setupFactsFromRow(row: Record<string, unknown>): SetupFacts {
+  const any = (table: string) => many(row[table]).length > 0;
+  const academics = one(row.academics);
+  const majors = one(row.personal)?.intended_majors;
+  return {
+    academics: academics?.gpa_weighted != null || academics?.gpa_unweighted != null || any("scores"),
+    polygon: any("polygon"),
+    recommend: any("recommend"),
+    activities: any("activities") || any("awards"),
+    guardian: any("guardians"),
+    meeting: any("meetings"),
+    colleges: any("colleges"),
+    details: String(row.high_school ?? "").trim() !== "" && Array.isArray(majors) && majors.length > 0,
+    profile: !(row.skipped === true && !hasAnswers(row.answers)),
+  };
+}
+
+/** The signed-in student's own facts. */
+export async function mySetupFacts(request: FastifyRequest): Promise<SetupFacts | undefined> {
+  const me = request.auth.userId;
+  const row = await readStudent(request.db, me, SETUP_READ, request.log);
+  return row ? setupFactsFromRow(row) : (await setupFacts(request, [me])).get(me);
 }

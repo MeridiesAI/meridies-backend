@@ -178,30 +178,36 @@ export default async function meetingRoutes(app: FastifyInstance) {
     async (request) => {
       const q = listQuery.parse(request.query);
 
-      let builder = request.db.from("meetings").select("*");
+      const max = q.limit ?? 100;
+      const read = () => {
+        let builder = request.db.from("meetings").select(`*, ${WITH_ATTENDEES}`);
+        if (q.status) builder = builder.eq("status", q.status);
+        if (q.from) builder = builder.gte("starts_at", q.from);
+        if (q.to) builder = builder.lte("starts_at", q.to);
+        return builder
+          .order("starts_at", { ascending: true })
+          .order("created_at", { referencedTable: "attendees" })
+          .limit(max);
+      };
 
       // A counselor with no studentId wants their whole calendar; with one, they
       // want that student's — and resolveStudentId is what proves they may.
-      if (q.studentId || request.profile.role === "student") {
-        const student = await resolveStudentId(request, q.studentId, "view");
-        // Their own meetings and the ones they were invited to.
-        const invited = await invitedMeetingIds(request, student);
-        builder = invited.length
-          ? builder.or(`student_id.eq.${student},id.in.(${invited.join(",")})`)
-          : builder.eq("student_id", student);
-      } else {
-        builder = builder.eq("counselor_id", request.auth.userId);
+      if (!q.studentId && request.profile.role !== "student") {
+        const { data, error } = await read().eq("counselor_id", request.auth.userId);
+        if (error) throw fromPostgrest(error);
+        return withAttendees(request, (data ?? []) as unknown as Row[]);
       }
-
-      if (q.status) builder = builder.eq("status", q.status);
-      if (q.from) builder = builder.gte("starts_at", q.from);
-      if (q.to) builder = builder.lte("starts_at", q.to);
-
-      const { data, error } = await builder
-        .order("starts_at", { ascending: true })
-        .limit(q.limit ?? 100);
-      if (error) throw fromPostgrest(error);
-      return withAttendees(request, (data ?? []) as Row[]);
+      const student = q.studentId ?? request.auth.userId;
+      // Their own meetings and the ones they were invited to, read beside the check (RLS holds both to the caller).
+      const [, own, invited] = await Promise.all([
+        resolveStudentId(request, q.studentId, "view"),
+        read().eq("student_id", student),
+        invitedMeetings(request, student, q),
+      ]);
+      if (own.error) throw fromPostgrest(own.error);
+      const byId = new Map([...((own.data ?? []) as unknown as Row[]), ...invited].map((r) => [String(r.id), r]));
+      const rows = [...byId.values()].sort((a, b) => Date.parse(String(a.starts_at)) - Date.parse(String(b.starts_at)));
+      return withAttendees(request, rows.slice(0, max));
     }
   );
 
@@ -212,12 +218,13 @@ export default async function meetingRoutes(app: FastifyInstance) {
       const { id } = idParam.parse(request.params);
       const { data, error } = await request.db
         .from("meetings")
-        .select("*")
+        .select(`*, ${WITH_ATTENDEES}`)
         .eq("id", id)
+        .order("created_at", { referencedTable: "attendees" })
         .maybeSingle();
       if (error) throw fromPostgrest(error);
       if (!data) throw notFound("That meeting doesn't exist");
-      return (await withAttendees(request, [data as Row]))[0];
+      return (await withAttendees(request, [data as unknown as Row]))[0];
     }
   );
 
@@ -697,15 +704,25 @@ async function attendeeIds(request: FastifyRequest, meeting: ReturnType<typeof m
   }
 }
 
-/** Meetings a student is invited to without being the primary attendee. */
-async function invitedMeetingIds(request: FastifyRequest, studentId: string): Promise<string[]> {
-  const { data, error } = await request.db
+/** A meeting read together with who is invited, for `withAttendees`. */
+const WITH_ATTENDEES = "attendees:meeting_attendees(student_id)";
+
+/**
+ * The meetings a student is invited to, their own included. Read from their attendee rows: asked of `meetings`, Postgres
+ * checks who may see every meeting there is.
+ */
+async function invitedMeetings(request: FastifyRequest, studentId: string, q: z.infer<typeof listQuery>): Promise<Row[]> {
+  let builder = request.db
     .from("meeting_attendees")
-    .select("meeting_id")
+    .select(`meeting:meetings!inner(*, ${WITH_ATTENDEES})`)
     .eq("student_id", studentId)
     .limit(2000);
+  if (q.status) builder = builder.eq("meeting.status", q.status);
+  if (q.from) builder = builder.gte("meeting.starts_at", q.from);
+  if (q.to) builder = builder.lte("meeting.starts_at", q.to);
+  const { data, error } = await builder.order("created_at", { referencedTable: "meeting.attendees" });
   if (error) throw fromPostgrest(error);
-  return (data ?? []).map((r) => String((r as Row).meeting_id));
+  return ((data ?? []) as unknown as { meeting: Row }[]).map((r) => r.meeting);
 }
 
 /**
@@ -745,10 +762,16 @@ async function replaceAttendees(
   if (error) throw fromPostgrest(error);
 }
 
-/** Meetings with `attendeeIds` (the primary first, then everyone else invited) and `htmlLink`. */
+/**
+ * Meetings with `attendeeIds` (the primary first, then everyone else invited) and `htmlLink`. Who is invited is read
+ * here only for rows that weren't read `WITH_ATTENDEES` (a meeting just saved).
+ */
 async function withAttendees(request: FastifyRequest, rows: Row[]) {
   const byMeeting = new Map<string, string[]>();
-  if (rows.length > 0) {
+  for (const r of rows) {
+    if (Array.isArray(r.attendees)) byMeeting.set(String(r.id), (r.attendees as Row[]).map((a) => String(a.student_id)));
+  }
+  if (byMeeting.size < rows.length) {
     const { data, error } = await request.db
       .from("meeting_attendees")
       .select("meeting_id, student_id")
