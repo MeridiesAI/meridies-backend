@@ -70,6 +70,7 @@ src/
 │   ├── massInvite.ts      # Mass invite: deterministic parse first, AxIS sorts second
 │   ├── outcomes.ts        # admission outcomes read per high school; CDS flags only with data
 │   ├── pastStudents.ts    # GET /alumni/analysis: alumni + GPA/scale, scores, activities, schools and results (pure)
+│   ├── stories.ts         # application stories: the profile shape Match sends, filter values, fixed answer fields (pure)
 │   ├── studentPage.ts     # info card, derived polygon scores, recorded-growth scrubber
 │   ├── studentApplication.ts # College list board + Application DTOs and rules
 │   ├── supplementDocs.ts  # supplement Google Docs under drive.file
@@ -2534,6 +2535,44 @@ college id or name, `admitted` read as `accepted`/`enrolled`) and `enrolled` (th
 list's `enrolled` row). Scoped to the caseload (`past_student_sources`; the table reads use `caseloadStudentIds`,
 unscoped under RLS past 250), at most 500 alumni (`truncated`). Nothing is aggregated, so no small-number
 rule applies. Rules in `lib/pastStudents.ts`, tested by `test/unit/past-students.test.ts`.
+
+### Application stories (`20261228000001`; `lib/stories.ts`, `routes/stories.ts`)
+
+The applicant profile library. College students share how their application went on **Meridies Match** (`/share`);
+the Match team (or Claude there, checked by the team) writes a de-identified version, and Match sends it here keyed by a
+random `workspace_id` that means nothing outside Match. Consultants the Meridies team switches on read them in Workspace
+(the demo's Past students → Application stories tab; the app port comes next).
+
+- **Tables** (all RLS on, **no grant to anon or authenticated**; only the service role in `routes/stories.ts`):
+  `story_profiles` (`workspace_id` uuid PK, `profile` jsonb, `major_area` / `categories` / `results` copied for the
+  filters, `published_at` = first publish, `updated_at`), `story_access` (`counselor_id`, `enabled` default false,
+  `changed_by` team email, `changed_at`), `story_agreements` (`counselor_id`, `version`, `agreed_at`), `story_opens`
+  (`counselor_id`, `workspace_id`, `day`: one row a day), `story_feedback` (`counselor_id`, `workspace_id`, `useful`,
+  `note` <= 600; one per consultant and story, a new answer replaces it). Opens and feedback are removed with their story.
+- **Nothing identifying is stored**: no name, email, high school or raw answer. `storyProfileSchema` is Match's
+  `FullProfile` exactly, `.strict()` at every depth, so an unknown field is **refused, not dropped** (Match then retries
+  and alerts its team). The lists and limits are copied from Match's `lib/story-review.ts` / `lib/story-form.ts`: change
+  them here when Match changes them.
+- **Sync from Match:** `POST /stories/sync` with `Authorization: Bearer $STORIES_SYNC_SECRET` (32+ chars, the same value
+  as Match's; constant-time compare; 503 unset), body `{ kind: "upsert", workspace_id, profile }` or
+  `{ kind: "remove", workspace_id }`, answers `{ ok: true }`, which Match records as confirmed. Remove is idempotent. A
+  refusal never echoes the body. Match's setting `STORIES_SYNC_URL` is `<API_URL>/stories/sync`.
+- **Consultants:** `GET /stories/status` (anyone signed in; `enabled` false for everyone not switched on, `available`
+  false before the migration so the app can say "not available yet"), `POST /stories/agree { version }` (only
+  `STORIES_AGREEMENT_VERSION`), `GET /stories?major=&category=&result=`, `GET /stories/:id` (records the open),
+  `POST /stories/:id/feedback { useful, note? }`. Not switched on, or not a counselor: **404 `stories_off`** (the
+  library's existence isn't confirmed). Switched on but not agreed: 403 `stories_agreement_needed`. Pending counselors
+  are refused by `authenticate` as everywhere. Answers are fixed field lists (`storyCard`, `storyDetail`): no counts,
+  rates, averages or rankings, ever, and no export route.
+- **The team:** `GET|POST /stories/team/access` (switch one consultant on or off by account email) and
+  `GET /stories/team/summary` (pilot numbers: stories, switched on, agreed, opens and answers in 30 days, the latest
+  notes). Only a verified login on `STORIES_TEAM_EMAILS` (unset = nobody); not `isAdmin`, not a practice role.
+- **Never AI:** not on `AI_ALLOWLIST`, and `test/unit/stories.test.ts` fails if any file but `routes/stories.ts`
+  names these tables (no AxIS, search, embedding or list-matching loader). Don't add them to an export of a
+  consultant's data beyond their own agreement and feedback rows.
+- **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/stories.test.ts`,
+  `test/integration/stories.test.mjs` (needs the API started with `STORIES_SYNC_SECRET` and `STORIES_TEAM_EMAILS`;
+  without them only the 503 check runs).
 
 ### School-specific scholarships (`20261111000006`)
 
