@@ -8,6 +8,11 @@ import { fileURLToPath } from "node:url";
 // one means deciding whether it acts for a counselor outside their own request
 // and, if so, checking approval when it runs (src/lib/access.ts). Then add it here.
 const REVIEWED = [
+  // routes/stories.ts: application stories (20261228000001), tables with no client grants. /sync is a bearer
+  // STORIES_SYNC_SECRET machine call from Meridies Match (constant-time compare, 503 unset) that writes only
+  // de-identified profiles keyed by Match's random id. Every other route is the caller's own request (authenticate
+  // refuses an unapproved counselor) and filters by request.auth.userId; the team routes need the verified login on
+  // STORIES_TEAM_EMAILS. Nothing runs outside a request, so no approval check at run time.
   // routes/matchSync.ts: Meridies Match pushes a consultant's Connects. Every route but /link-code is a bearer
   // MATCH_SYNC_SECRET machine call (constant-time compare, 503 unset) that acts for the linked counselor only through
   // the match_* SQL functions (service_role only); /link-code is the counselor's own request (authenticate + requireRole).
@@ -307,7 +312,7 @@ const REVIEWED = [
   "lib/replyRouting.ts", "lib/research/accept.ts", "lib/research/run.ts", "lib/submissionReview.ts", "lib/supabase.ts",
   "lib/sweepSchedule.ts", "routes/accessReview.ts", "routes/account.ts", "routes/auth.ts",
   "routes/collegeIntel.ts", "routes/collegesV10.ts", "routes/communication.ts", "routes/events.ts", "routes/health.ts", "routes/integrations.ts",
-  "routes/internal.ts", "lib/invoiceTexting.ts", "lib/invoiceAgreement.ts", "routes/contracts.ts", "routes/kpi.ts", "routes/matchSync.ts", "routes/messaging.ts", "routes/kpiUnsubscribe.ts", "routes/pay.ts", "routes/resume.ts", "routes/familyConsent.ts", "routes/platformTerms.ts", "routes/collegeAccessibility.ts", "routes/pipelineStripe.ts", "routes/pipeline.ts", "routes/preferences.ts", "routes/pipelineUnsubscribe.ts", "routes/stripeWebhook.ts", "routes/webhooks.ts",
+  "routes/internal.ts", "lib/invoiceTexting.ts", "lib/invoiceAgreement.ts", "routes/contracts.ts", "routes/kpi.ts", "routes/matchSync.ts", "routes/messaging.ts", "routes/kpiUnsubscribe.ts", "routes/pay.ts", "routes/resume.ts", "routes/stories.ts", "routes/familyConsent.ts", "routes/platformTerms.ts", "routes/collegeAccessibility.ts", "routes/pipelineStripe.ts", "routes/pipeline.ts", "routes/preferences.ts", "routes/pipelineUnsubscribe.ts", "routes/stripeWebhook.ts", "routes/webhooks.ts",
 ];
 
 function tsFiles(dir: string): string[] {
