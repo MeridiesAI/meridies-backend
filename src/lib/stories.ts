@@ -142,6 +142,8 @@ export const STORIES_AGREEMENT_VERSION = "2026-12-27";
 export const agreeBody = z.object({ version: z.string().trim().min(1).max(40) }).strict();
 export const feedbackBody = z.object({ useful: z.boolean(), note: z.string().max(600).optional() }).strict();
 export const teamAccessBody = z.object({ email: z.string().trim().email().max(320), enabled: z.boolean() }).strict();
+/** Match's team screen: the same, plus the Match team member who made the change (kept as who changed the switch). */
+export const teamSyncAccessBody = teamAccessBody.extend({ actor: z.string().trim().email().max(320) }).strict();
 
 /** `STORIES_TEAM_EMAILS`: the Meridies team members who may switch consultants on. Unset means nobody. */
 export const storiesTeam = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);

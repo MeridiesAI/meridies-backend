@@ -94,6 +94,27 @@ if (!SECRET || !TEAM) {
   await call(teamToken, "POST", "/stories/team/access", { email: pending.email, enabled: true });
   check("pending counselor: still refused even when switched on", (await call(pending.token, "GET", "/stories")).status === 403);
 
+  // Match's team screen: the same actions with the sync secret.
+  const machine = async (method, path, body, secret = SECRET) => {
+    const r = await fetch(API + path, {
+      method,
+      headers: { ...CLIENT, ...(body ? { "Content-Type": "application/json" } : {}), ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  check("team-sync: no secret is 401", (await machine("GET", `/stories/team-sync/access?email=${encodeURIComponent(other.email)}`, undefined, null)).status === 401);
+  check("team-sync: wrong secret is 401", (await machine("POST", "/stories/team-sync/access", { email: other.email, enabled: true, actor: "x@test.local" }, "w".repeat(40))).status === 401);
+  check("team-sync: actor is required", (await machine("POST", "/stories/team-sync/access", { email: other.email, enabled: true })).status === 400);
+  const ms = await machine("POST", "/stories/team-sync/access", { email: other.email, enabled: true, actor: "Match.Admin@test.local" });
+  check("team-sync: switches a consultant on", ms.status === 200 && ms.body.enabled === true, JSON.stringify(ms.body));
+  check("team-sync: the Match team member is recorded", (await sql(`select changed_by from public.story_access where counselor_id = '${other.id}'`)) === "match.admin@test.local");
+  check("team-sync: read back", (await machine("GET", `/stories/team-sync/access?email=${encodeURIComponent(other.email)}`)).body?.enabled === true);
+  check("team-sync: unknown email reads as not found", (await machine("GET", "/stories/team-sync/access?email=nobody%40test.local")).body?.found === false);
+  check("team-sync: summary", typeof (await machine("GET", "/stories/team-sync/summary")).body?.switchedOn === "number");
+  await machine("POST", "/stories/team-sync/access", { email: other.email, enabled: false, actor: "match.admin@test.local" });
+  check("team-sync: switched off again", (await call(other.token, "GET", "/stories")).status === 404);
+
   // Agreement.
   s = await call(counselor.token, "GET", "/stories/status");
   check("status: on, not agreed", s.body.enabled === true && s.body.agreed === false);

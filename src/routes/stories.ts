@@ -17,6 +17,10 @@
  *   GET  /stories/team/access?email=   { email, found, enabled, changedAt }
  *   POST /stories/team/access          { email, enabled }  switch one consultant on or off
  *   GET  /stories/team/summary         pilot numbers: switched on, agreed, opens and answers in the last 30 days
+ * The same three for Meridies Match's team screen (Bearer STORIES_SYNC_SECRET; Match checks its own team login and
+ * sends that person's email as `actor`):
+ *   GET  /stories/team-sync/access?email=    POST /stories/team-sync/access { email, enabled, actor }
+ *   GET  /stories/team-sync/summary
  *
  * Not switched on (or not a counselor) answers 404 stories_off, so the library's existence isn't confirmed. Before
  * the migration every route answers 503 stories_unavailable and /status says available: false (the app shows a calm
@@ -32,7 +36,7 @@ import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { serviceClient } from "../lib/supabase.js";
 import {
   agreeBody, bearerOf, feedbackBody, isStoriesTeam, listQuery, profileRow, secretMatches, storiesTeam, storyCard,
-  storyDetail, STORIES_AGREEMENT_VERSION, syncBody, teamAccessBody,
+  storyDetail, STORIES_AGREEMENT_VERSION, syncBody, teamAccessBody, teamSyncAccessBody,
 } from "../lib/stories.js";
 
 const notAvailable = () => new HttpError(503, "Application stories aren't available yet", "stories_unavailable");
@@ -65,6 +69,13 @@ async function readerGate(svc: Svc, request: FastifyRequest) {
   if (!(await switchedOn(svc, request))) throw off();
   if (!(await hasAgreed(svc, request.auth.userId))) throw needsAgreement();
 }
+/** Meridies Match's machine calls: Bearer STORIES_SYNC_SECRET, constant time; 503 while it's unset. */
+function matchGate(request: FastifyRequest) {
+  const expected = env.STORIES_SYNC_SECRET;
+  if (!expected) throw unavailable("Application stories sync isn't configured");
+  const presented = bearerOf(request.headers.authorization);
+  if (!presented || !secretMatches(presented, expected)) throw unauthorized();
+}
 function teamGate(request: FastifyRequest) {
   if (!isStoriesTeam(request.auth.email, storiesTeam(env.STORIES_TEAM_EMAILS))) throw forbidden();
 }
@@ -72,10 +83,7 @@ function teamGate(request: FastifyRequest) {
 export default async function storyRoutes(app: FastifyInstance) {
   // ---- From Match ----------------------------------------------------------
   app.post("/sync", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (request) => {
-    const expected = env.STORIES_SYNC_SECRET;
-    if (!expected) throw unavailable("Application stories sync isn't configured");
-    const presented = bearerOf(request.headers.authorization);
-    if (!presented || !secretMatches(presented, expected)) throw unauthorized();
+    matchGate(request);
     const parsed = syncBody.safeParse(request.body);
     // Never echo the body or the field names Match sent: a stray name or email must not land in a log or answer.
     if (!parsed.success) throw badRequest("That profile doesn't match the de-identified shape");
@@ -165,64 +173,94 @@ export default async function storyRoutes(app: FastifyInstance) {
   });
 
   // ---- The Meridies team ---------------------------------------------------
+  // Two doors to the same three actions: a Workspace login on STORIES_TEAM_EMAILS (/team/*), or Meridies Match's
+  // team screen (/team-sync/*, Bearer STORIES_SYNC_SECRET), where Match has already checked its own team login and
+  // passes that person's email as `actor` for the record.
   const teamConfig = { allowPending: true };
-  const findCounselor = async (svc: Svc, email: string) => {
-    const { data, error } = await svc.from("profiles").select("id").eq("role", "counselor").ilike("email", email.replace(/[\\%_]/g, (m) => `\\${m}`)).limit(2);
-    if (error) throw fromPostgrest(error);
-    return data?.length === 1 ? (data[0].id as string) : null;
-  };
+  const machine = { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } };
+  const emailQuery = z.object({ email: z.string().trim().email().max(320) }).strict();
 
   app.get("/team/access", { preHandler: [app.authenticate, limit("stories:team", 300, 3600)], config: teamConfig }, async (request) => {
     teamGate(request);
-    const q = z.object({ email: z.string().trim().email().max(320) }).strict().safeParse(request.query);
+    const q = emailQuery.safeParse(request.query);
     if (!q.success) throw badRequest("Give a consultant's email");
-    const svc = svcOrFail();
-    const id = await findCounselor(svc, q.data.email);
-    if (!id) return { email: q.data.email, found: false, enabled: false, changedAt: null };
-    const { data, error } = await svc.from("story_access").select("enabled, changed_at").eq("counselor_id", id).maybeSingle();
-    if (error) throw failed(error);
-    return { email: q.data.email, found: true, enabled: data?.enabled === true, changedAt: data?.changed_at ?? null };
+    return readAccess(svcOrFail(), q.data.email);
   });
-
   app.post("/team/access", { preHandler: [app.authenticate, limit("stories:team", 300, 3600)], config: teamConfig }, async (request) => {
     teamGate(request);
     const { email, enabled } = teamAccessBody.parse(request.body);
-    const svc = svcOrFail();
-    const id = await findCounselor(svc, email);
-    if (!id) throw notFound("No consultant account has that email");
-    const changedAt = new Date().toISOString();
-    const { error } = await svc
-      .from("story_access")
-      .upsert({ counselor_id: id, enabled, changed_by: (request.auth.email ?? "").toLowerCase(), changed_at: changedAt }, { onConflict: "counselor_id" });
-    if (error) throw failed(error);
-    request.log.info({ enabled }, "stories: consultant access changed");
-    return { email, found: true, enabled, changedAt };
+    return setAccess(svcOrFail(), email, enabled, request.auth.email ?? "", request);
   });
-
   app.get("/team/summary", { preHandler: [app.authenticate, limit("stories:team", 300, 3600)], config: teamConfig }, async (request) => {
     teamGate(request);
-    const svc = svcOrFail();
-    const since = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
-    const count = async (table: string, f: (q: ReturnType<ReturnType<Svc["from"]>["select"]>) => unknown = (q) => q) => {
-      const q = svc.from(table).select("*", { count: "exact", head: true });
-      const { count: n, error } = (await f(q)) as { count: number | null; error: { code?: string; message?: string } | null };
-      if (error) throw failed(error);
-      return n ?? 0;
-    };
-    const [stories, switchedOnCount, agreed, opens, useful, notUseful] = await Promise.all([
-      count("story_profiles"),
-      count("story_access", (q) => q.eq("enabled", true)),
-      count("story_agreements", (q) => q.eq("version", STORIES_AGREEMENT_VERSION)),
-      count("story_opens", (q) => q.gte("day", since)),
-      count("story_feedback", (q) => q.eq("useful", true).gte("created_at", since)),
-      count("story_feedback", (q) => q.eq("useful", false).gte("created_at", since)),
-    ]);
-    const { data: notes, error } = await svc.from("story_feedback").select("useful, note, created_at").neq("note", "").gte("created_at", since).order("created_at", { ascending: false }).limit(50);
-    if (error) throw failed(error);
-    return {
-      stories, switchedOn: switchedOnCount, agreed,
-      last30Days: { opens, useful, notUseful },
-      notes: (notes ?? []).map((n) => ({ useful: n.useful as boolean, note: n.note as string, at: n.created_at as string })),
-    };
+    return summary(svcOrFail());
   });
+
+  app.get("/team-sync/access", machine, async (request) => {
+    matchGate(request);
+    const q = emailQuery.safeParse(request.query);
+    if (!q.success) throw badRequest("Give a consultant's email");
+    return readAccess(svcOrFail(), q.data.email);
+  });
+  app.post("/team-sync/access", machine, async (request) => {
+    matchGate(request);
+    const { email, enabled, actor } = teamSyncAccessBody.parse(request.body);
+    return setAccess(svcOrFail(), email, enabled, actor, request);
+  });
+  app.get("/team-sync/summary", machine, async (request) => {
+    matchGate(request);
+    return summary(svcOrFail());
+  });
+}
+
+async function findCounselor(svc: Svc, email: string): Promise<string | null> {
+  const { data, error } = await svc.from("profiles").select("id").eq("role", "counselor").ilike("email", email.replace(/[\\%_]/g, (m) => `\\${m}`)).limit(2);
+  if (error) throw fromPostgrest(error);
+  return data?.length === 1 ? (data[0].id as string) : null;
+}
+
+async function readAccess(svc: Svc, email: string) {
+  const id = await findCounselor(svc, email);
+  if (!id) return { email, found: false, enabled: false, changedAt: null };
+  const { data, error } = await svc.from("story_access").select("enabled, changed_at").eq("counselor_id", id).maybeSingle();
+  if (error) throw failed(error);
+  return { email, found: true, enabled: data?.enabled === true, changedAt: data?.changed_at ?? null };
+}
+
+async function setAccess(svc: Svc, email: string, enabled: boolean, actor: string, request: FastifyRequest) {
+  const id = await findCounselor(svc, email);
+  if (!id) throw notFound("No consultant account has that email");
+  const changedAt = new Date().toISOString();
+  const { error } = await svc
+    .from("story_access")
+    .upsert({ counselor_id: id, enabled, changed_by: actor.toLowerCase(), changed_at: changedAt }, { onConflict: "counselor_id" });
+  if (error) throw failed(error);
+  request.log.info({ enabled }, "stories: consultant access changed");
+  return { email, found: true, enabled, changedAt };
+}
+
+/** Pilot numbers for the team: totals and the latest notes. Never shown to consultants. */
+async function summary(svc: Svc) {
+  const since = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+  type Q = { eq: (c: string, v: unknown) => Q; gte: (c: string, v: unknown) => Q } & PromiseLike<{ count: number | null; error: { code?: string; message?: string } | null }>;
+  const count = async (table: string, f: (q: Q) => Q = (q) => q) => {
+    const { count: n, error } = await f(svc.from(table).select("*", { count: "exact", head: true }) as unknown as Q);
+    if (error) throw failed(error);
+    return n ?? 0;
+  };
+  const [stories, switchedOnCount, agreed, opens, useful, notUseful] = await Promise.all([
+    count("story_profiles"),
+    count("story_access", (q) => q.eq("enabled", true)),
+    count("story_agreements", (q) => q.eq("version", STORIES_AGREEMENT_VERSION)),
+    count("story_opens", (q) => q.gte("day", since)),
+    count("story_feedback", (q) => q.eq("useful", true).gte("created_at", since)),
+    count("story_feedback", (q) => q.eq("useful", false).gte("created_at", since)),
+  ]);
+  const { data: notes, error } = await svc.from("story_feedback").select("useful, note, created_at").neq("note", "").gte("created_at", since).order("created_at", { ascending: false }).limit(50);
+  if (error) throw failed(error);
+  return {
+    stories, switchedOn: switchedOnCount, agreed,
+    last30Days: { opens, useful, notUseful },
+    notes: (notes ?? []).map((n) => ({ useful: n.useful as boolean, note: n.note as string, at: n.created_at as string })),
+  };
 }

@@ -2567,6 +2567,10 @@ random `workspace_id` that means nothing outside Match. Consultants the Meridies
 - **The team:** `GET|POST /stories/team/access` (switch one consultant on or off by account email) and
   `GET /stories/team/summary` (pilot numbers: stories, switched on, agreed, opens and answers in 30 days, the latest
   notes). Only a verified login on `STORIES_TEAM_EMAILS` (unset = nobody); not `isAdmin`, not a practice role.
+  The same three for **Match's team screen** (`/admin/stories/workspace` in meridies-match): `GET|POST
+  /stories/team-sync/access` and `GET /stories/team-sync/summary`, with `Bearer $STORIES_SYNC_SECRET` like the sync
+  route. Match checks its own team login first and sends that person's email as `actor` (required), stored as
+  `changed_by`.
 - **Never AI:** not on `AI_ALLOWLIST`, and `test/unit/stories.test.ts` fails if any file but `routes/stories.ts`
   names these tables (no AxIS, search, embedding or list-matching loader). Don't add them to an export of a
   consultant's data beyond their own agreement and feedback rows.
