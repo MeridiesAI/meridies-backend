@@ -172,7 +172,7 @@ src/
 │   ├── cipCodes.ts, cipMatch.ts # list builder v2: NCES CIP 2020 4-digit groups (generated) and a typed major to groups (pure)
 │   ├── listV2Score.ts     # list builder v2: official parameters, the thin-data-safe score, percentile blend, what is logged (pure)
 │   ├── listV2.ts          # list builder v2: dealbreakers with unknown kept, relax order with Region, bands, quotas (pure)
-│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs) on top of v1's loader
+│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs in one list_v2_programs call) on top of v1's loader
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -3723,7 +3723,7 @@ this phase; it lays what the later phases (odds and scoring, the form, CDS, craw
   `list-match.test.ts`; `test/integration/college-feature-values.test.mjs`, `college-counselor-notes.test.mjs`,
   `student-list-answers.test.mjs`, `list-learning.test.mjs`.
 
-## List builder v2: odds and scoring on official data (phase 2; no migration)
+## List builder v2: odds and scoring on official data (phase 2; `20261227000001`)
 
 Plan: `docs/superpowers/plans/2026-12-22-list-builder-v2-phase2-odds-scoring.md`. **Only for students of a counselor
 with `profiles.list_match_v2`** (and `LIST_MATCH_ENABLED` on; `listMatchV2For`); everyone else gets v1 byte for byte.
@@ -3731,15 +3731,19 @@ with `profiles.list_match_v2`** (and `LIST_MATCH_ENABLED` on; `listMatchV2For`);
 and `notVerified` (the dealbreakers it was kept for because its data is unknown).
 
 - **Odds** (`lib/listV2Odds.ts`, `ODDS_V2`): the school's admit rate (clamped 1-99%) moved on the log-odds scale by the
-  student's SAT distance from the school's mid (per 80 points) and, only when the school's GPA mid is an unweighted
-  4-point one, the GPA distance (per 0.2), times 0.35; capped at 90%. Reach under 25% admit or under 35% odds, target
+  student's SAT distance from the school's mid (per 80 points) and the unweighted GPA distance (per 0.2) when the
+  school's GPA mid is 4.0 or lower (a higher mid is weighted or another scale and is left out), times 0.35; capped at
+  90%. GPA counts like v1 (Elvin, 2026-12-27), so a test-optional student's GPA still moves the odds. Reach under 25% admit or under 35% odds, target
   under 70, else likely. No admit rate: a reach labelled "no admit data", never a guess.
 - **Majors** (`lib/cipCodes.ts`, generated from NCES CIP 2020, 4-digit groups; `lib/cipMatch.ts`): a typed major maps
   to CIP groups (nickname, code, exact title, then word overlap >= 0.5 with at least two shared words unless both
   sides are one word; "A/B" maps each part; residency and basic-skills families left out). A school passes the Majors
-  dealbreaker on the same 4-digit group (bachelor's `college_fields_of_study`, read 4 colleges at a time; a read that
-  hits the 1,000-row cap makes those schools unknown) or, for a major that maps to nothing, v1's field test; no data
-  is "not verified".
+  dealbreaker on the same 4-digit group or, for a major that maps to nothing, v1's field test; no data is "not
+  verified". **Programs are one call** for every candidate (`public.list_v2_programs(college_ids, cips)`,
+  `20261227000001`, SECURITY INVOKER, authenticated + service_role, at most 2,000 colleges and 50 groups): per school
+  with bachelor's rows, its total degrees and the rows for the student's own groups only, as one json value (no row
+  cap). A school in the answer with none of the groups fails Majors; one absent has no data. Before the migration
+  every school's programs are unknown (logged).
 - **Dealbreakers** (`lib/listV2.ts`): pass, fail or unknown, and unknown keeps the school (`notVerified`). Relaxed in
   `RELAX_ORDER_V2`, v1's order then Majors, then **Region** (v1 never relaxed the miles limit).
 - **Scores** (`lib/listV2Score.ts`): the ten core features (card weights, per-source values) plus `net_cost` (the
@@ -3753,10 +3757,17 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Privacy:** the income range and home state are read on the CALLER's client (`lib/listV2Load.ts`), so for anyone
   but the student and their primary counselor they are unknown and the average price is used. The range never leaves
   the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"`), the weights and each school's
-  attributes **without `net_cost`** (`UNLOGGED_ATTRIBUTES`), and `assertNoSensitive` runs on every row. Written
+  attributes **without `net_cost`** (`UNLOGGED_ATTRIBUTES`), and `assertNoSensitive` runs on every row. **Which
+  schools were shown, and their order, still follow the full score**, so when the student's own range priced them
+  (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (`"v2-official-2026-12+private"`): **learning must
+  skip every version ending `+private`** (review of #269: the shown set and positions across runs could otherwise hint
+  at the range). The residual signal is readable only with service-role access, which can read the range itself. Written
   reasons that mention income or a support need are dropped (`reasonMentionsSensitive` in `explainPicks`, v1 too).
-- **Deploy order:** no migration of its own; reads phase 1's tables and degrades without them (unknown answers, v1
-  feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
+- **Load:** one Build reads college_stats in parts of 100 ids (the gateway answers 414 past 8 KB of address), the
+  programs in one call, and core feature values 16 colleges a read, 4 reads at a time (`readFeatureValues`).
+- **Distance:** `distanceApplied` is false on a v2 answer that relaxed Region.
+- **Deploy order:** either; `20261227000001` is the programs function only (not in `REQUIRED_SCHEMA`); without it and
+  phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
 ## Anthropic / AI rules

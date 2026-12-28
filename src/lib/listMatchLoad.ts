@@ -49,6 +49,9 @@ export const INTEREST_TABLE = "student_interest_embeddings";
 export const EMBED_DEADLINE_MS = 2_500;
 /** Candidates per core-features read: 10 rows each, kept under PostgREST's 1,000-row cap. */
 const FEATURE_CHUNK = 50;
+/** PostgREST's row cap, and how many college_feature_values reads run at once. */
+const FEATURE_ROW_CAP = 1000;
+const FEATURE_READ_CONCURRENCY = 4;
 /** Candidates per opportunities call: topK rows each. */
 const OPPORTUNITY_CHUNK = 100;
 const PAUSE_MS = 5 * 60_000;
@@ -230,26 +233,35 @@ let perSourceMissingUntil = 0;
 
 async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
   const rows: FeatureRow[] = [];
-  // Up to 6 sources per feature: 50 colleges x 10 features x 6 is over PostgREST's cap, so read in smaller parts.
-  for (const part of chunks(ids, Math.max(1, Math.floor(FEATURE_CHUNK / SOURCE_TYPES.length)))) {
-    const { data, error } = await db
-      .from("college_feature_values")
-      .select("college_id, feature_key, source_type, source_year, value, extracted_at")
-      .in("college_id", part)
-      .in("feature_key", CORE_FEATURE_KEYS)
-      .limit(1000);
-    if (error) throw error;
-    for (const r of (data ?? []) as Row[]) {
-      if (!isSourceType(r.source_type)) continue;
-      const value = r.value == null ? null : Number(r.value);
-      rows.push({
-        collegeId: String(r.college_id),
-        featureKey: String(r.feature_key),
-        sourceType: r.source_type,
-        sourceYear: r.source_year == null ? null : Number(r.source_year),
-        value: value != null && Number.isFinite(value) ? value : null,
-        extractedAt: String(r.extracted_at ?? ""),
-      });
+  // At most one row per (college, feature, source): colleges per read = the 1,000-row cap / (features x sources), 16
+  // today. Up to FEATURE_READ_CONCURRENCY reads in flight (review of #268: they ran one after another).
+  const perRead = Math.max(1, Math.floor(FEATURE_ROW_CAP / (CORE_FEATURE_KEYS.length * SOURCE_TYPES.length)));
+  const parts = chunks(ids, perRead);
+  for (let i = 0; i < parts.length; i += FEATURE_READ_CONCURRENCY) {
+    const answers = await Promise.all(
+      parts.slice(i, i + FEATURE_READ_CONCURRENCY).map((part) =>
+        db
+          .from("college_feature_values")
+          .select("college_id, feature_key, source_type, source_year, value, extracted_at")
+          .in("college_id", part)
+          .in("feature_key", CORE_FEATURE_KEYS)
+          .limit(FEATURE_ROW_CAP)
+      )
+    );
+    for (const { data, error } of answers) {
+      if (error) throw error;
+      for (const r of (data ?? []) as Row[]) {
+        if (!isSourceType(r.source_type)) continue;
+        const value = r.value == null ? null : Number(r.value);
+        rows.push({
+          collegeId: String(r.college_id),
+          featureKey: String(r.feature_key),
+          sourceType: r.source_type,
+          sourceYear: r.source_year == null ? null : Number(r.source_year),
+          value: value != null && Number.isFinite(value) ? value : null,
+          extractedAt: String(r.extracted_at ?? ""),
+        });
+      }
     }
   }
   const keys = new Set<string>(CORE_FEATURE_KEYS);

@@ -9,6 +9,9 @@ import {
   parameterScore,
   percentileRank,
   scoreV2,
+  SCORING_VERSION_V2,
+  SCORING_VERSION_V2_PRIVATE,
+  usesPrivateIncome,
   v2Values,
   v2Weights,
   type V2School,
@@ -117,4 +120,24 @@ test("scores: both halves percentile-ranked, then 50/50; one missing uses the ot
 
 test("logged attributes leave out net cost", () => {
   assert.deepEqual(loggedAttributes({ net_cost: 0.2, graduation: 0.81234, small_classes: undefined }), { graduation: 0.8123 });
+});
+
+test("program strength uses the school's total degrees when the loader gives it (only the student's groups are read)", () => {
+  const st: V2Student = { majors: [["1107"]], incomeBand: null, homeState: null };
+  const a = school("a", { programs: new Map([["1107", { awards: 300, earnings: null }]]), totalAwards: 1000 });
+  const b = school("b", { programs: new Map(), totalAwards: 500 });
+  const c = school("c", { programs: new Map(), totalAwards: null });
+  const v = v2Values(st, [a, b, c]);
+  assert.ok(v.get("a")!.program_quality! > v.get("b")!.program_quality!, "30% of degrees beats 0%");
+  assert.notEqual(v.get("b")!.program_quality, undefined, "has data, not the major: known (lowest)");
+  assert.equal(v.get("c")!.program_quality, undefined, "no program data: unknown");
+});
+
+test("a run priced by the student's private income range is logged under a version learning skips", () => {
+  assert.equal(usesPrivateIncome({ incomeBand: "0-30k" }), true);
+  assert.equal(usesPrivateIncome({ incomeBand: "prefer_not" }), false, "the published average priced it");
+  assert.equal(usesPrivateIncome({ incomeBand: null }), false);
+  assert.equal(usesPrivateIncome({ incomeBand: "toString" }), false);
+  assert.ok(SCORING_VERSION_V2_PRIVATE.endsWith("+private") && SCORING_VERSION_V2_PRIVATE.startsWith(SCORING_VERSION_V2));
+  assert.ok(SCORING_VERSION_V2_PRIVATE.length <= 40, "fits the scoring_version check");
 });

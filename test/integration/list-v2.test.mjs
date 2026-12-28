@@ -1,7 +1,7 @@
 // List builder v2 (lib/listV2.ts, lib/listV2Score.ts, lib/listV2Load.ts): only a counselor with
 // profiles.list_match_v2 gets it, and only while LIST_MATCH_ENABLED is on. Needs the API; CI runs it with the
 // switch off, so there everything here checks that v1 is unchanged.
-import { call, check, sql } from "./harness.mjs";
+import { ANON, SB, call, check, rest, sql } from "./harness.mjs";
 import { firmWith, studentOf } from "./imports-helpers.mjs";
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,6 +21,36 @@ await firmWith(owner);
 const kid = await studentOf(owner, "lv2-student");
 const enabled = (await call(owner.token, "GET", "/health")).body && process.env.LIST_MATCH_ENABLED === "true";
 
+// list_v2_programs (20261227000001): one call for every candidate's bachelor's programs. Runs with the switch off too.
+{
+  const college = sql(`select id from public.colleges order by id limit 1`);
+  const other = sql(`select id from public.colleges order by id offset 1 limit 1`);
+  sql(`insert into public.college_fields_of_study (college_id, cip_code, title, credential_level, awards, earnings_4yr, source_verified_at)
+       values ('${college}', '1107', 'Computer Science', 3, 120, 90000, now()), ('${college}', '5007', 'Art', 3, 30, null, now()),
+              ('${college}', '1107', 'Computer Science (associate)', 2, 500, null, now())
+       on conflict (college_id, cip_code, credential_level) do nothing`);
+  sql(`delete from public.college_fields_of_study where college_id = '${other}' and credential_level = 3`);
+  const total = Number(sql(`select coalesce(sum(awards), 0) from public.college_fields_of_study where college_id = '${college}' and credential_level = 3`));
+  const r = await rest(owner.token, "POST", "/rest/v1/rpc/list_v2_programs", { p_college_ids: [college, other], p_cips: ["1107"] });
+  const rows = Array.isArray(r.body) ? r.body : [];
+  const mine = rows.find((x) => x.college_id === college);
+  check("list_v2_programs answers one call, a school with no bachelor's rows absent", r.status === 200 && rows.length === 1 && !!mine, `${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+  check("...with the school's total bachelor's degrees", mine?.total_awards === total, `${mine?.total_awards} vs ${total}`);
+  check(
+    "...and only the asked-for groups, bachelor's only",
+    Array.isArray(mine?.programs) && mine.programs.length === 1 && mine.programs[0].cip === "1107" && mine.programs[0].awards === 120,
+    JSON.stringify(mine?.programs)
+  );
+  const anon = await fetch(`${SB}/rest/v1/rpc/list_v2_programs`, {
+    method: "POST",
+    headers: { apikey: ANON, Authorization: `Bearer ${ANON}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ p_college_ids: [college], p_cips: ["1107"] }),
+  });
+  check("...and anon can't call it", anon.status === 401 || anon.status === 403 || anon.status === 404, `${anon.status}`);
+  const tooMany = await rest(owner.token, "POST", "/rest/v1/rpc/list_v2_programs", { p_college_ids: [college], p_cips: Array.from({ length: 51 }, (_, i) => String(1000 + i)) });
+  check("...and refuses more than 50 groups", tooMany.status === 400, `${tooMany.status}`);
+}
+
 // v1 for a counselor without the flag: no v2 keys anywhere.
 {
   const r = await call(owner.token, "POST", "/colleges/list-builder", { studentId: kid.id, criteria: CRITERIA });
@@ -31,7 +61,7 @@ const enabled = (await call(owner.token, "GET", "/health")).body && process.env.
 
 if (enabled) {
   await sql(`update public.profiles set list_match_v2 = true where id = '${owner.id}'`);
-  // The flag is cached for a few seconds per student at most; the first read after the write sees it.
+  // The flag is read on every request (no cache), so the next call sees it.
   await sql(`insert into public.student_list_private_answers (student_id, income_band) values ('${kid.id}', '0-30k')
              on conflict (student_id) do update set income_band = excluded.income_band`);
   await pause(200);

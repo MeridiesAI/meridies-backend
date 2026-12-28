@@ -7,8 +7,10 @@
  *                 own client: only the student and their primary counselor can read the range, so for anyone else it
  *                 is simply unknown and the school's average net price is used. The range stays in this process: it
  *                 is never logged, sent to a model or returned.
- *   the schools   college_stats (control, net price, graduation, retention) and bachelor's college_fields_of_study
- *                 (CIP groups, degrees awarded, earnings), as the caller
+ *   the schools   college_stats (control, net price, graduation, retention), as the caller, and, in ONE call for every
+ *                 candidate, list_v2_programs (20261227000001): each school's total bachelor's degrees and the rows for
+ *                 the student's own CIP groups only (degrees awarded, earnings). A school with no bachelor's rows is
+ *                 absent (unknown); before the migration every school's programs are unknown.
  *   the rest      v1's loader (lib/listMatchLoad.ts loadListMatchRun): card weights, core feature values per source,
  *                 and the opportunity scores
  *
@@ -27,13 +29,10 @@ type Row = Record<string, unknown>;
 type Db = Pick<SupabaseClient, "from" | "rpc">;
 type Log = { warn(obj: unknown, msg?: string): void };
 
-/**
- * Colleges per fields-of-study read. A large university has up to ~200 bachelor's CIP groups, so 4 stay under
- * PostgREST's 1,000-row cap; a read that still returns the cap is treated as cut off and its schools as unknown.
- */
-const PROGRAM_CHUNK = 4;
-const ROW_CAP = 1000;
-const STATS_CHUNK = 200;
+/** Colleges per college_stats read: 100 ids keep the request address under the gateway's 8 KB (414 past it). */
+const STATS_CHUNK = 100;
+/** Colleges per list_v2_programs call (the function refuses more than 2,000; one run has about 350). */
+const PROGRAM_CALL_MAX = 2000;
 export const MAX_RANKED_MAJORS = 3;
 
 const codeOf = (err: unknown) => (err && typeof err === "object" && "code" in err ? String((err as { code: unknown }).code) : "unknown");
@@ -62,10 +61,29 @@ async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; e
   }
 }
 
+type SchoolPrograms = { totalAwards: number | null; programs: Map<string, { awards: number | null; earnings: number | null }> };
+
+/** Each school's bachelor's programs for these CIP groups and its total degrees, from list_v2_programs; empty on failure. */
+async function readPrograms(db: Db, log: Log, ids: string[], cips: string[]): Promise<Map<string, SchoolPrograms>> {
+  const out = new Map<string, SchoolPrograms>();
+  const parts = await Promise.all(
+    chunks(ids, PROGRAM_CALL_MAX).map((part) => soft(log, "list_v2_programs", db.rpc("list_v2_programs", { p_college_ids: part, p_cips: cips }), []))
+  );
+  for (const part of parts) {
+    for (const r of (Array.isArray(part) ? part : []) as Row[]) {
+      const programs = new Map<string, { awards: number | null; earnings: number | null }>();
+      for (const p of (Array.isArray(r.programs) ? r.programs : []) as Row[]) programs.set(String(p.cip), { awards: num(p.awards), earnings: num(p.earnings) });
+      out.set(String(r.college_id), { totalAwards: num(r.total_awards), programs });
+    }
+  }
+  return out;
+}
+
 export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteria: ListCriteria, candidates: readonly ListSchool[]): Promise<V2Load> {
   const { db, log } = deps;
   const ids = [...new Set(candidates.map((s) => s.collegeId))];
   const majors = criteria.majors.slice(0, MAX_RANKED_MAJORS).map(majorToCips);
+  const cips = [...new Set(majors.flat())];
 
   const [privateRow, prefsRow, stats, programs, match] = await Promise.all([
     soft(log, "private_answers", db.from("student_list_private_answers").select("income_band").eq("student_id", studentId).maybeSingle(), null),
@@ -80,28 +98,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
         )
       )
     ),
-    Promise.all(
-      chunks(ids, PROGRAM_CHUNK).map(async (part) => {
-        const rows = await soft(
-          log,
-          "college_fields_of_study",
-          db
-            .from("college_fields_of_study")
-            .select("college_id, cip_code, awards, earnings_4yr")
-            .eq("credential_level", 3)
-            .in("college_id", part)
-            .order("college_id")
-            .order("cip_code")
-            .limit(ROW_CAP),
-          []
-        );
-        if (Array.isArray(rows) && rows.length >= ROW_CAP) {
-          log.warn({ part: "college_fields_of_study", colleges: part.length }, "List builder v2: a program read hit the row cap; those schools are unknown");
-          return [];
-        }
-        return rows;
-      })
-    ),
+    ids.length ? readPrograms(db, log, ids, cips) : Promise.resolve(new Map<string, SchoolPrograms>()),
     ids.length ? loadListMatchRun(deps, studentId, ids) : Promise.resolve(null),
   ]);
 
@@ -115,15 +112,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
 
   const statsBy = new Map<string, Row>();
   for (const part of stats as unknown[]) for (const r of (Array.isArray(part) ? part : []) as Row[]) statsBy.set(String(r.college_id), r);
-  const programsBy = new Map<string, Map<string, { awards: number | null; earnings: number | null }>>();
-  for (const part of programs as unknown[]) {
-    for (const r of (Array.isArray(part) ? part : []) as Row[]) {
-      const id = String(r.college_id);
-      const m = programsBy.get(id) ?? new Map();
-      m.set(String(r.cip_code), { awards: num(r.awards), earnings: num(r.earnings_4yr) });
-      programsBy.set(id, m);
-    }
-  }
+  const programsBy = programs as Map<string, SchoolPrograms>;
 
   const schools = new Map<string, V2School>();
   for (const s of candidates) {
@@ -137,13 +126,13 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       avgNetPrice: num(st?.avg_net_price),
       gradRate: num(st?.grad_rate_on_time) ?? num(st?.grad_rate),
       retention: num(st?.retention_rate),
-      programs: programsBy.get(s.collegeId) ?? new Map(),
+      programs: programsBy.get(s.collegeId)?.programs ?? new Map(),
+      totalAwards: programsBy.get(s.collegeId)?.totalAwards ?? null,
       core: (match?.values.get(s.collegeId) ?? {}) as FeatureValues,
     });
   }
 
-  const cips = [...new Set(majors.flat())];
   const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((_, i) => majors[i]!.length === 0);
-  const ctx: V2Context = { cips, unmapped, schoolCips: new Map([...programsBy].map(([id, m]) => [id, new Set(m.keys())])) };
+  const ctx: V2Context = { cips, unmapped, schoolCips: new Map([...programsBy].map(([id, p]) => [id, new Set(p.programs.keys())])) };
   return { student, ctx, schools, match };
 }

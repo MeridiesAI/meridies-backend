@@ -121,3 +121,10 @@ test("a mix of mapped and unmapped majors: either test passing keeps the school"
   const { picks } = buildListV2(student, schools, criteria({ majors: ["Computer Science", "Studio Art"] }), c, noScores);
   assert.deepEqual(ids(picks), ["arts", "cs"]);
 });
+
+test("a school with program data but none of the student's groups fails Majors (the loader reads only those groups)", () => {
+  const schools = [school("cs"), school("other"), school("none")];
+  const { picks } = buildListV2(student, schools, criteria({ majors: ["Computer Science"] }), ctx(["1107"], { cs: ["1107"], other: [] }), noScores);
+  assert.deepEqual(ids(picks), ["cs", "none"], "other has data (an empty set) and fails; none has no data and is kept");
+  assert.deepEqual(picks.find((p) => p.school.collegeId === "none")!.notVerified, ["Majors"]);
+});

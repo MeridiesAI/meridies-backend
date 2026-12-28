@@ -42,7 +42,10 @@ export type V2Context = {
   cips: readonly string[];
   /** The typed majors that mapped to no group: they keep v1's field test, beside the groups. */
   unmapped?: readonly string[];
-  /** Each school's bachelor's CIP groups; absent or empty means the school has no program data (unknown). */
+  /**
+   * Each school's bachelor's CIP groups among the student's (the loader reads only those). Present means the school has
+   * program data, so an empty set fails the Majors test; absent means no data (unknown).
+   */
   schoolCips: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
@@ -60,7 +63,7 @@ function verdicts(c: ListCriteria, ctx: V2Context): Record<V2Constraint, { on: b
         const results: Verdict[] = [];
         if (ctx.cips.length > 0) {
           const own = ctx.schoolCips.get(school.collegeId);
-          results.push(own && own.size > 0 ? offersGroup(ctx.cips, own) : null);
+          results.push(own ? offersGroup(ctx.cips, own) : null);
         }
         if (fields.length > 0) results.push(school.fields.length ? fields.some((f) => school.fields.includes(f as never)) : null);
         if (results.includes(true)) return true;

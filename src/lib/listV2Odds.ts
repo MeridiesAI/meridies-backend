@@ -5,8 +5,9 @@
  *   ratio = a/(1-a) · e^(0.35·s + 0.35·g),  odds = ratio/(1+ratio), capped at 90 %
  *
  * a is the admit rate clamped to 1-99 % (so 0 % and 100 % work), s = (student SAT − school SAT middle) / 80 when both
- * are known and scores count, g = (student unweighted GPA − school GPA middle) / 0.2 only when the school's GPA middle is
- * 4.0 or lower AND its source marks it unweighted (the Common Data Set doesn't say, so nothing does yet: g is 0 today).
+ * are known and scores count, g = (student unweighted GPA − school GPA middle) / 0.2 when both are known and the school's
+ * GPA middle is 4.0 or lower (a higher middle is weighted or on another scale, so it is left out). Like v1, a middle the
+ * source doesn't mark as weighted or unweighted counts: Elvin decided 12/27 that GPA counts in v2 odds as it does in v1.
  * Unlike v1's `admit × e^(...)`, the odds ratio never passes 100 %, which also lifts low-number students at easy schools
  * (the review accepted that side effect; the golden personas check it before launch).
  *
@@ -38,8 +39,6 @@ export type OddsSchool = {
   admit: number | null;
   satMid: number | null;
   gpaMid: number | null;
-  /** True only when the GPA middle's source says it is unweighted. */
-  gpaMidUnweighted?: boolean;
 };
 
 const known = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
@@ -50,7 +49,7 @@ export function oddsV2(student: OddsStudent, school: OddsSchool, withScores: boo
   const a = Math.min(ODDS_V2.admitCeiling, Math.max(ODDS_V2.admitFloor, school.admit / 100));
   const s = withScores && known(student.sat) && known(school.satMid) && school.satMid > 0 ? (student.sat - school.satMid) / ODDS_V2.satStep : 0;
   const g =
-    known(student.gpaUnweighted) && known(school.gpaMid) && school.gpaMid > 0 && school.gpaMid <= ODDS_V2.gpaMidMax && school.gpaMidUnweighted === true
+    known(student.gpaUnweighted) && known(school.gpaMid) && school.gpaMid > 0 && school.gpaMid <= ODDS_V2.gpaMidMax
       ? (student.gpaUnweighted - school.gpaMid) / ODDS_V2.gpaStep
       : 0;
   const ratio = (a / (1 - a)) * Math.exp(ODDS_V2.coefficient * s + ODDS_V2.coefficient * g);

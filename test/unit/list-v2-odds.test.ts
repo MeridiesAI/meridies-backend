@@ -19,17 +19,17 @@ test("the odds ratio never passes the cap, and 0 % and 100 % admit rates work", 
 });
 
 test("the review's example: two steps below on SAT and GPA at an 80 % school is about 50 % (target)", () => {
-  const school = { admit: 80, satMid: 1200, gpaMid: 3.6, gpaMidUnweighted: true };
+  const school = { admit: 80, satMid: 1200, gpaMid: 3.6 };
   const odds = oddsV2(student(1040, 3.2), school, true)!;
   assert.ok(Math.abs(odds - 49.7) < 0.5, `${odds}`);
   assert.equal(fitV2(school, odds).fit, "target");
 });
 
-test("the GPA term counts only for an unweighted middle of 4.0 or lower", () => {
-  const base = oddsV2(student(null, 3.2), { admit: 50, satMid: null, gpaMid: 3.6 }, true);
-  assert.equal(base, 50, "not marked unweighted: no GPA term");
-  assert.equal(oddsV2(student(null, 3.2), { admit: 50, satMid: null, gpaMid: 4.3, gpaMidUnweighted: true }, true), 50, "over 4.0: no GPA term");
-  assert.ok(oddsV2(student(null, 3.2), { admit: 50, satMid: null, gpaMid: 3.6, gpaMidUnweighted: true }, true)! < 50);
+test("GPA counts like v1 for a middle of 4.0 or lower, so a test-optional student's GPA moves the odds", () => {
+  assert.ok(oddsV2(student(null, 3.2), { admit: 50, satMid: null, gpaMid: 3.6 }, true)! < 50, "below the middle: lower");
+  assert.ok(oddsV2(student(null, 3.9), { admit: 50, satMid: null, gpaMid: 3.6 }, false)! > 50, "test-optional, above the middle: higher");
+  assert.equal(oddsV2(student(null, 3.2), { admit: 50, satMid: null, gpaMid: 4.3 }, true), 50, "over 4.0 (weighted): no GPA term");
+  assert.equal(oddsV2(student(null, null), { admit: 50, satMid: null, gpaMid: 3.6 }, true), 50, "no student GPA: no GPA term");
 });
 
 test("a test-optional list leaves the SAT out", () => {

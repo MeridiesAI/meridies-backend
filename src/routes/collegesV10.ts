@@ -51,7 +51,7 @@ import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainPro
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { loadListV2 } from "../lib/listV2Load.js";
-import { loggedAttributes, SCORING_VERSION_V2, scoreV2, UNLOGGED_ATTRIBUTES, v2Values, v2Weights } from "../lib/listV2Score.js";
+import { loggedAttributes, SCORING_VERSION_V2, SCORING_VERSION_V2_PRIVATE, scoreV2, UNLOGGED_ATTRIBUTES, usesPrivateIncome, v2Values, v2Weights } from "../lib/listV2Score.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
@@ -1502,7 +1502,10 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       });
       picks = built.picks;
       relaxed = built.relaxed;
-      scoring = { version: SCORING_VERSION_V2, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
+      // The shown schools and their order still follow the full score, net cost included; when the student's private
+      // income range priced them, the rows say so and are kept out of learning (lib/listV2Score.ts).
+      const version = usesPrivateIncome(load.student) ? SCORING_VERSION_V2_PRIVATE : SCORING_VERSION_V2;
+      scoring = { version, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
       if (b.perTier === undefined) {
         const available = { reach: 0, target: 0, likely: 0 };
         for (const p of picks) available[p.fit]++;
@@ -1568,7 +1571,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
         b.criteria.aid in AID_FLOOR && !relaxed.includes("Financial aid")
           ? `Aid is read from the Meridies need-based rating (${AID_FLOOR[b.criteria.aid]} or higher).`
           : null,
-      distanceApplied: b.criteria.origin !== null,
+      // v2 can relax Region (the miles limit); then the distance no longer applies. v1 is unchanged.
+      distanceApplied: b.criteria.origin !== null && !(v2 && relaxed.includes("Region")),
       tiers: tiers.map((t) => ({ ...t, schools: t.schools.map((x) => ({ ...x, why: why.get(x.collegeId) ?? null })) })),
     };
   });

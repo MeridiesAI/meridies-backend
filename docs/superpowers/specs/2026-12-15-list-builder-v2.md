@@ -26,7 +26,7 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 7. **Net cost and GPA aren't guessed.**
    - Federal net price at a public college covers in-state students only. Confirmed in the NCES Average Institutional Net Price FAQ: "For public institutions, average net price is calculated only for students who paid the in-state or in-district tuition rate."
    - So for a public college outside the student's home state, Net cost is unknown and skipped. The form asks for the home state, in Location.
-   - The Common Data Set doesn't say whether a GPA is weighted. The GPA term is used only when the school's middle GPA is 4.0 or lower and the source marks it unweighted. Otherwise the GPA term is 0 and only the SAT term counts.
+   - The Common Data Set doesn't say whether a GPA is weighted. **Changed 2026-12-27 (Elvin): GPA counts as in v1.** The GPA term is used whenever the school's middle GPA is 4.0 or lower (a higher middle is weighted or on another scale and is left out), so a test-optional student's GPA still moves the odds.
 8. **Odds handle the edges.**
    - The admit rate is clamped to 1–99% before the odds ratio, so 0% and 100% work.
    - A school with no admit rate gets no odds. It is placed as a reach and labelled "no admit data", which is today's behavior.
@@ -65,7 +65,7 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Counselor notes format | A short note (≤ 500 characters) plus one tag, private to the practice |
 | Per-counselor learning threshold | 50 choices |
 | Embedding model | Keep gte-small until the personas say otherwise |
-| Whether students see reach/target/likely | **Still Elvin's call**; counselors see the labels either way |
+| Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
 
 ### Build order (replaces the original order)
 
@@ -327,6 +327,6 @@ Build the cheap-to-change-later pieces last: schema and odds first, then data, t
 - Default weights for universal versus taste parameters
 - Licensing or partnership for review data (Niche or similar)
 - Counselor school notes: format and where counselors enter them
-- Whether students see reach, target, likely labels or softer wording
+- ~~Whether students see reach, target, likely labels~~ Decided 2026-12-22: the counselor chooses (phase 3 switch)
 - Per-counselor learning threshold (number of choices)
 - Embedding model upgrade, decided by golden-set results

@@ -26,6 +26,17 @@ import { CORE_FEATURE_KEYS, MATCH_CONFIG, type CoreFeatureKey } from "./listCont
 import { UNIVERSAL_DEFAULT_WEIGHT, type FeatureValues, type FeatureWeights, type MatchScore, type TopOpportunity } from "./listMatch.js";
 
 export const SCORING_VERSION_V2 = "v2-official-2026-12";
+/**
+ * The version logged when the student's PRIVATE income range priced the schools (review of #269). Which schools were
+ * shown, and in what order, then depends on that range, so these rows are never used to learn weights: the learning
+ * pipeline must skip any version ending "+private". (The logged scores, weights and attributes leave net cost out
+ * either way.) Without a range, net cost is the school's published average and nothing private shaped the list.
+ */
+export const SCORING_VERSION_V2_PRIVATE = `${SCORING_VERSION_V2}+private`;
+
+/** True when the student's own income range (not the published average) priced the schools. */
+export const usesPrivateIncome = (student: Pick<V2Student, "incomeBand">): boolean =>
+  student.incomeBand != null && Object.prototype.hasOwnProperty.call(INCOME_BAND_KEYS, student.incomeBand);
 
 export const V2_PARAMS = ["net_cost", "graduation", "career_outcomes", "program_quality"] as const;
 export type V2Param = (typeof V2_PARAMS)[number];
@@ -61,8 +72,13 @@ export type V2School = {
   avgNetPrice: number | null;
   gradRate: number | null;
   retention: number | null;
-  /** Bachelor's programs by 4-digit CIP: degrees awarded and earnings. Empty when the school has no data. */
+  /**
+   * Bachelor's programs by 4-digit CIP: degrees awarded and earnings. The loader fills only the student's own groups;
+   * when `totalAwards` is absent this map is taken to hold every program (the total is summed from it).
+   */
   programs: ReadonlyMap<string, { awards: number | null; earnings: number | null }>;
+  /** The school's total bachelor's degrees awarded; null = no program data (unknown). Absent: sum `programs`. */
+  totalAwards?: number | null;
   core: FeatureValues;
 };
 
@@ -111,10 +127,11 @@ function earningsOf(student: V2Student, s: V2School): number | null {
 }
 
 function qualityOf(student: V2Student, s: V2School): number | null {
-  if (s.programs.size === 0 || !student.majors.some((m) => m.length)) return null;
+  if (!student.majors.some((m) => m.length)) return null;
   let total = 0;
-  for (const p of s.programs.values()) if (known(p.awards)) total += p.awards;
-  if (total <= 0) return null;
+  if (s.totalAwards !== undefined) total = s.totalAwards ?? 0;
+  else for (const p of s.programs.values()) if (known(p.awards)) total += p.awards;
+  if (!(total > 0)) return null;
   let best = 0;
   student.majors.slice(0, MAJOR_RANK_WEIGHT.length).forEach((cips, i) => {
     let awards = 0;
