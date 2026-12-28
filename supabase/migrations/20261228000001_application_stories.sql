@@ -63,3 +63,11 @@ alter table public.story_feedback   enable row level security;
 
 revoke all on public.story_profiles, public.story_access, public.story_agreements, public.story_opens, public.story_feedback
   from anon, authenticated;
+
+-- The restrictive approval gate every public table carries (scripts/migrations/problems.sql). Only the service role
+-- reaches these tables, so it changes nothing today; it keeps a future grant from leaking to pending or parent logins.
+select private.attach_approval_gate('public.story_profiles');
+select private.attach_approval_gate('public.story_access');
+select private.attach_approval_gate('public.story_agreements');
+select private.attach_approval_gate('public.story_opens');
+select private.attach_approval_gate('public.story_feedback');
