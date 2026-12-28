@@ -133,6 +133,12 @@ export const MATCH_CONFIG = {
   opportunityShare: 0.5,
   /** A college's opportunity score counts only its K best-matching opportunities. */
   topK: 3,
+  /**
+   * List builder v2: the thin-data pull toward 0.5, as if parameters of total weight k were known at 0.5 (k = 2 is four
+   * default-weight (0.5) parameters) (spec must-fix 3):
+   * score = (Σ w·v + k·0.5) / (Σ w + k), so one perfect parameter can't beat ten good ones.
+   */
+  shrinkK: 2,
 } as const;
 
 /** For the later learning step: when learned weights may replace the priors, and how far. */

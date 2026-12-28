@@ -300,7 +300,7 @@ export function milesBetween(a: { lat: number; lng: number }, b: { lat: number; 
 }
 
 /** Share of undergraduates above which a campus does not count as diverse. */
-const DIVERSE_MAX = 45;
+export const DIVERSE_MAX = 45;
 /** Meridies need-based rating floors for each aid answer. */
 export const AID_FLOOR: Record<string, number> = { Lenient: 5, Limited: 8 };
 
@@ -364,6 +364,10 @@ export type ListPick = {
   fit: Fit;
   /** List-match scores (lib/listMatch.ts), only when buildList was given match data (LIST_MATCH_ENABLED). */
   match?: MatchScore;
+  /** List builder v2 only (lib/listV2.ts): the school publishes no admit rate, so it is a reach labelled so. */
+  noAdmitData?: boolean;
+  /** List builder v2 only: dealbreakers this school was kept for because its data is unknown. */
+  notVerified?: string[];
 };
 
 /**
@@ -425,6 +429,9 @@ export function listPickDto(p: ListPick) {
     testPolicy: p.school.testPolicy,
     regularDeadline: p.school.regularDeadline,
     fit: p.fit,
+    // List builder v2 only, so a v1 answer is exactly what it was.
+    ...(p.noAdmitData !== undefined ? { oddsLabel: p.noAdmitData ? "no admit data" : null } : {}),
+    ...(p.notVerified !== undefined ? { notVerified: p.notVerified } : {}),
     ...(p.match
       ? {
           matchScore: p.match.matchScore,
