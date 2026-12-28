@@ -19,6 +19,8 @@ test("never-included data is not on the allowlist", () => {
   for (const banned of ["student_learning_support", "learning_support", "need_level", "student_private_notes", "student_status_overrides", "red_flags", "guardians",
     // List builder v2 (20261222000002/3): the income range and support services, and a practice's college notes.
     "student_list_private_answers", "income_band", "support_services", "college_counselor_notes",
+    // Application stories (20261228000001): never read by AI.
+    "story_profiles", "story_access", "story_agreements", "story_opens", "story_feedback",
     "address", "birthday", "gender", "contact_email", "phone", "email", '"profile"']) {
     assert.ok(!all.includes(banned), `${banned} must not be on the allowlist`);
   }

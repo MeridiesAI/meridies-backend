@@ -150,6 +150,11 @@ const envSchema = z.object({
   // Meridies Match lead sync (routes/matchSync.ts). Match presents this as a
   // bearer token; unset, the /match routes return 503.
   MATCH_SYNC_SECRET: blankIsUnset(z.string().min(32, "MATCH_SYNC_SECRET must be at least 32 characters").optional()),
+  // Application stories (routes/stories.ts). Match presents STORIES_SYNC_SECRET (the same value as Match's) on
+  // POST /stories/sync; unset, that route returns 503. STORIES_TEAM_EMAILS: the Meridies team members (comma-separated
+  // logins) who may switch consultants on; unset, nobody can.
+  STORIES_SYNC_SECRET: blankIsUnset(z.string().min(32, "STORIES_SYNC_SECRET must be at least 32 characters").optional()),
+  STORIES_TEAM_EMAILS: blankIsUnset(z.string().max(2000).optional()),
   SWEEP_INTERVAL_MINUTES: blankIsUnset(z.coerce.number().int().min(5).max(1440).optional()),
 
   // Delivery webhooks (routes/webhooks.ts). RESEND_WEBHOOK_SECRET is the
