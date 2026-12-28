@@ -23,14 +23,15 @@ const enabled = (await call(owner.token, "GET", "/health")).body && process.env.
 
 // list_v2_programs (20261227000001): one call for every candidate's bachelor's programs. Runs with the switch off too.
 {
-  const college = sql(`select id from public.colleges order by id limit 1`);
-  const other = sql(`select id from public.colleges order by id offset 1 limit 1`);
-  sql(`insert into public.college_fields_of_study (college_id, cip_code, title, credential_level, awards, earnings_4yr, source_verified_at)
+  // Two catalog schools with no program rows at all, so no other suite's data is touched (suites run in parallel).
+  const bare = `select id from public.colleges c where not exists (select 1 from public.college_fields_of_study f where f.college_id = c.id) order by id desc`;
+  const college = await sql(`${bare} limit 1`);
+  const other = await sql(`${bare} offset 1 limit 1`);
+  await sql(`insert into public.college_fields_of_study (college_id, cip_code, title, credential_level, awards, earnings_4yr, source_verified_at)
        values ('${college}', '1107', 'Computer Science', 3, 120, 90000, now()), ('${college}', '5007', 'Art', 3, 30, null, now()),
               ('${college}', '1107', 'Computer Science (associate)', 2, 500, null, now())
        on conflict (college_id, cip_code, credential_level) do nothing`);
-  sql(`delete from public.college_fields_of_study where college_id = '${other}' and credential_level = 3`);
-  const total = Number(sql(`select coalesce(sum(awards), 0) from public.college_fields_of_study where college_id = '${college}' and credential_level = 3`));
+  const total = Number(await sql(`select coalesce(sum(awards), 0) from public.college_fields_of_study where college_id = '${college}' and credential_level = 3`));
   const r = await rest(owner.token, "POST", "/rest/v1/rpc/list_v2_programs", { p_college_ids: [college, other], p_cips: ["1107"] });
   const rows = Array.isArray(r.body) ? r.body : [];
   const mine = rows.find((x) => x.college_id === college);

@@ -3760,7 +3760,7 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   attributes **without `net_cost`** (`UNLOGGED_ATTRIBUTES`), and `assertNoSensitive` runs on every row. **Which
   schools were shown, and their order, still follow the full score**, so when the student's own range priced them
   (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (`"v2-official-2026-12+private"`): **learning must
-  skip every version ending `+private`** (review of #269: the shown set and positions across runs could otherwise hint
+  skip every version ending `+private`** (`isLearnableScoringVersion`) (review of #269: the shown set and positions across runs could otherwise hint
   at the range). The residual signal is readable only with service-role access, which can read the range itself. Written
   reasons that mention income or a support need are dropped (`reasonMentionsSensitive` in `explainPicks`, v1 too).
 - **Load:** one Build reads college_stats in parts of 100 ids (the gateway answers 414 past 8 KB of address), the

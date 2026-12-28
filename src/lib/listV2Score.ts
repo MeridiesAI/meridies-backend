@@ -34,6 +34,9 @@ export const SCORING_VERSION_V2 = "v2-official-2026-12";
  */
 export const SCORING_VERSION_V2_PRIVATE = `${SCORING_VERSION_V2}+private`;
 
+/** Whether learning may use an impression row of this scoring version: never one priced by a private income range. */
+export const isLearnableScoringVersion = (version: string | null | undefined): boolean => !!version && !version.endsWith("+private");
+
 /** True when the student's own income range (not the published average) priced the schools. */
 export const usesPrivateIncome = (student: Pick<V2Student, "incomeBand">): boolean =>
   student.incomeBand != null && Object.prototype.hasOwnProperty.call(INCOME_BAND_KEYS, student.incomeBand);

@@ -12,6 +12,7 @@ import {
   SCORING_VERSION_V2,
   SCORING_VERSION_V2_PRIVATE,
   usesPrivateIncome,
+  isLearnableScoringVersion,
   v2Values,
   v2Weights,
   type V2School,
@@ -140,4 +141,7 @@ test("a run priced by the student's private income range is logged under a versi
   assert.equal(usesPrivateIncome({ incomeBand: "toString" }), false);
   assert.ok(SCORING_VERSION_V2_PRIVATE.endsWith("+private") && SCORING_VERSION_V2_PRIVATE.startsWith(SCORING_VERSION_V2));
   assert.ok(SCORING_VERSION_V2_PRIVATE.length <= 40, "fits the scoring_version check");
+  assert.equal(isLearnableScoringVersion(SCORING_VERSION_V2), true);
+  assert.equal(isLearnableScoringVersion(SCORING_VERSION_V2_PRIVATE), false);
+  assert.equal(isLearnableScoringVersion(null), false);
 });
