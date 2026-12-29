@@ -30,3 +30,42 @@ test("the signed copy carries the name, the consent sentence and its own hash", 
   assert.ok(document.includes(TERMS_CONSENT_SENTENCE));
   assert.equal(sha256, createHash("sha256").update(document, "utf8").digest("hex"));
 });
+
+// --- legal/1.1 (the text on meridiesai.com from 2027-01-01) ---------------------------------------------------
+
+import { readFile } from "node:fs/promises";
+
+const sha = async (version: string, part: string) =>
+  createHash("sha256").update(await readFile(new URL(`../../legal/${version}/${part}.md`, import.meta.url))).digest("hex");
+
+test("new signatures are for version 1.1 unless TERMS_VERSION says otherwise", () => {
+  assert.equal(env.TERMS_VERSION, process.env.TERMS_VERSION?.trim() || "1.1");
+});
+
+test("legal/1.0 is exactly what earlier signers signed: never edited", async () => {
+  const pinned: Record<string, string> = {
+    "privacy": "c2732b97d1cb5d791da3692c39c929f16b0107a4961f1a6031db8258423984cb",
+    "student-data-addendum": "192081b2b73b8c43225a8b5558843479cb1e62822cd188d05ea264f5f25a23bd",
+    "terms": "33f4e9dd0bf5cd9caf68c22dddd50f24bfeb3ea752cb3ecef7afb412c1298dfd",
+  };
+  for (const [part, hash] of Object.entries(pinned)) assert.equal(await sha("1.0", part), hash, `legal/1.0/${part}.md changed`);
+});
+
+test("1.1 has all three documents and differs from 1.0", async () => {
+  const [old, now] = await Promise.all([termsText("1.0"), termsText("1.1")]);
+  assert.ok(old && now);
+  for (const heading of ["# Terms of Service", "# Student Data Addendum", "# Privacy Policy"]) assert.ok(now.includes(heading), heading);
+  assert.notEqual(now, old);
+  assert.ok(now.includes("Effective January 1, 2027"));
+});
+
+test("a signature made now records 1.1 and its own text; an old 1.0 copy is untouched by it", async () => {
+  const input = { signerName: "Jordan Lee", signerEmail: "j@example.com", userId: "u1", signedAt: "2027-01-02T00:00:00.000Z" };
+  const old = signedDocument({ ...input, text: (await termsText("1.0"))!, version: "1.0" });
+  const now = signedDocument({ ...input, text: (await termsText("1.1"))!, version: "1.1" });
+  assert.ok(now.document.includes("Terms version: 1.1"));
+  assert.ok(old.document.includes("Terms version: 1.0"));
+  assert.notEqual(now.sha256, old.sha256);
+  // Building the new one doesn't change the old one: signing the same inputs for 1.0 again gives the same hash.
+  assert.equal(signedDocument({ ...input, text: (await termsText("1.0"))!, version: "1.0" }).sha256, old.sha256);
+});
