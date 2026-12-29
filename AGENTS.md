@@ -3816,14 +3816,14 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
-## List builder v2: the 17 parameters (`20261229600001`)
+## List builder v2: the 17 parameters (`20261229600001`, `20261229600002`)
 
 Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
-(2026-12-28 rows). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
+(2026-12-28 rows, all marked "proposed by builder, awaiting Elvin" until he confirms them). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
 
 - **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
   most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
-  A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features plus the CDS
+  A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features except `preprofessional`, plus the CDS
   PR's `pct_need_met`, `merit_share`, `merit_avg_award`, the official-data PR's `athletics_division`, `campus_safety`,
   `airport_access`, and keys nothing fills yet: `major_switching`, `employment_rate`, `housing_guarantee`,
   `support_<service>`). **A new ingest key must match a factor here to be scored.** Unknown is skipped, never 0;
@@ -3839,8 +3839,11 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   range or the support picks shaped the list. The parameter key is **`support`**, never `support_services` (that is a
   sensitive answer name the privacy guard refuses). Logged weights drop `net_cost` and `support`; logged attributes drop
   `net_price` and `support_programs` (`UNLOGGED_ATTRIBUTES`).
-- **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every attribute key from
-  `college_feature_values` with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
+- **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every key in
+  `V2_ATTRIBUTE_KEYS` (`PARAM_FEATURE_KEYS` + `CORE_FEATURE_KEYS`: the card path needs every core key, review of #278)
+  from `college_feature_values` in ONE `list_v2_feature_rows` call per 2,000 colleges (`20261229600002`: raw per-source
+  rows, null values left out, precedence still in code; before it, PGRST202 -> the plain selects, about 50 requests a
+  run), with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
   per college and key, precedence by `pickFeature`; a student's own run sees no notes); `student_faculty_ratio` from
   college_stats; v1's loader with `{ features: false, opportunityPick: "weighted", extraInterest }` (v1 calls it with no
   options and is unchanged).
@@ -3851,7 +3854,11 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   most similar active programs (`opportunityRawWeighted`); the form's free text joins the interest paragraph.
 - **Response**: a v2 answer from a form adds `form: { uniformAnswers }` (v1 unchanged).
 - Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
-  the evals' form personas and checks.
+  the evals' form personas and checks; `test/integration/list-v2.test.mjs` checks `list_v2_feature_rows`.
+- **Merging with the learning PR (#273)**: both edit the v2 branch of POST /colleges/list-builder and `listV2Score.ts`.
+  Proposed order: this PR first; then #273 calls `planV2Scoring` and learns only from `v2-cards-` rows (or fits
+  `v2-form-` rows separately): their weights are keyed differently (card features vs the 17 parameters) and e.g.
+  `graduation` / `program_quality` are computed differently on the two paths, so one regression over both mixes meanings.
 
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 
@@ -3873,7 +3880,10 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   approved counselor with `list_match_v2`, a firm, and 8 fake students (academics, majors, home state, ordinary and
   private list answers). For production a PERSON runs `node scripts/seed/list-v2-students.mjs --print-sql
   --counselor-id <test counselor id>`, reviews the one-transaction SQL and runs it in the SQL editor (passwordless
-  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production.
+  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production. The raw
+  `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
+  Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
+- The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
 
 ## Anthropic / AI rules
 

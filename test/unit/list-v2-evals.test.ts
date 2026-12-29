@@ -133,6 +133,9 @@ test("the seed script's SQL: 8 fake students, @test.local only, refuses a non-uu
   assert.equal(sql.match(/@test\.local'/g)?.length, 8);
   assert.match(sql, /^begin;$/m);
   assert.match(sql, /^commit;$/m);
+  // Auth can fail to read users whose token columns are NULL, so the prod SQL sets them to ''.
+  assert.match(sql, /confirmation_token, recovery_token, email_change_token_new, email_change\)/);
+  assert.match(sql, /now\(\), now\(\), '', '', '', ''\n/);
   assert.throws(() => seed.studentsSql("x'; drop table profiles; --", "abc123"));
   assert.match(seed.cleanupSql(), /like 'list-v2-seed-%@test\.local'/);
 });
