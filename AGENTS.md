@@ -3855,10 +3855,16 @@ Spec section "Parameters and attributes", with the review's defaults; every open
 - **Response**: a v2 answer from a form adds `form: { uniformAnswers }` (v1 unchanged).
 - Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
   the evals' form personas and checks; `test/integration/list-v2.test.mjs` checks `list_v2_feature_rows`.
-- **Merging with the learning PR (#273)**: both edit the v2 branch of POST /colleges/list-builder and `listV2Score.ts`.
-  Proposed order: this PR first; then #273 calls `planV2Scoring` and learns only from `v2-cards-` rows (or fits
-  `v2-form-` rows separately): their weights are keyed differently (card features vs the 17 parameters) and e.g.
-  `graduation` / `program_quality` are computed differently on the two paths, so one regression over both mixes meanings.
+- **Migration order**: the production migration workflow (no `--include-all`) refuses a file that sorts before the
+  newest applied one. This PR's `20261229600001`-`02` sort after every other open v2 PR's (#277 `…000001`, #276
+  `…100001`, #275 `…300001`, #273 `…500001`), so apply them LAST; if this PR has to go first, rename the still-waiting
+  files of those PRs to timestamps after `20261229600002` before they merge. Never `migration repair`.
+- **Merging with the learning PR (#273)**: both edit the v2 branch of POST /colleges/list-builder and `listV2Score.ts`,
+  so expect a conflict. Whichever goes second resolves it: #273's learning must call `planV2Scoring` and learn only from
+  `v2-cards-` rows (or fit `v2-form-` rows separately): their weights are keyed differently (card features vs the 17
+  parameters) and e.g. `graduation` / `program_quality` are computed differently on the two paths, so one regression
+  over both mixes meanings. Proposed: #273 first (its migration sorts first), then this PR, rebased on it, restricting
+  the learning to `v2-cards-` rows in the same PR.
 
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 

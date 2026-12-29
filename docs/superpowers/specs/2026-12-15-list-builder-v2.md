@@ -85,7 +85,7 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Counselor notes in scoring | Read as the caller: the practice's notes count for its counselors; a student's own run sees none (proposed by builder 2026-12-28, awaiting Elvin) |
 | Form dealbreakers | `formAnswersToPreferences` marks them (net cost with `budgetMax`, majors, location, setting) but they aren't applied to the list yet: phase 3 wires them with the form (budget stays an expected fail in the evals) (proposed by builder 2026-12-28, awaiting Elvin) |
 | Attribute read | One `list_v2_feature_rows` call per run (`20261229600002`) returns every source's row; which one counts is still decided in code (`pickFeature`). Every core (card-sort) key is read too. Before the migration, the plain selects (proposed by builder 2026-12-28, awaiting Elvin) |
-| Merge order with the learning PR (#273) | This PR (#278) first; #273 then uses `planV2Scoring` and learns only from `v2-cards-` rows, or fits `v2-form-` rows separately (different weight keys, different meanings) (proposed by builder 2026-12-28, awaiting Elvin) |
+| Merge order with the learning PR (#273) | #273 first (its migration `20261229500001` sorts before this PR's `20261229600001`-`02`, and production refuses out-of-order files), then #278 rebased on it, restricting the learning to `v2-cards-` rows (or fitting `v2-form-` rows separately) and calling `planV2Scoring`: the two paths' weights have different keys and meanings. #278's migrations apply after every other open v2 PR's (proposed by builder 2026-12-28, awaiting Elvin) |
 
 ### Build order (replaces the original order)
 
