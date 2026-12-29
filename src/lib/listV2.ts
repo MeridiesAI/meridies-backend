@@ -6,7 +6,8 @@
  *      `notVerified` (never removed for unknown data). Majors pass only on the same 4-digit CIP group
  *      (lib/cipMatch.ts); a major that maps to no group keeps v1's field test.
  *   2. When nothing passes, constraints are relaxed in RELAX_ORDER_V2: preferences first, then Majors, then Region
- *      (the miles limit, never relaxed in v1). Budget (phase 3) will go last.
+ *      (the miles limit, never relaxed in v1, and the form's Location dealbreaker), then Budget (the form's Net cost
+ *      dealbreaker) last. `applyFormDealbreakers` turns the form's dealbreakers into criteria and context.
  *   3. Odds (lib/listV2Odds.ts) decide the band; no school is removed or moved for its score.
  *   4. Scores (lib/listV2Score.ts) order each band; schools without one keep the odds order after the rest.
  *   5. `bandCounts` gives how many of each band to show: 4 reach, 5 target, 4 likely, a short band topped up from
@@ -30,9 +31,10 @@ import { offersGroup } from "./cipMatch.js";
 import { rankWithinBands, type MatchScore } from "./listMatch.js";
 import { fitV2, oddsV2 } from "./listV2Odds.js";
 
-export type V2Constraint = "Diversity" | "Financial aid" | "Location type" | "School size" | "Test optional" | "Learning support" | "Majors" | "Region";
+export type V2Constraint = "Diversity" | "Financial aid" | "Location type" | "School size" | "Test optional" | "Learning support" | "Majors" | "Region" | "Budget";
 
-export const RELAX_ORDER_V2: readonly V2Constraint[] = ["Diversity", "Financial aid", "Location type", "School size", "Test optional", "Learning support", "Majors", "Region"];
+/** The review's relax order: preferences first, then Majors, Region just before Budget, Budget last. */
+export const RELAX_ORDER_V2: readonly V2Constraint[] = ["Diversity", "Financial aid", "Location type", "School size", "Test optional", "Learning support", "Majors", "Region", "Budget"];
 
 /** true pass, false fail, null unknown. */
 type Verdict = boolean | null;
@@ -47,6 +49,13 @@ export type V2Context = {
    * program data, so an empty set fails the Majors test; absent means no data (unknown).
    */
   schoolCips: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * The form's Net cost dealbreaker (phase 3): the student's ceiling and the net price that applies to them at a school
+   * (lib/listV2Score.ts netPriceFor; null = unknown, so "not verified"). Absent = no budget dealbreaker.
+   */
+  budget?: { max: number; priceOf: (collegeId: string) => number | null };
+  /** The form's Location dealbreaker: the regions (Census) and states picked. A school passes in one; unknown state = not verified. */
+  places?: readonly string[];
 };
 
 type Candidate = { school: ListSchool; miles: number | null };
@@ -85,8 +94,64 @@ function verdicts(c: ListCriteria, ctx: V2Context): Record<V2Constraint, { on: b
     },
     "Financial aid": { on: c.aid in AID_FLOOR, test: ({ school }) => (school.needRating == null ? null : school.needRating >= AID_FLOOR[c.aid]!) },
     Diversity: { on: c.diversity === "Yes", test: ({ school }) => (school.largestGroupPct == null ? null : school.largestGroupPct <= DIVERSE_MAX) },
-    Region: { on: c.origin !== null, test: ({ miles }) => (miles == null ? null : miles <= c.miles) },
+    // The miles limit (the request's origin) and the form's Location dealbreaker (places) are one constraint, Region.
+    Region: {
+      on: c.origin !== null || (ctx.places?.length ?? 0) > 0,
+      test: ({ school, miles }) => {
+        const results: Verdict[] = [];
+        if (c.origin !== null) results.push(miles == null ? null : miles <= c.miles);
+        if (ctx.places?.length) results.push(school.state ? inPlaces(school.state, ctx.places) : null);
+        if (results.includes(false)) return false;
+        return results.includes(null) ? null : true;
+      },
+    },
+    Budget: {
+      on: ctx.budget != null,
+      test: ({ school }) => {
+        const price = ctx.budget!.priceOf(school.collegeId);
+        return price == null ? null : price <= ctx.budget!.max;
+      },
+    },
   };
+}
+
+/** US Census regions by state (DC in the South), for the form's Location dealbreaker. */
+const REGION_OF: Readonly<Record<string, string>> = Object.fromEntries([
+  ...["CT", "ME", "MA", "NH", "RI", "VT", "NJ", "NY", "PA"].map((x) => [x, "northeast"]),
+  ...["IL", "IN", "MI", "OH", "WI", "IA", "KS", "MN", "MO", "NE", "ND", "SD"].map((x) => [x, "midwest"]),
+  ...["DE", "DC", "FL", "GA", "MD", "NC", "SC", "VA", "WV", "AL", "KY", "MS", "TN", "AR", "LA", "OK", "TX"].map((x) => [x, "south"]),
+  ...["AZ", "CO", "ID", "MT", "NV", "NM", "UT", "WY", "AK", "CA", "HI", "OR", "WA"].map((x) => [x, "west"]),
+]);
+/** True when a school's state is one of the places, or in one of the picked regions. */
+export const inPlaces = (state: string, places: readonly string[]) => places.includes(state) || (REGION_OF[state] != null && places.includes(REGION_OF[state]!));
+
+/** The form's setting keys as the list builder's location types. */
+const SETTING_LABEL: Readonly<Record<string, string>> = { big_city: "Major city", small_city: "Small city", suburb: "Suburban", college_town: "College town", rural: "Rural" };
+
+/**
+ * The form's dealbreakers applied to one Build College Lists request (phase 3; spec "Student form", Dealbreaker column).
+ * The request's own criteria always win; the form fills only what the request leaves open:
+ *   Majors    the form's ranked majors, when the request has none and the student marked Program availability a dealbreaker
+ *   Setting   the form's settings, when the request has none and Setting is a dealbreaker (not all five picked)
+ *   Test optional / Diversity  the form's yes, when the request says nothing (the existing list criteria, back after review)
+ *   Location  the places picked, when Location is a dealbreaker (joins Region)
+ *   Budget    the ceiling, when Net cost is a dealbreaker with a budget (relaxed last)
+ * Pure. Without form answers the criteria come back unchanged and nothing is added.
+ */
+export function applyFormDealbreakers(
+  c: ListCriteria,
+  form: { majors?: readonly string[]; settings?: readonly string[]; testOptional?: boolean; diversity?: boolean } | null,
+  prefs: { params: Record<string, { dealbreaker: boolean }>; budgetMax: number | null; places: readonly string[] } | null
+): { criteria: ListCriteria; budgetMax: number | null; places: string[] } {
+  if (!form || !prefs) return { criteria: c, budgetMax: null, places: [] };
+  const out: ListCriteria = { ...c };
+  if (!c.majors.length && prefs.params.program_availability?.dealbreaker && form.majors?.length) out.majors = [...form.majors].slice(0, 3);
+  const settings = (form.settings ?? []).map((k) => SETTING_LABEL[k]).filter((x): x is string => !!x);
+  if (!c.settings.length && prefs.params.setting?.dealbreaker && settings.length > 0 && settings.length < 5) out.settings = settings as ListCriteria["settings"];
+  if (c.testOptional == null && form.testOptional === true) out.testOptional = "Yes";
+  if (c.diversity === "No preference" && form.diversity === true) out.diversity = "Yes";
+  const places = prefs.params.location?.dealbreaker ? [...prefs.places] : [];
+  return { criteria: out, budgetMax: prefs.budgetMax, places };
 }
 
 export const BAND_QUOTA: Readonly<Record<Fit, number>> = { reach: 4, target: 5, likely: 4 };

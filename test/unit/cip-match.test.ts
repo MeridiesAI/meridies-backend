@@ -61,3 +61,23 @@ test("review of #269: one shared word is not a match, slashes map each part, com
   assert.deepEqual(majorToCips("Animal Health Technology"), majorToCips("Animal Health Technology"), "stable");
   assert.deepEqual(majorToCips("Underwater Basket Weaving"), []);
 });
+
+test("broad majors map to the whole 2-digit family (review follow-up 1)", async () => {
+  const { covers, offersGroup, majorCredit, trackOf } = await import("../../src/lib/cipMatch.js");
+  assert.deepEqual(majorToCips("Engineering"), ["14"]);
+  assert.deepEqual(majorToCips("engineering"), ["14"]);
+  assert.deepEqual(majorToCips("Social Sciences"), ["45"]);
+  assert.deepEqual(majorToCips("Visual and Performing Arts"), ["50"]);
+  // A specific major stays one group; a nickname still wins over a family name.
+  assert.deepEqual(majorToCips("Mechanical Engineering"), ["1419"]);
+  assert.deepEqual(majorToCips("Psychology"), ["4201"]);
+  // A school with any engineering group covers "Engineering"; a lone family code never covers a different family.
+  assert.equal(covers(new Set(["1409"]), "14"), true);
+  assert.equal(covers(new Set(["2601"]), "14"), false);
+  assert.equal(offersGroup(["14"], new Set(["1419"])), true);
+  assert.equal(offersGroup(["1419"], new Set(["1409"])), false);
+  assert.equal(majorCredit(["14"], new Set(["1407"])), 1);
+  assert.equal(majorCredit(["1419"], new Set(["1407"])), 0.4);
+  assert.equal(trackOf("Pre-Med")?.key, "pre_med");
+  assert.equal(trackOf("Biology"), null);
+});

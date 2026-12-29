@@ -50,6 +50,10 @@ check("the card says Skipped", building.body.find?.((b) => b.id === inviteId)?.p
 
 const done = await call(s.token, "PATCH", "/auth/me", { profile: { intakeAnswers: { gpa: "3.8" } } });
 check("student fills the profile later", done.status === 200);
+const stray = await call(s.token, "GET", "/me/setup");
+check("one stray answer leaves the To-Do open", stray.body.steps?.some((x) => x.key === "profile"), JSON.stringify(stray.body));
+const core = await call(s.token, "PATCH", "/auth/me", { profile: { intakeAnswers: { gpa: "3.8", gpaType: "unweighted", rigorCount: "3", testStatus: "planned", activityCount: "4", majorCertainty: "open" } } });
+check("student answers the core questions", core.status === 200);
 const todoAfter = await call(s.token, "GET", "/me/setup");
 check("the To-Do item clears itself", !todoAfter.body.steps?.some((x) => x.key === "profile"), JSON.stringify(todoAfter.body));
 building = await call(c.token, "GET", "/invites/building");

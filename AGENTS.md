@@ -126,6 +126,7 @@ src/
 │   ├── polygonEstimate.ts # Estimate with AI: the scoring prompt (anchored to the admitted-student polygon's scale), the schema, cleanEstimate (pure)
 │   ├── resume.ts          # resume builder: the older bullet drafting prompt and the checks on its answer
 │   ├── collegeAccessibility.ts # Accessibility & Support: the shared record, a practice's override on top, the 180-day stale rule, the research job (every field quote-checked, sourced; never the IPEDS percent)
+│   ├── ingest/ipedsCompletions.ts # IPEDS Completions (C<year>_A): bachelor's degrees per 6-digit CIP into college_completions (list builder v2)
 │   ├── ingest/ipedsAccessibility.ts # the IPEDS percent registered with disability services: CSV, row reading, the insert/update plan (the variable name is an argument, never guessed)
 │   ├── resumeImport.ts    # resume import: an existing resume's lines sorted into the builder's document; every value must be a piece of the resume's own text, lines left out come back as unplaced
 │   ├── resumeDoc.ts       # resume builder v2: the 8-format document schema (strict, 60000 bytes) and Polish (prompt, schema, the number guard)
@@ -165,6 +166,7 @@ src/
 │   ├── studentListFit.ts   # the Reach / Target / Safety tag on a school a student added from Build College Lists (server-computed)
 │   ├── listLearning.ts    # list-builder learning: what Build College Lists showed and what was added/removed/recommended (service role, never awaited)
 │   ├── listContract.ts    # the list-match contract: core features, opportunity categories, card -> feature map, match and learning numbers (definitions only)
+│   ├── listLearnedWeights.ts # list builder v2 learning: samples, logistic fit, guards, the offline job's store, the read path (LIST_LEARNED_WEIGHTS)
 │   ├── listMatch.ts       # list matching (LIST_MATCH_ENABLED): student weights, core/opportunity/final scores, order inside a band, the explain check (pure)
 │   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC; the per-counselor v2 switch
 │   ├── featurePrecedence.ts # list builder v2: which source's value a college attribute takes (official > counselor note > licensed > scraped) (pure)
@@ -173,7 +175,14 @@ src/
 │   ├── cipCodes.ts, cipMatch.ts # list builder v2: NCES CIP 2020 4-digit groups (generated) and a typed major to groups (pure)
 │   ├── listV2Score.ts     # list builder v2: official parameters, the thin-data-safe score, percentile blend, what is logged (pure)
 │   ├── listV2.ts          # list builder v2: dealbreakers with unknown kept, relax order with Region, bands, quotas (pure)
-│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs in one list_v2_programs call) on top of v1's loader
+│   ├── listV2Load.ts      # list builder v2: its reads (answers + form as the caller, stats, programs in one list_v2_programs call, attributes with counselor notes) on top of v1's loader
+│   ├── listV2Params.ts    # list builder v2: the 17 parameters, attributes, types, defaults, CIP credit, attribute-type scoring (pure)
+│   ├── listV2Form.ts      # list builder v2: the form answers' type and formAnswersToPreferences (weights, targets, slack, top 3, uniform) (pure)
+│   ├── listV2Plan.ts      # list builder v2: the scoring wiring the route and the evals share (form path / card path, what is logged, the version)
+│   ├── listV2Labels.ts    # list builder v2: may this student see reach/target/likely (their counselor's switch); one unlabelled list when not
+│   ├── majorSearch.ts     # list builder v2: major search (tracks, synonyms, CIP families and groups) for the form (pure)
+│   ├── cip6Titles.ts, cip6.ts # list builder v2: every 6-digit CIP 2020 program (generated) and its lookup/search (pure)
+│   ├── listV2Completions.ts # list builder v2: 6-digit bachelor's programs per school (IPEDS Completions) in one list_v2_completions call; not wired in yet
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -236,6 +245,7 @@ src/
 │   ├── pipeline.ts        # /pipeline     Contact Pipeline + Payment Tracker
 │   ├── pipelineActivity.ts # /pipeline    contact timeline + follow-ups
 │   ├── collegeAccessibility.ts # /colleges/:id/accessibility (+ /research, /override)   disability services and learning support for a college
+│   ├── listForm.ts        # /students/:id/list-form (+ /private), /colleges/majors/search, /colleges/list-builder/settings, /colleges/:id/counselor-note   list builder v2's form and counselor pieces
 │   ├── learningSupport.ts # /students/:id/learning-support   a student's PRIVATE learning-support note: the student's own Consultant only
 │   ├── resume.ts          # /resume       the resume the student and their Consultant share: save, read, Polish, Import, draft bullets
 │   ├── pipelineSequences.ts # /pipeline   email sequences and enrollments
@@ -625,6 +635,11 @@ forget it.
   from the client UPDATE grant so days-in-stage can't be backdated. A
   stage's lifecycle group (Prospect, Lead, Client, Current) lives on the stage,
   never on the contact. No student reads any of it.
+- **A drag on the pipeline moves one card.** `PUT /pipeline/layout` takes the changed columns plus `moved`, the card
+  that was dragged (`move_pipeline_card`, `20261229700001`): only that card may change stage, and the others are
+  reordered only while they are still in the stage they are listed under, so a board opened before a teammate's move
+  can't undo it. Without `moved` (an older app, AxIS) or before the migration, `apply_pipeline_layout` writes every
+  listed card as before.
 - **Payment Tracker balances are derived, never stored.** `pipeline_packages`,
   `pipeline_invoices` and `pipeline_payments` hold integer cents and nothing
   else; there is deliberately no balance or status column. `lib/payments.ts`
@@ -3517,6 +3532,17 @@ conditional `scheduled -> queued` update before it is sent, so overlapping
 runs can't send it twice; one inside its counselor's quiet hours is moved to
 the next window. There is no in-process interval for this one.
 
+**Quiet hours never throw.** `accountability_settings.timezone` is free text (the
+app offers the browser's zone list, and the table takes any string), and this
+dispatcher and the student reminders read it inside one loop over every
+practice's rows. `inQuietHours` and `nextSendWindow` read the zone through
+`quietHoursZone` (lib/accountability.ts): the saved zone when this server's Intl
+knows it, else America/New_York, so one counselor's unreadable zone can't stop
+the run for the practices behind it. `PUT /accountability/settings` refuses a
+zone the server can't read (400, `settingsTimeZone`). The hour is read as h23
+from the parts (`hour12: false` wrote midnight as 24 on Node 20). Tests:
+`test/unit/quiet-hours-zone.test.ts`.
+
 **Parent alerts ride the second cron** (`lib/parentAlertDispatch.ts`; bug sweep 2026-11-28, J1; no migration).
 Before this nothing sent a parent alert that was left for later, so "Send escalations to parents automatically" and
 alerts held for quiet hours did nothing. Now `POST /communication/internal/dispatch` runs `dispatchParentAlerts` after
@@ -3662,7 +3688,7 @@ later. **Nothing here changes a ranking**; nothing reads these tables yet.
   `universal` ones only help a match, `taste` ones follow the student's preference), `OPPORTUNITY_CATEGORIES` with prior
   weights, `CARD_FEATURE_MAP` (preference card key -> feature and sign; the sign follows the card's situation, so the
   `housing` card, "guaranteed for one year only", is -1 on `residential`), `MATCH_CONFIG` and `LEARNING_CONFIG`.
-  Definitions only; nothing reads them yet. Keys are stored, so add, never rename. `test/unit/list-contract.test.ts`
+  `LEARNING_CONFIG` is read by v2 learning (below). Keys are stored, so add, never rename. `test/unit/list-contract.test.ts`
   checks every mapped card exists in the seed (`20261105000006`).
 - **Embeddings** (`lib/embeddings.ts`): `embed(texts)` runs `Supabase/gte-small` in process with
   `@huggingface/transformers` (mean pooling, unit length, 384 numbers, the `college_opportunities.embedding` size).
@@ -3800,10 +3826,10 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Quotas** (`bandCounts`): without `perTier`, 4 reach / 5 target / 4 likely, a short band topped up from the nearest.
 - **Privacy:** the income range and home state are read on the CALLER's client (`lib/listV2Load.ts`), so for anyone
   but the student and their primary counselor they are unknown and the average price is used. The range never leaves
-  the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"`), the weights and each school's
+  the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"` in phase 2, now `"v2-cards-2026-12"`), the weights and each school's
   attributes **without `net_cost`** (`UNLOGGED_ATTRIBUTES`), and `assertNoSensitive` runs on every row. **Which
   schools were shown, and their order, still follow the full score**, so when the student's own range priced them
-  (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (`"v2-official-2026-12+private"`): **learning must
+  (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (now `"v2-cards-2026-12+private"`): **learning must
   skip every version ending `+private`** (`isLearnableScoringVersion`) (review of #269: the shown set and positions across runs could otherwise hint
   at the range). The residual signal is readable only with service-role access, which can read the range itself. Written
   reasons that mention income or a support need are dropped (`reasonMentionsSensitive` in `explainPicks`, v1 too).
@@ -3813,6 +3839,228 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Deploy order:** either; `20261227000001` is the programs function only (not in `REQUIRED_SCHEMA`); without it and
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
+
+## List builder v2: the 17 parameters (`20261229800001`, `20261229800002`)
+
+Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
+(2026-12-28 rows, all marked "proposed by builder, awaiting Elvin" until he confirms them). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
+
+- **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
+  most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
+  A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features except `preprofessional`, plus the CDS
+  PR's `pct_need_met`, `merit_share`, `merit_avg_award`, the official-data PR's `athletics_division`, `campus_safety`,
+  `airport_access`, and keys nothing fills yet: `major_switching`, `employment_rate`, `housing_guarantee`,
+  `support_<service>`). **A new ingest key must match a factor here to be scored.** Unknown is skipped, never 0;
+  composites rescale over known factors; a parameter is the mean of its known attributes.
+- **Form** (`lib/listV2Form.ts`): `ListFormAnswers` is what `student_list_preferences.answers` must hold (zod
+  `listFormAnswersSchema`, `version: 1`, strict: an income range or support pick in it makes it invalid = no form);
+  `ListPrivateAnswers` is `student_list_private_answers`. `formAnswersToPreferences` gives a weight per parameter,
+  targets, which attributes/factors count, the uniform flag, `budgetMax`, and `usesPrivateSupport`. **The form PR
+  stores and renders these; keep the option keys.** Form dealbreakers are applied since phase 3 (below).
+- **Two paths** (`lib/listV2Plan.ts` `planV2Scoring`, called by the route AND `evals/list/pipeline.ts`): a usable form
+  -> the 17 parameters (`v2FormValues`), version `v2-form-2026-12`; otherwise the phase 2 card-sort path, now with
+  program availability, version `v2-cards-2026-12` (was `v2-official-2026-12`). Either ends `+private` when the income
+  range or the support picks shaped the list; `+learned` (before `+private`) when a learned weight changed a weight
+  (`scoringVersionV2({ path, learned, privateIncome, privateSupport })`). The parameter key is **`support`**, never `support_services` (that is a
+  sensitive answer name the privacy guard refuses). Logged weights drop `net_cost` and `support`; logged attributes drop
+  `net_price` and `support_programs` (`UNLOGGED_ATTRIBUTES`).
+- **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every key in
+  `V2_ATTRIBUTE_KEYS` (`PARAM_FEATURE_KEYS` + `CORE_FEATURE_KEYS`: the card path needs every core key, review of #278)
+  from `college_feature_values` in ONE `list_v2_feature_rows` call per 2,000 colleges (`20261229800002`: raw per-source
+  rows, null values left out, precedence still in code; before it, PGRST202 -> the plain selects, about 50 requests a
+  run), with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
+  per college and key, precedence by `pickFeature`; a student's own run sees no notes); `student_faculty_ratio` from
+  college_stats; v1's loader with `{ features: false, opportunityPick: "weighted", extraInterest }` (v1 calls it with no
+  options and is unchanged).
+- **CIP credit**: `majorMatchOf` (exact group 1.0, family 0.4, times rank weight). Families come from
+  `list_v2_programs`' new `families` field (`20261229800001`, same signature; deploy order either; without it no family
+  credit; not in `REQUIRED_SCHEMA`).
+- **Opportunity score (v2 only)**: top 3 by cosine x category weight from each school's `V2_OPPORTUNITY_CANDIDATES` (10)
+  most similar active programs (`opportunityRawWeighted`); the form's free text joins the interest paragraph.
+- **Response**: a v2 answer from a form adds `form: { uniformAnswers }` (v1 unchanged).
+- Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
+  the evals' form personas and checks; `test/integration/list-v2.test.mjs` checks `list_v2_feature_rows`.
+- **Migration order**: the production migration workflow (no `--include-all`) refuses a file that sorts before the
+  newest applied one, and two files may never share a version. Re-dated 2026-12-29 to `20261229800001`-`02` (after
+  main's `20261229700001`); the waiting v2 data PRs (#275, #276, #277) are re-dated after this stack. Never `migration repair`.
+- **Learning (#273) is merged in** (2026-12-28): `planV2Scoring` is the ONE weights / scoring-version step and applies
+  the learned weights on both paths, student first (see the learning section below). Learning reads only `v2-cards-`
+  rows: the two paths' weights are keyed differently (card features vs the 17 parameters) and e.g. `graduation` /
+  `program_quality` are computed differently, so one regression over both would mix meanings. Learning from form runs
+  (a separate fit on `v2-form-` rows) is a later step.
+
+## List builder v2: the form and counselor pieces (phase 3; `20261229810001`-`03`)
+
+Spec decision table, 2026-12-29 rows. **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED`
+on; v1 students see no change** (the labels switch acts on v2 students only).
+
+- **Routes** (`routes/listForm.ts`; a missing table or column answers 503 `list_form_unavailable`):
+  - `GET /students/:id/list-form` -> `{ answers | null, homeState, usable, updatedAt }`; `PUT` `{ answers:
+    ListFormAnswers, homeState?: "XX" | null }` (omitted keeps it). Counselor or student; `resolveStudentId` view /
+    edit (which refuses collaborators app-wide: `profiles` RLS hides the student from them), then the caller's client (`student_list_preferences`, `attach_student_policies`). An income range or support
+    pick in `answers` is a 400 (`listFormAnswersSchema` is strict, plus `assertNoSensitive`).
+  - `GET/PUT /students/:id/list-form/private` `{ incomeBand: '0-30k' | '30-48k' | '48-75k' | '75-110k' | '110k+' |
+    'prefer_not' | null, supportServices: ('first_gen' | 'disability' | 'tutoring' | 'mental_health' |
+    'career_coaching')[] }` -> the same plus `updatedAt`. **The student or their primary counselor only** (403
+    `private_answers_primary_only`; RLS agrees), `Cache-Control: no-store`, never logged.
+  - `GET /colleges/majors/search?q=` -> `{ results: [{ label, kind: major | family | track, cips, matched?, isTrack?,
+    trackNote?, relatedMajors? }] }` (`lib/majorSearch.ts`; any signed-in student or counselor).
+  - `GET/PUT /colleges/list-builder/settings` `{ studentsSeeLabels }` (counselor; own `profiles` row, caller's client).
+  - `GET /colleges/counselor-notes?collegeIds=a,b` (<= 100) -> `{ notes }`; `GET /colleges/:id/counselor-note` ->
+    `{ note | null }`; `PUT` `{ tag, note (1-500), featureKey?, value? (0-1; both or neither, key in
+    PARAM_FEATURE_KEYS) }` -> `{ note }`; `DELETE` -> 204. Note: `{ id, collegeId, tag, note, featureKey, value,
+    updatedAt, updatedBy }`. Counselor only; RLS shows only the caller's practice's note.
+- **Migrations**: `20261229810001` one note per practice per college (dedupe, newest kept; unique (scope_id,
+  college_id)); `20261229810002` `profiles.list_labels_for_students` (default false, column UPDATE grant);
+  `20261229810003` `list_v2_programs` also returns a 2-digit code's family rows. **03 replaces the function from
+  `20261229800001` and must sort after it** (it keeps the `families` field and adds the `left(cip_code, 2)` filter); if
+  either file is ever renumbered, keep 03 last, or an in-order apply puts the exact-match-only version back. Deploy order: any; none in
+  `REQUIRED_SCHEMA` (without 01 a second tag gets its own row; without 02 labels read as hidden and settings 503; without
+  03 a broad major finds no programs and its schools are "not verified" on Majors).
+- **The labels switch** (`lib/listV2Labels.ts`): read from the student's primary counselor (service role, after the
+  route's own check; false on any error). Hidden: `POST /colleges/list-builder` answers one tier `{ fit: null, heading:
+  "Your list" }` best match first and `labelsHidden: true`; `/list-builder/add`, `GET /application/college-list` and
+  every list-row answer (`serializeOne`: add, update, accept) null `fit` for the student. **One decision:**
+  `studentHidesFit(svc, role, studentId)` (role student AND `LIST_MATCH_ENABLED` AND the counselor's v2 flag AND the
+  switch off); `fitMask(request)` in `routes/application.ts`. A new route that returns a student's list rows must use it.
+  API-level only: PostgREST reads of `student_colleges.fit` still show it (spec decision table).
+  Test: `test/integration/list-v2-labels.test.mjs`, which runs only with `LIST_V2_SUITE=1` against an API started with
+  `LIST_MATCH_ENABLED=true` (CI: its own step, a third API on :4102).
+- **Counselor notes are scoped to the caller's current workspace** (`inWorkspace` in `routes/listForm.ts`,
+  `noteWorkspace` in `lib/listV2Load.ts`): `firm_id = ws.firmId`, else `firm_id is null and counselor_id = self`. RLS
+  (`crm_can_access`) also shows a firm counselor their old solo notes; without the filter, `.maybeSingle()` errored on
+  two rows and list runs mixed the solo value in. A student's own run reads no notes (no workspace).
+- **Form -> list** (`lib/listV2Load.ts`, `applyFormDealbreakers` in `lib/listV2.ts`): form dealbreakers fill only what the
+  request leaves open; Location joins Region; **Budget** (net price at the student's range, home state for public
+  schools) is relaxed last. `V2Load.criteria` is the effective criteria (passed to `buildListV2` and learning).
+  Tracks add opportunity text to the interest paragraph; free text stays in the embedded paragraph only.
+- **Candidates**: `catalogListCandidatesV2` (routes/collegesV10.ts) unions the strict search with searches without the
+  filters v2 relaxes. **Learning**: `perBand` counts, `net_price_avg` attribute (logged, not a `LEARNABLE_KEYS` key).
+- **Form answers and learned weights**: the saved form becomes `ListPreferences` (`formAnswersToPreferences`), whose
+  `stated` set (every parameter answered at any importance, Don't care included, Don't-care follow-ups, top
+  priorities) is what `planV2Scoring` never lets a learned weight replace. Form runs log `v2-form-…` and are not learned
+  from (learning section); a new form question that sets a parameter's weight must add that parameter to `stated`.
+- **Exports**: `student_list_preferences` and `student_list_private_answers` are in `STUDENT_RECORD_TABLES`; RLS keeps
+  the private answers to the student's and the primary counselor's exports.
+- Tests: `test/unit/list-v2-phase3.test.ts`, `major-search.test.ts`, `cip-match.test.ts`, `list-v2.test.ts`,
+  `list-v2-load.test.ts`; `test/integration/list-v2-form-api.test.mjs` (every route as student, other student, primary
+  counselor, collaborator, other practice, pending counselor, anonymous), `college-counselor-notes.test.mjs`.
+
+## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
+
+- **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 72 synthetic
+  schools (`fixture.ts`) and 20 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
+  relax order, scoring, quotas), with a table per persona, a v1 vs v2 top 10, and pass/fail checks per persona. It
+  exits 1 only on a failed check not marked "expected fail". CI runs `npm run typecheck:evals` and `npm run eval:list`
+  in the build job, and `test/unit/list-v2-evals.test.ts` runs it in `npm test` plus one mutation test per main check.
+- **Keep `evals/list/pipeline.ts` in step with the route.** The scoring wiring is shared (`lib/listV2Plan.ts`); the
+  pipeline still repeats the loader's shapes (`toV2School`, form -> preferences), the band quotas and the shown slice.
+- **No expected fails** since phase 3 (the budget dealbreaker is built; 2-digit family credit and the broad-major family
+  are real checks). A future known gap goes in as an `expectedFail` with its reason.
+- **Form personas** (`form` and `supportServices` on a persona) run the 17-parameter path; their checks (`FORM_CHECKS`)
+  re-derive the spec's weights, defaults, uniform flag, closer and existence scores, Don't care, and the private
+  support picks staying out of logged rows.
+- **Adding:** a persona is one object in `PERSONAS`; a check one entry in `CHECKS` (re-derive the spec's answer from
+  the fixture, don't call the code under test for it) plus a mutation test proving it can fail.
+- **Test students** (`npm run seed:list-v2`): LOCAL only by default (`local-only.mjs`, via `e2e-stack.mjs`): an
+  approved counselor with `list_match_v2`, a firm, and 8 fake students (academics, majors, home state, ordinary and
+  private list answers). For production a PERSON runs `node scripts/seed/list-v2-students.mjs --print-sql
+  --counselor-id <test counselor id>`, reviews the one-transaction SQL and runs it in the SQL editor (passwordless
+  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production. The raw
+  `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
+  Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
+- The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
+
+## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
+
+Data and a reader only: **nothing in the v2 build reads it yet** (v2 still matches 4-digit groups from
+`college_fields_of_study`). A later PR moves majors to the spec's 6-digit levels (same 6-digit code 1.0, same 4-digit
+group 0.7, same 2-digit family 0.4) using what is below.
+
+- **Table** `college_completions` (`20261229400001`): one row per (college, `cip6`, `data_year`); `cip6` is the NCES code
+  without the dot (`110701`, like `college_fields_of_study`'s `1107`); `awards` = first-major bachelor's degrees
+  (`CTOTALT`, `MAJORNUM` 1; 0 = reported with no graduates, still offered), `second_major_awards` = `MAJORNUM` 2 (null
+  when none). `data_year` is the year the award year ends (2024 = July 2023 to June 2024, NCES's file name). Older
+  years are kept; readers use each college's newest. Catalog data: authenticated reads, service role writes, approval
+  gate attached.
+- **Reader** `public.list_v2_completions(college_ids, cips)` (`20261229400002`, SECURITY INVOKER, authenticated +
+  service_role, at most 2,000 colleges and 50 codes): per school with rows, `{ college_id, data_year, total_awards,
+  programs: [{ cip, awards, second_major_awards }] }` for its newest year, only the codes asked for; a school with no
+  rows is absent (unknown). TypeScript: `readCompletions` in `lib/listV2Completions.ts` (never throws; missing function
+  or error = unknown, logged by code).
+- **Load** (a person runs it, never CI): `npm run ingest:completions -- --year 2024 --dry-run`, check the counts, then
+  without `--dry-run`. Source `https://nces.ed.gov/ipeds/datacenter/data/C<year>_A.zip` (C2024_A is the newest on
+  2026-12-28; C2025_A answered 404). `--csv <file>` reads a downloaded CSV instead. Only schools already in the catalog
+  (by `unitid`) are written; idempotent upsert on the primary key. The 2024 file has 81,872 bachelor's school-programs
+  at 2,440 schools. Rules in `lib/ingest/ipedsCompletions.ts`. Needs `20261229400001` applied first.
+- **The 6-digit CIP list** for the form's major search: `lib/cip6Titles.ts` (1,734 programs, GENERATED from NCES
+  `CIPCode2020.csv` by `npm run cip:titles -- ./CIPCode2020.csv > src/lib/cip6Titles.ts`; same left-out families as
+  `cipCodes.ts`) and its loader `lib/cip6.ts` (`cip6Title`, `cip6Group`, `cip6InGroup`, `searchCip6`). The nickname
+  list (CS, poli sci...) stays in `cipMatch.ts` at 4 digits for now.
+- **Deploy order:** `…0001` then `…0002` (the function reads the table), either relative to the code. Not in
+  `REQUIRED_SCHEMA`. Tests: `test/unit/ipeds-completions.test.ts` (fixture `test/fixtures/completions-sample.csv`),
+  `test/integration/college-completions.test.mjs`.
+- **Merge order with the other v2 PRs (2026-12-28):** the production workflow runs `supabase db push --linked` without
+  `--include-all`, so a migration file that sorts before production's newest applied one is refused. Merge and apply
+  in timestamp order: `20261229300001` (official data, #275), then `20261229400001`-`02` (this), then `20261229500001`
+  (learning, #273). If a later one has already been applied, rename the waiting files to a timestamp after it before
+  merging (only comments and docs mention them; update those too). Never `migration repair`.
+
+## List builder v2: learning (`20261229500001`; `lib/listLearnedWeights.ts`, `scripts/learn/list-weights.ts`)
+
+Spec "Learning" and the review's "Learning gate"; defaults in the spec's decision table. **Changes no list today**:
+learned weights reach a list only when the offline job has stored a row (a gate met) AND `LIST_LEARNED_WEIGHTS=true` on
+the API (off by default). Either missing: nothing is read (flag off) or nothing applies (no row), and v2 scores exactly as
+in phase 2. v1 never reads any of it.
+
+- **Every number is in `LEARNING_CONFIG`** (`lib/listContract.ts`): global gate 10 counselors x 50 usable choices
+  (`minFirms` dropped), per-counselor 50, shrinkage k 50, 30 choices of evidence per feature, cap ±0.2, half-life 180
+  days (nothing older than 730), position bias alpha 1, learnable versions `v2-cards-` (card-sort runs only), the fit settings and `version`
+  (stored on each row; a reader ignores rows of another version, so **bump it when a change alters what a weight means**).
+- **Usable choice** (`samplesFrom`): a `list_builder_choices` row with a `run_id` whose impression (same run and school)
+  has a learnable `scoring_version` (`isLearnableVersion`: starts `v2-cards-`, never ends `+private`). **Form runs
+  (`v2-form-…`) are not learned from**: their weights are the 17 parameters and mean something else (a parameter of
+  the same name, e.g. `graduation`, is computed differently); learning from form runs is a later step (a separate fit).
+  Rows logged `v2-official-…` (phase 2, before #278; v2 was off for everyone, so none in production) are not read. added / recommended =
+  kept, removed = removed; the newest per (run, school, student) wins. Its counselor is the student's primary
+  counselor; a student whose counselor isn't approved, or whose counselor or counselor's firm has `exclude_from_learning` (or can't be read), is left out
+  at fit time too (`clearedCounselors`), so flagging an account later also drops its history from the next run.
+- **Model** (`fitLogistic`): weighted logistic regression, pure TS, inputs the logged attributes centred at 0.5 (unknown
+  = 0, so a feature moves only on samples that know it). Weights per sample: time decay x position discount on keeps,
+  then each counselor's sum scaled to 1 (one counselor, one vote). `learnedFromFit`: target prior + tanh(coef / 4),
+  moved by min(n/(n+k), evidence/(evidence+k)), capped ±0.2 from the hand-set `PRIOR_WEIGHTS` (universal 0.5, taste 0),
+  universal kept 0..1. Net cost is never logged, so never learned (`LEARNABLE_KEYS`).
+- **Levels** (`learnAll`): global from the qualifying counselors only (n = their count); per-counselor (n = their
+  choices) fitted with the global weights as prior. Only moved parameters are stored.
+- **Storage** `list_learned_weights`: service role only (RLS, no client grants, approval gate), one row per level, a
+  run inserts a new `batch_id` then deletes every other batch (`storeLearnedWeights`), so a gate no longer met loses its
+  row. `learnedRows` runs `assertNoSensitive`.
+- **The job**: `npm run learn:list-weights` (dry run, prints counts and moved parameter names, never an id) and
+  `-- --write --i-know-target=<host>` to store. **It auto-loads `.env` from the folder it runs in** (`src/env.ts`
+  imports `dotenv/config`), and the main checkout's `.env` is PRODUCTION Supabase: run from a laptop it reads prod
+  choice data. So it first prints `Target database: <host>`, and `--write` refuses unless `--i-know-target=` (or env
+  `LEARN_TARGET_HOST`) names exactly that host. Point it elsewhere with `DOTENV_CONFIG_PATH=<file>`. Claude never runs it
+  against prod; a person does. No model calls. Not scheduled yet: run it by hand (or add a Railway cron) once the gate
+  is near.
+- **Read path** (`POST /colleges/list-builder`, v2 branch): `loadLearnedWeights(svc, studentId, log)` (counselor's own
+  row, else global, else null; never throws; a missing table pauses it 5 minutes), passed as `learned` to
+  `planV2Scoring` (`lib/listV2Plan.ts`, pure, shared with the evals: the route's whole weights / logged weights /
+  scoring version step), which calls `applyLearned(own, defaults, learned, stated)`: **student first**, a parameter the
+  student stated is never replaced, **whatever its value**.
+  - Card path: `stated` = `MatchRun.stated` (`statedFeatures(ratings)`, every core feature a rated card maps to),
+    defaults = `v2Weights(studentWeights([]))`. Card ratings are centred on the student's average, so a rated card can
+    land exactly on the default (all cards rated the same, a card at the average, cards that cancel). Do not go back to
+    "equals the default" as the test. `cardStated` null (nothing read) applies nothing.
+  - Form path: `stated` = `ListPreferences.stated` (every parameter the form answered at ANY importance, "Don't care"
+    included, plus a follow-up that made one Don't care and every top priority), defaults = `formDefaultWeights`
+    (universal 0.5, taste 0, major parameters 0 without a mapped major). Only keys both sides share can move
+    (`graduation`, `career_outcomes`, `program_quality` today).
+  - A universal default of 0 (major parameters without a major) stays 0. Learned weights reach the full score, the
+    logged score and the logged weights. When anything changed, the version gains `+learned` (`v2-cards-2026-12+learned`,
+    `v2-form-2026-12+learned`), and `+private` stays last, still unlearnable.
+- **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
+  one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
+  client reads or writes the table.
 
 ## List builder v2: crawl v2 (phase 5; `20261229100001`)
 
@@ -6139,3 +6387,8 @@ are for whoever reviews the PR.
 meridies-landing's `content/legal/`: when the website's text changes, add a new version folder and bump
 `TERMS_VERSION`. The team reads signatures in the Supabase table editor or exports them with
 `npm run terms:export`. A deleted account keeps its record (`user_id` becomes null).
+
+### Core profile onboarding and the Match student link
+
+- **Skipping the questionnaire is a To-Do until the core answers are in** (`lib/studentSetup.ts`: `PROFILE_CORE_KEYS`, `PROFILE_CORE_MIN` = 5 of 8, `coreAnswered`, used by both `setupFacts` and `setupFactsFromRow`). The counselor's setup list gets a matching `profile` step. Tests: `test/unit/student-setup-core.test.ts`.
+- **Match student link** (`20261229800001_match_links.sql`, `lib/matchLink.ts`, `routes/matchLinks.ts`, machine routes in `routes/matchSync.ts`; **off unless `MATCH_LINK_ENABLED=true`**, 404 `match_link_off`; DB errors 503 `match_link_unavailable`). Tables `match_student_links` (not `match_links`, which is the consultant-level link code) and `match_student_snapshots`. A link is `pending → active` only when the student AND the assigned counselor both confirm; the student's Match identity comes from the existing Connect (`match_links` → `pipeline_contacts.student_id` → `match_leads`), never from a client, and a student with no Connect is refused (409 `match_link_no_connect`). Data flows only while `dataMayFlow` is true: switch on, link active, both confirmed, a Match student ref and **Match's own consent** (`POST /match/student-links/consent`, a parent's for a minor; withdrawing ends the link and deletes the snapshot). `POST /match/student-links/snapshot` takes a strict allowlist (grad year, GPA, SAT/ACT, dream school, three activity names) and stores a suggestion; it never writes a student record. A lead removal ends the links. Writes use the service client (allowlisted in `service-callsites.test.ts`) after the caller's own RLS read. **The migration SQL has not been run against a real database yet.** Tests: `test/unit/match-link.test.ts`.

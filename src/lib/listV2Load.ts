@@ -11,19 +11,34 @@
  *                 candidate, list_v2_programs (20261227000001): each school's total bachelor's degrees and the rows for
  *                 the student's own CIP groups only (degrees awarded, earnings). A school with no bachelor's rows is
  *                 absent (unknown); before the migration every school's programs are unknown.
- *   the rest      v1's loader (lib/listMatchLoad.ts loadListMatchRun): card weights, core feature values per source,
- *                 and the opportunity scores
+ *   the form      student_list_preferences.answers (lib/listV2Form.ts parseFormAnswers; no usable form = the
+ *                 card-sort path) and the support services picked (student_list_private_answers, the caller's client:
+ *                 the student and their primary counselor only). Preferences are made here; nothing is logged.
+ *   attributes    every 17-parameter feature key (lib/listV2Params.ts PARAM_FEATURE_KEYS) plus every core feature key
+ *                 (the card path's), from college_feature_values in one list_v2_feature_rows call (20261229800002;
+ *                 plain selects before it), with the practice's counselor notes (college_counselor_notes, as the
+ *                 caller, scoped to the caller's current workspace: the firm's notes, else the solo counselor's; a
+ *                 student's own run reads none) through lib/featurePrecedence.ts pickFeature;
+ *                 before that table exists, the core features as v1 reads them
+ *   the rest      v1's loader (lib/listMatchLoad.ts loadListMatchRun) WITHOUT its feature read: card weights and the
+ *                 opportunity scores, the top 3 by cosine x category weight (the spec), with the form's free text in
+ *                 the interest paragraph
  *
  * Never throws: a read that fails leaves that part unknown (logged by code only).
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { majorToCips } from "./cipMatch.js";
+import { isSchemaMissing } from "./axis/failsafe.js";
+import { majorToCips, trackOf } from "./cipMatch.js";
 import type { ListCriteria, ListSchool } from "./collegesV10.js";
+import { isSourceType, pickFeature, type FeatureRow } from "./featurePrecedence.js";
+import { CORE_FEATURE_KEYS } from "./listContract.js";
 import type { FeatureValues } from "./listMatch.js";
-import { loadListMatchRun, type MatchLoadDeps, type MatchRun } from "./listMatchLoad.js";
-import type { V2Context } from "./listV2.js";
-import type { V2School, V2Student } from "./listV2Score.js";
+import { loadListMatchRun, readFeatureRows, readFeatures, type MatchLoadDeps, type MatchRun } from "./listMatchLoad.js";
+import { applyFormDealbreakers, type V2Context } from "./listV2.js";
+import { formAnswersToPreferences, formInterestText, parseFormAnswers, parsePrivateAnswers, type ListFormAnswers, type ListPreferences } from "./listV2Form.js";
+import { PARAM_FEATURE_KEYS } from "./listV2Params.js";
+import { netPriceFor, type V2School, type V2Student } from "./listV2Score.js";
 
 type Row = Record<string, unknown>;
 type Db = Pick<SupabaseClient, "from" | "rpc">;
@@ -43,8 +58,12 @@ export type V2Load = {
   student: V2Student;
   ctx: V2Context;
   schools: ReadonlyMap<string, V2School>;
-  /** v1's run (card weights, core values, opportunities); null when nothing could be read. */
+  /** v1's run (card weights, opportunities; no feature values in v2); null when nothing could be read. */
   match: MatchRun | null;
+  /** The form's preferences, or null without a usable form (the card-sort path). Holds the private support picks: never log it. */
+  prefs: ListPreferences | null;
+  /** The request's criteria with the form's dealbreakers filled in where the request left them open (applyFormDealbreakers). */
+  criteria: ListCriteria;
 };
 
 async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; error: unknown }>, fallback: T): Promise<T | unknown> {
@@ -61,7 +80,12 @@ async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; e
   }
 }
 
-type SchoolPrograms = { totalAwards: number | null; programs: Map<string, { awards: number | null; earnings: number | null }> };
+type SchoolPrograms = {
+  totalAwards: number | null;
+  programs: Map<string, { awards: number | null; earnings: number | null }>;
+  /** Every 2-digit family the school has (20261229800001); null before that migration. */
+  families: Set<string> | null;
+};
 
 /** Each school's bachelor's programs for these CIP groups and its total degrees, from list_v2_programs; empty on failure. */
 async function readPrograms(db: Db, log: Log, ids: string[], cips: string[]): Promise<Map<string, SchoolPrograms>> {
@@ -73,43 +97,178 @@ async function readPrograms(db: Db, log: Log, ids: string[], cips: string[]): Pr
     for (const r of (Array.isArray(part) ? part : []) as Row[]) {
       const programs = new Map<string, { awards: number | null; earnings: number | null }>();
       for (const p of (Array.isArray(r.programs) ? r.programs : []) as Row[]) programs.set(String(p.cip), { awards: num(p.awards), earnings: num(p.earnings) });
-      out.set(String(r.college_id), { totalAwards: num(r.total_awards), programs });
+      const families = Array.isArray(r.families) ? new Set(r.families.filter((f): f is string => typeof f === "string" && /^[0-9]{2}$/.test(f))) : null;
+      out.set(String(r.college_id), { totalAwards: num(r.total_awards), programs, families });
     }
   }
   return out;
+}
+
+/** Every key v2 reads: the 17 parameters' attributes plus every core (card-sort) feature, so the card path loses none. */
+export const V2_ATTRIBUTE_KEYS: readonly string[] = [...new Set<string>([...PARAM_FEATURE_KEYS, ...CORE_FEATURE_KEYS])];
+/** Colleges per list_v2_feature_rows call (the function refuses more than 2,000; one run has about 350). */
+const FEATURE_CALL_MAX = 2000;
+
+/**
+ * Every per-source row for these colleges and keys, in one list_v2_feature_rows call per 2,000 colleges (20261229800002;
+ * review of #278: the plain selects took about 50 requests a run). Before that function exists (PGRST202), the plain
+ * selects (lib/listMatchLoad.ts readFeatureRows). Throws what the read throws; the caller decides.
+ */
+async function readV2FeatureRows(db: Db, ids: string[], keys: readonly string[]): Promise<FeatureRow[]> {
+  const answers = await Promise.all(chunks(ids, FEATURE_CALL_MAX).map((part) => db.rpc("list_v2_feature_rows", { p_college_ids: part, p_keys: keys })));
+  if (answers.some((a) => a.error && codeOf(a.error) === "PGRST202")) return readFeatureRows(db, ids, keys, true);
+  const rows: FeatureRow[] = [];
+  for (const { data, error } of answers) {
+    if (error) throw error;
+    for (const school of (Array.isArray(data) ? data : []) as Row[]) {
+      for (const r of (Array.isArray(school.r) ? school.r : []) as unknown[][]) {
+        if (!Array.isArray(r) || !isSourceType(r[1])) continue;
+        const value = num(r[3]);
+        rows.push({
+          collegeId: String(school.c),
+          featureKey: String(r[0]),
+          sourceType: r[1],
+          sourceYear: num(r[2]),
+          value,
+          extractedAt: String(r[4] ?? ""),
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+/** The caller's practice workspace (crm_my_workspace), or null for a non-counselor or on any error (then no notes). */
+async function noteWorkspace(db: Db, log: Log): Promise<{ firmId: string | null } | null> {
+  try {
+    const { data, error } = await db.rpc("crm_my_workspace");
+    if (error) throw error;
+    const row = (Array.isArray(data) ? data[0] : data) as Row | null | undefined;
+    if (!row) return null;
+    return { firmId: typeof row.firm_id === "string" ? row.firm_id : null };
+  } catch (err) {
+    log.warn({ part: "crm_my_workspace", code: codeOf(err) }, "List builder v2: a read failed; that part is unknown");
+    return null;
+  }
+}
+
+/**
+ * Every attribute value for these colleges: per (college, key) the winner among its sources and this practice's newest
+ * counselor note value (lib/featurePrecedence.ts). Before college_feature_values exists, the core features as v1 reads
+ * them; any other failure leaves every attribute unknown (logged by code). Never throws.
+ */
+async function readAttributes(db: Db, log: Log, ids: string[]): Promise<Map<string, Record<string, number>>> {
+  const out = new Map<string, Record<string, number>>();
+  if (!ids.length) return out;
+  let rows: FeatureRow[];
+  try {
+    rows = await readV2FeatureRows(db, ids, V2_ATTRIBUTE_KEYS);
+  } catch (err) {
+    if (!isSchemaMissing(err)) {
+      log.warn({ part: "college_feature_values", code: codeOf(err) }, "List builder v2: a read failed; that part is unknown");
+      return out;
+    }
+    try {
+      const core = await readFeatures(db, ids, Date.now(), log, true);
+      for (const [id, v] of core) out.set(id, Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number")));
+    } catch (e) {
+      log.warn({ part: "core_features", code: codeOf(e) }, "List builder v2: a read failed; that part is unknown");
+    }
+    return out;
+  }
+  // The caller's CURRENT practice's notes that carry a value. RLS already hides other practices, students and parents,
+  // but a firm counselor still sees their own old solo notes (firm_id null) beside the firm's; only the current
+  // workspace counts (crm_my_workspace: the firm, else solo). No workspace (a student's own run): no notes.
+  const notes = new Map<string, { value: number; at: string }>();
+  const ws = await noteWorkspace(db, log);
+  const noteRows = ws
+    ? await Promise.all(
+        chunks(ids, STATS_CHUNK).map((part) => {
+          const q = db.from("college_counselor_notes").select("college_id, feature_key, value, updated_at").in("college_id", part).not("feature_key", "is", null);
+          return soft(log, "college_counselor_notes", ws.firmId ? q.eq("firm_id", ws.firmId) : q.is("firm_id", null), []);
+        })
+      )
+    : [];
+  for (const part of noteRows) {
+    for (const r of (Array.isArray(part) ? part : []) as Row[]) {
+      const value = num(r.value);
+      if (value == null || value < 0 || value > 1) continue;
+      const key = `${r.college_id}\u0000${r.feature_key}`;
+      const at = String(r.updated_at ?? "");
+      if (!notes.has(key) || at > notes.get(key)!.at) notes.set(key, { value, at });
+    }
+  }
+  const grouped = new Map<string, FeatureRow[]>();
+  for (const r of rows) {
+    const k = `${r.collegeId}\u0000${r.featureKey}`;
+    grouped.set(k, [...(grouped.get(k) ?? []), r]);
+  }
+  for (const k of notes.keys()) if (!grouped.has(k)) grouped.set(k, []);
+  for (const [k, list] of grouped) {
+    const [collegeId, featureKey] = k.split("\u0000") as [string, string];
+    const picked = pickFeature(list, notes.get(k)?.value ?? null);
+    if (picked) out.set(collegeId, { ...(out.get(collegeId) ?? {}), [featureKey]: picked.value });
+  }
+  return out;
+}
+
+/**
+ * The form's free text for the interest vector, plus each ranked major that is a track (pre-med, pre-law): its text
+ * joins the interest areas so the opportunity catalog is searched for it (advising, shadowing, mock trial). Embedded in
+ * this process only; never logged, stored raw or sent to a model.
+ */
+export function interestWithTracks(form: ListFormAnswers | null, requestMajors: readonly string[]): ReturnType<typeof formInterestText> {
+  const base = formInterestText(form);
+  const ranked = (requestMajors.length ? requestMajors : (form?.majors ?? [])).slice(0, MAX_RANKED_MAJORS);
+  const tracks = [...new Set(ranked.map(trackOf).filter((t): t is NonNullable<typeof t> => t !== null).map((t) => t.opportunityText))];
+  return { ...base, interestAreas: [...base.interestAreas, ...tracks] };
 }
 
 export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteria: ListCriteria, candidates: readonly ListSchool[]): Promise<V2Load> {
   const { db, log } = deps;
   const ids = [...new Set(candidates.map((s) => s.collegeId))];
   const majors = criteria.majors.slice(0, MAX_RANKED_MAJORS).map(majorToCips);
-  const cips = [...new Set(majors.flat())];
 
-  const [privateRow, prefsRow, stats, programs, match] = await Promise.all([
-    soft(log, "private_answers", db.from("student_list_private_answers").select("income_band").eq("student_id", studentId).maybeSingle(), null),
-    soft(log, "preferences", db.from("student_list_preferences").select("home_state").eq("student_id", studentId).maybeSingle(), null),
+  const prefsRead = soft(log, "preferences", db.from("student_list_preferences").select("home_state, answers").eq("student_id", studentId).maybeSingle(), null);
+  const formRead = prefsRead.then((row) => parseFormAnswers((row as Row | null)?.answers));
+  // The request's majors (the Build College Lists criteria) come first; without any, the form's ranked majors.
+  const rankedRead = formRead.then((form) => (criteria.majors.length ? majors : (form?.majors ?? []).slice(0, MAX_RANKED_MAJORS).map(majorToCips)));
+  const [privateRow, prefsRow, stats, programs, match, attributes] = await Promise.all([
+    soft(log, "private_answers", db.from("student_list_private_answers").select("income_band, support_services").eq("student_id", studentId).maybeSingle(), null),
+    prefsRead,
     Promise.all(
       chunks(ids, STATS_CHUNK).map((part) =>
         soft(
           log,
           "college_stats",
-          db.from("college_stats").select("college_id, control, avg_net_price, net_price_by_income, grad_rate, grad_rate_on_time, retention_rate").in("college_id", part),
+          db
+            .from("college_stats")
+            .select("college_id, control, avg_net_price, net_price_by_income, grad_rate, grad_rate_on_time, retention_rate, student_faculty_ratio")
+            .in("college_id", part),
           []
         )
       )
     ),
-    ids.length ? readPrograms(db, log, ids, cips) : Promise.resolve(new Map<string, SchoolPrograms>()),
-    ids.length ? loadListMatchRun(deps, studentId, ids) : Promise.resolve(null),
+    ids.length ? rankedRead.then((r) => readPrograms(db, log, ids, [...new Set(r.flat())])) : Promise.resolve(new Map<string, SchoolPrograms>()),
+    ids.length
+      ? formRead.then((form) => loadListMatchRun(deps, studentId, ids, { features: false, opportunityPick: "weighted", extraInterest: interestWithTracks(form, criteria.majors) }))
+      : Promise.resolve(null),
+    readAttributes(db, log, ids),
   ]);
 
   const income = (privateRow as Row | null)?.income_band;
   const home = (prefsRow as Row | null)?.home_state;
+  const [form, ranked] = await Promise.all([formRead, rankedRead]);
   const student: V2Student = {
-    majors,
+    majors: ranked,
     incomeBand: typeof income === "string" ? income : null,
     homeState: typeof home === "string" && /^[A-Z]{2}$/.test(home) ? home : null,
+    origin: criteria.origin ? { lat: criteria.origin.lat, lng: criteria.origin.lng } : null,
   };
+  const prefs = form ? formAnswersToPreferences(form, parsePrivateAnswers(privateRow as Row | null), { hasMajor: ranked.some((m) => m.length > 0) }) : null;
 
+  const attrs = attributes as Map<string, Record<string, number>>;
+  const coreKeys = new Set<string>(CORE_FEATURE_KEYS);
   const statsBy = new Map<string, Row>();
   for (const part of stats as unknown[]) for (const r of (Array.isArray(part) ? part : []) as Row[]) statsBy.set(String(r.college_id), r);
   const programsBy = programs as Map<string, SchoolPrograms>;
@@ -128,11 +287,42 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       retention: num(st?.retention_rate),
       programs: programsBy.get(s.collegeId)?.programs ?? new Map(),
       totalAwards: programsBy.get(s.collegeId)?.totalAwards ?? null,
-      core: (match?.values.get(s.collegeId) ?? {}) as FeatureValues,
+      families: programsBy.get(s.collegeId)?.families ?? null,
+      core: Object.fromEntries(Object.entries(attrs.get(s.collegeId) ?? {}).filter(([k]) => coreKeys.has(k))) as FeatureValues,
+      features: attrs.get(s.collegeId) ?? {},
+      studentFacultyRatio: num(st?.student_faculty_ratio),
+      undergrads: s.undergrads,
+      setting: s.setting,
+      lat: Number.isFinite(s.lat) ? s.lat : null,
+      lng: Number.isFinite(s.lng) ? s.lng : null,
     });
   }
 
-  const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((_, i) => majors[i]!.length === 0);
-  const ctx: V2Context = { cips, unmapped, schoolCips: new Map([...programsBy].map(([id, p]) => [id, new Set(p.programs.keys())])) };
-  return { student, ctx, schools, match };
+  // The form's dealbreakers join the request's criteria where the request leaves them open (lib/listV2.ts).
+  const applied = applyFormDealbreakers(criteria, form, prefs);
+  const dealMajors = applied.criteria.majors.slice(0, MAX_RANKED_MAJORS);
+  const dealGroups = dealMajors.map(majorToCips);
+  const dealCips = [...new Set(dealGroups.flat())];
+  const unmapped = dealMajors.filter((_, i) => dealGroups[i]!.length === 0);
+  // A school's codes among the student's: its own groups, and a broad major's family (2-digit) when it has any program
+  // in it (the family list, 20261229800001, or a returned row of that family, 20261229810003).
+  const schoolCipsOf = (p: SchoolPrograms) => {
+    const own = new Set<string>();
+    for (const c of p.programs.keys()) {
+      if (dealCips.includes(c)) own.add(c);
+      if (dealCips.includes(c.slice(0, 2))) own.add(c.slice(0, 2));
+    }
+    for (const c of dealCips) if (c.length === 2 && p.families?.has(c)) own.add(c);
+    return own;
+  };
+  const ctx: V2Context = {
+    cips: dealCips,
+    unmapped,
+    schoolCips: new Map([...programsBy].map(([id, p]) => [id, schoolCipsOf(p)])),
+    ...(applied.budgetMax != null
+      ? { budget: { max: applied.budgetMax, priceOf: (id: string) => (schools.has(id) ? netPriceFor(student, schools.get(id)!) : null) } }
+      : {}),
+    ...(applied.places.length ? { places: applied.places } : {}),
+  };
+  return { student, ctx, schools, match, prefs, criteria: applied.criteria };
 }

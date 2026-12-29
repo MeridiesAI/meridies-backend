@@ -141,21 +141,52 @@ export const MATCH_CONFIG = {
   shrinkK: 2,
 } as const;
 
-/** For the later learning step: when learned weights may replace the priors, and how far. */
+/**
+ * List builder v2 learning (lib/listLearnedWeights.ts, spec "Learning" and the review's "Learning gate"): when learned
+ * weights may replace the priors, and how far. Every learning threshold lives here and nowhere else.
+ *
+ * Learned weights reach a list only when BOTH the offline job has stored some (a gate below was met) AND the env
+ * switch LIST_LEARNED_WEIGHTS is "true" (off by default). With no stored row, nothing changes.
+ */
 export const LEARNING_CONFIG = {
-  /** Learned weights are used only once the choice data is this broad. */
+  /** Bump when anything below changes what a stored weight means; stored rows carry it. */
+  version: "learn-v1-2026-12",
+  /** Global learned weights (everyone's lists) exist only once the choice data is this broad. */
   globalGate: {
-    /** Distinct counselors who meet minChoicesPerCounselor. */
+    /** Distinct counselors who meet minChoicesPerCounselor (minFirms dropped: every production counselor is solo). */
     minCounselors: 10,
-    /** Distinct firms those counselors belong to. */
-    minFirms: 3,
-    /** Logged choices a counselor needs to count toward minCounselors. */
+    /** Usable choices a counselor needs to count toward minCounselors (and to have a vote at all). */
     minChoicesPerCounselor: 50,
   },
-  /** Pull toward the prior: weight = (n * learned + k * prior) / (n + k), with n the evidence count. */
-  shrinkageK: 30,
-  /** A feature keeps its prior until at least this many choices bear on it. */
+  /** Per-counselor learned weights (only that counselor's lists) once they alone have this many usable choices. */
+  perCounselor: { minChoices: 50 },
+  /**
+   * Shrinkage: the learned share is n / (n + k), k = 50. n = qualifying counselors for the global level (17% at 10,
+   * 50% at 50, 67% at 100), that counselor's usable choices for theirs, and a feature's own evidence count for that
+   * feature (the smaller share wins), so a rarely seen feature stays near its prior.
+   */
+  shrinkageK: 50,
+  /** A feature keeps its prior until at least this many usable choices had a value for it. */
   minEvidencePerFeature: 30,
-  /** A learned weight never moves further than this from its prior. */
+  /** Early on, a learned weight never moves further than this from the hand-set prior. Raise once the data is broad. */
   maxDeltaFromPrior: 0.2,
+  /** Time decay: a choice's weight halves every this many days. */
+  halfLifeDays: 180,
+  /** Choices older than this are not read at all. */
+  maxAgeDays: 730,
+  /**
+   * Position bias: a keep at position p (1 = top of its band) counts 1 / (1 + alpha / p), so the easy keeps at the top
+   * count less (alpha 1: half at the top, two thirds at 2, five sixths at 5). Removals count in full.
+   */
+  positionBiasAlpha: 1,
+  /**
+   * Only impressions of these scoring versions are learned from (and never one ending "+private"): the card-sort path
+   * only. A form run's weights are the 17 parameters (lib/listV2Params.ts), which mean something else, so "v2-form-…"
+   * rows are not learned from yet; form-run learning is a later step (AGENTS.md, list builder v2 learning).
+   */
+  learnableVersionPrefixes: ["v2-cards-"],
+  /** Logistic regression: full-batch gradient descent on the weighted mean log loss, with an L2 penalty. */
+  fit: { iterations: 400, learningRate: 2, l2: 0.01 },
+  /** A coefficient becomes a weight move of tanh(coef / coefScale), before shrinkage and the cap. */
+  coefScale: 4,
 } as const;

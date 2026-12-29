@@ -234,6 +234,10 @@ const REVIEWED = [
   // report reads the author's profiles.counselor_id with the service role for the notice. No counselor acts outside
   // their own request.
   "routes/forums.ts",
+  // routes/matchLinks.ts: clients write nothing to match_student_links (20261229600001). Each write follows the caller's own RLS
+  // read of the link (or of their student's profile, for a counselor's proposal), is limited to the status the caller saw,
+  // and moves no student data: it records who agreed to a link and who ended it. Off unless MATCH_LINK_ENABLED=true.
+  "routes/matchLinks.ts",
   // lib/forumNotice.ts: inside a student's own create, edit or report: tells only the post author's own counselor
   // (profiles.counselor_id: the author's loaded row, or the author's profile for a report, never a request value) after
   // asking isCounselorApproved; writes one notification (no post text), rate limited per author or per post.
@@ -312,6 +316,12 @@ const REVIEWED = [
   // only the OLD address the trigger recorded, which the card held a moment before. Acts for no counselor: no approval
   // check needed (the edit that queued it already passed the gate, or was a direct edit through it). It is handed the
   // service client by routes/pipeline.ts and routes/communication.ts, so it isn't listed itself.
+  // routes/application.ts: fitMask (GET /college-list and every serializeOne answer: add, update, accept), a student's own
+  // call only (role student, request.auth.userId; counselors return before any read), after the route's own access
+  // check. lib/listV2Labels.ts studentHidesFit -> listMatchLoad.ts listMatchV2For + studentsSeeLabels read the
+  // student's counselor's two profile flags (list_match_v2, list_labels_for_students) to decide whether to hide the
+  // Reach / Target / Safety tag. Reads two booleans, writes nothing; listMatchV2For checks the counselor is approved.
+  "routes/application.ts",
   "lib/accountability.ts", "lib/aiBudget.ts", "lib/anthropic.ts", "lib/axis/attachments.ts", "lib/axis/drafts/state.ts", "lib/axis/llm.ts", "lib/caseloadTransfer.ts", "lib/documentClaim.ts", "lib/documentExtraction.ts", "lib/email.ts", "lib/eventsDiscovery.ts", "lib/heartbeat.ts", "lib/highSchoolProfile.ts", "lib/profileUpdateDocument.ts", "lib/imports/jobs.ts",
   "lib/imports/files.ts", "lib/imports/heldAddresses.ts", "lib/imports/invitations.ts", "lib/imports/mapping.ts", "lib/imports/retention.ts", "lib/imports/stage.ts",
   "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/listLearning.ts", "lib/listMatchLoad.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",
