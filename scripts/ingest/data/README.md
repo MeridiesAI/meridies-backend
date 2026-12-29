@@ -281,3 +281,13 @@ Application essay, is not tied to a cycle.
 - The 8 already-curated schools were not re-checked: their seed rows cite only
   the school's home page and have no verified date, so they are unverified here.
 - Common App member pages load their requirements by script, so none were used.
+
+## `us-commercial-airports.csv` (list builder v2, airport access)
+
+Not a curated-csv dataset: `scripts/ingest/official-features.ts airports` reads it to work out each college's
+straight-line miles to the nearest commercial airport (`college_feature_values`, `airport_access`, source
+`computed`). 517 US and territory airports of type large or medium with scheduled passenger service and an IATA code,
+taken from OurAirports (public domain, https://davidmegginson.github.io/ourairports-data/airports.csv) on 2026-12-28.
+Columns: `iata, name, municipality, region, type, latitude, longitude`. Regenerate with
+`npx tsx scripts/ingest/airports-refresh.ts` (no database), set `AIRPORT_LIST_YEAR` in
+`src/lib/ingest/officialFeatures.ts` if the year changed, commit, then re-run the airports load.
