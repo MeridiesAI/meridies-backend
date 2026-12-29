@@ -31,6 +31,11 @@ export type FixtureSchool = {
   retention: number | null;
   /** null = no program data (unknown). Otherwise every bachelor's program the school has. */
   programs: Record<string, Program> | null;
+  /**
+   * IPEDS completions (college_completions): first-major bachelor's degrees by 6-digit CIP code (no dot), newest year.
+   * Absent or null = no completions rows (unknown: the 4-digit match decides, as before the data was loaded).
+   */
+  completions?: Record<string, number> | null;
   core: FeatureValues;
   /** college_feature_values beyond the core features (CDS aid, official athletics / safety / airport), missing = unknown. */
   features: Record<string, number>;
@@ -331,6 +336,18 @@ export const EDGE_SCHOOLS: readonly FixtureSchool[] = [
   edge("edge-rocky-marine", "Timberline Marine & Mountain College", { state: "CO", lat: 39.6, lng: -105.3, admit: 74, undergrads: 1200, setting: "Rural", testPolicy: "optional", largestGroupPct: 70, satMid: 1150, gpaMid: 3.3 }, {
     note: "small, rural, near Denver, marine biology, test optional, but not diverse",
     programs: { "2613": { awards: 40, earnings: 39000 }, "0301": { awards: 60, earnings: 43000 }, "2601": { awards: 50, earnings: 42000 } },
+    // Marine biology itself (26.1302): the 6-digit credit 1.0.
+    completions: { "261302": 25, "261301": 15, "030104": 60, "260101": 50 },
+  }),
+  edge("edge-ecology-only", "Saltmarsh College of Ecology", { state: "ME", lat: 43.7, lng: -70.3, admit: 61, undergrads: 3200, setting: "Small city", satMid: 1230, gpaMid: 3.55, fields: ["Sciences"] }, {
+    note: "ecology (26.1301) but no marine biology (26.1302): same 4-digit group only, 6-digit credit 0.7",
+    programs: { "2613": { awards: 55, earnings: 41000 }, "2601": { awards: 90, earnings: 43000 }, "4201": { awards: 70, earnings: 38000 } },
+    completions: { "261301": 55, "260101": 90, "420101": 70 },
+  }),
+  edge("edge-bio-family-6", "Kelpshore University", { state: "NC", lat: 34.2, lng: -77.9, admit: 66, undergrads: 8800, setting: "Suburban", satMid: 1210, gpaMid: 3.5, fields: ["Sciences"] }, {
+    note: "biology (26.01) and biochemistry (26.02), no 26.13 at all: same 2-digit family only, credit 0.4",
+    programs: { "2601": { awards: 160, earnings: 44000 }, "2602": { awards: 60, earnings: 50000 }, "4005": { awards: 40, earnings: 48000 } },
+    completions: { "260101": 160, "260202": 60, "400501": 40 },
   }),
 ];
 

@@ -16,6 +16,7 @@ import { CLASS_SIZE_OPTIONS, EXPERIENTIAL_OPTIONS, FLEXIBILITY_OPTIONS, HOUSING_
 import { INCOME_BAND_KEYS, v2Values } from "../../src/lib/listV2Score.js";
 import { schoolById, type FixtureSchool } from "./fixture.js";
 import type { Persona } from "./personas.js";
+import { completionCodesFor } from "../../src/lib/listV2Load.js";
 import { displayOrder, FITS, offersCip, runV2, toV2School, type V2Run } from "./pipeline.js";
 
 export type Status = "pass" | "fail" | "na";
@@ -342,7 +343,73 @@ const BASE_CHECKS: readonly Check[] = [
         : fail(`family-only schools score as low as ${worstFamily.toFixed(2)}, unrelated up to ${bestUnrelated.toFixed(2)}`);
     },
   },
+  {
+    id: "majors-6digit-tiers",
+    label: "Majors, 6 digits: with completions data, same program 1.0, same 4-digit group 0.7, same family 0.4; without, the 4-digit credit",
+    run: ({ persona, catalog, run }) => {
+      const code = persona.expect?.sixDigit;
+      if (!code) return na();
+      if (!(run.student.majors6 ?? []).flat().includes(code)) return fail(`the major didn't map to the 6-digit program ${code}`);
+      const group = code.slice(0, 4);
+      const fam = code.slice(0, 2);
+      const cips = run.ctx.cips;
+      // Scored over the whole catalog, as if Majors had been relaxed, with the run's own student (its 6-digit codes).
+      const values = v2Values(run.student, catalog.map((s) => toV2School(s, cips, completionCodesFor(run.student.majors6 ?? []))));
+      // The spec's tiers, re-derived from the fixture's raw rows.
+      const expected = (s: FixtureSchool): number => {
+        const groups = Object.keys(s.programs ?? {});
+        const done = s.completions ? Object.keys(s.completions) : null;
+        const hasGroup = groups.includes(group) || (done ?? []).some((c) => c.startsWith(group));
+        const hasFamily = groups.some((g) => g.startsWith(fam));
+        if (done) return done.includes(code) ? 1 : hasGroup ? 0.7 : hasFamily ? 0.4 : 0;
+        return groups.includes(group) ? 1 : hasFamily ? 0.4 : 0;
+      };
+      const bad: string[] = [];
+      const seen = new Set<number>();
+      for (const s of catalog) {
+        if (!s.programs) continue;
+        const got = values.get(s.list.collegeId)?.program_availability;
+        const want = expected(s);
+        if (got === undefined || Math.abs(got - want) > 1e-9) bad.push(`${s.list.name}: ${got} (spec ${want})`);
+        if (s.completions) seen.add(want);
+      }
+      if (bad.length) return fail(names(bad, 3));
+      const missing = [1, 0.7, 0.4].filter((t) => !seen.has(t));
+      if (missing.length) return fail(`the fixture has no school with completions data in tier ${missing.join(", ")}`);
+      return pass(`1.0 / 0.7 / 0.4 tiers on completions schools; ${catalog.filter((s) => s.programs && !s.completions).length} schools without completions keep the 4-digit credit`);
+    },
+  },
+  {
+    id: "majors-6digit-absent-no-change",
+    label: "Majors, 6 digits: without completions data the list is exactly the 4-digit one (and unused completions change nothing)",
+    run: ({ persona, catalog, run }) => {
+      const noData = runV2(persona, catalog, { stripCompletions: true });
+      const fourDigit = runV2(persona, catalog, { stripCompletions: true, noCip6: true });
+      const diff = runDiff(noData, fourDigit);
+      if (diff) return fail(`no completions data, yet the list differs from the 4-digit one: ${diff}`);
+      // A persona without a 6-digit major: completions in the catalog are never read, so nothing moves.
+      if (!(run.student.majors6 ?? []).some((c) => c.length)) {
+        const d = runDiff(run, noData);
+        if (d) return fail(`no 6-digit major, yet completions changed the list: ${d}`);
+      }
+      return pass();
+    },
+  },
 ];
+
+/** The first difference between two runs' lists, values, weights, version and logged rows, else null. */
+export function runDiff(a: V2Run, b: V2Run): string | null {
+  const ids = (r: V2Run) => r.picks.map((p) => `${p.school.collegeId}:${p.fit}`).join(",");
+  if (ids(a) !== ids(b)) return "picks or bands";
+  if (JSON.stringify(a.shown) !== JSON.stringify(b.shown)) return "shown list";
+  if (a.relaxed.join() !== b.relaxed.join()) return "relaxed";
+  if (a.scoringVersion !== b.scoringVersion) return "scoring version";
+  if (JSON.stringify(a.weights) !== JSON.stringify(b.weights)) return "weights";
+  for (const [id, v] of a.values) if (JSON.stringify(v) !== JSON.stringify(b.values.get(id))) return `values of ${id}`;
+  if (a.values.size !== b.values.size) return "values";
+  if (JSON.stringify(a.impressions) !== JSON.stringify(b.impressions)) return "logged rows";
+  return null;
+}
 
 // ---- The 17-parameter path (personas with a form) ----
 

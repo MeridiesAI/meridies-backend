@@ -180,7 +180,10 @@ export const FORM_CONFIG = {
   uniformShare: 0.85,
 } as const;
 
-/** CIP match credits (spec "Majors", review: 4-digit start): same 4-digit group 1.0, same 2-digit family 0.4. */
+/**
+ * CIP match credits (spec "Majors"): same 4-digit group 1.0, same 2-digit family 0.4; when the major names a 6-digit
+ * program and the school has IPEDS completions rows, same 6-digit code 1.0, same group only 0.7, same family 0.4.
+ */
 export const CIP_CREDIT = MAJOR_CREDIT;
 
 /** Ranked majors: #1 x 1.0, #2 x 0.7, #3 x 0.4 (program availability and quality take the best). */

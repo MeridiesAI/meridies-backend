@@ -36,6 +36,8 @@ export type Persona = {
     familyMajor?: boolean;
     /** A broad major that must map to this whole 2-digit family (e.g. "14" for "Engineering"). */
     broadMajor?: string;
+    /** A major that names this 6-digit program (e.g. "261302"): the 6-digit tiers check (1.0 / 0.7 / 0.4). */
+    sixDigit?: string;
   };
 };
 
@@ -191,6 +193,15 @@ export const PERSONAS: readonly Persona[] = [
     incomeBand: null,
     homeState: "IL",
     expect: { familyMajor: true },
+  },
+  {
+    id: "marine-bio-6digit",
+    label: "Marine biology (CIP 26.1302, a 6-digit program): exact program 1.0, ecology-only 0.7, biology-only 0.4",
+    numbers: { sat: 1250, gpaUnweighted: 3.6 },
+    criteria: { ...base, majors: ["Marine Biology"] },
+    incomeBand: null,
+    homeState: "NC",
+    expect: { sixDigit: "261302" },
   },
   // ---- With the student form (the 17-parameter path) ----
   {
