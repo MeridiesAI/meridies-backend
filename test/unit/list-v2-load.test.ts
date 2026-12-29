@@ -19,6 +19,7 @@ function fakeDb(answer: (q: Query) => Answer, rpc: (name: string, args: Record<s
       eq: (c: string, v: unknown) => (q.filters.push(["eq", c, v]), b),
       in: (c: string, v: unknown) => (q.filters.push(["in", c, v]), b),
       not: (c: string, op: string, v: unknown) => (q.filters.push(["not", c, [op, v]]), b),
+      is: (c: string, v: unknown) => (q.filters.push(["is", c, v]), b),
       order: () => b,
       limit: () => b,
       maybeSingle: () => Promise.resolve(answer(q)),
@@ -72,7 +73,9 @@ const asRpc = (rows: FeatureRowIn[]) =>
     r: rows.filter((r) => r.college_id === c).map((r) => [r.feature_key, r.source_type, r.source_year, r.value, r.extracted_at]),
   }));
 
-function world(opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[]; featureRows?: FeatureRowIn[]; noFeatureRpc?: boolean } = {}) {
+function world(
+  opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[]; featureRows?: FeatureRowIn[]; noFeatureRpc?: boolean; workspace?: Record<string, unknown>[] } = {}
+) {
   const featureRows = opts.featureRows ?? FEATURE_ROWS;
   return fakeDb(
     (q) => {
@@ -102,6 +105,7 @@ function world(opts: { answers?: unknown; support?: unknown; notes?: Record<stri
     (name) => {
       if (name === "list_v2_feature_rows")
         return opts.noFeatureRpc ? { data: null, error: { code: "PGRST202" } } : { data: asRpc(featureRows), error: null };
+      if (name === "crm_my_workspace") return { data: opts.workspace ?? [{ firm_id: null, is_admin: true }], error: null };
       if (name === "list_v2_programs")
         return { data: [{ college_id: A, total_awards: 500, programs: [{ cip: "1409", awards: 40, earnings: 90000 }], families: ["14", "52", "x"] }, { college_id: B, total_awards: 300, programs: [] }], error: null };
       return { data: [], error: null };
@@ -193,6 +197,24 @@ test("a counselor note's value sits between official data and scrapes; the newes
   assert.equal(load.schools.get(B)!.features?.honors_program, 0.7, "a note alone counts; an out-of-range value is ignored");
 });
 
+test("counselor notes: only the caller's current workspace (firm, else solo); a student's own run reads none", async () => {
+  const FIRM = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const notesQuery = (db: ReturnType<typeof fakeDb>) => db.seen.filter((q) => q.table === "college_counselor_notes");
+
+  const solo = world();
+  await loadListV2(deps(solo), STUDENT, criteria(), [listSchool(A)]);
+  assert.deepEqual(notesQuery(solo)[0]!.filters.find((f) => f[1] === "firm_id"), ["is", "firm_id", null], "solo: firm_id null only");
+
+  const firm = world({ workspace: [{ firm_id: FIRM, is_admin: false }] });
+  await loadListV2(deps(firm), STUDENT, criteria(), [listSchool(A)]);
+  assert.deepEqual(notesQuery(firm)[0]!.filters.find((f) => f[1] === "firm_id"), ["eq", "firm_id", FIRM], "firm: the firm's notes, not old solo ones");
+
+  const student = world({ workspace: [], notes: [{ college_id: A, feature_key: "greek_life", value: 0.3, updated_at: "2026-12-05T00:00:00Z" }] });
+  const load = await loadListV2(deps(student), STUDENT, criteria(), [listSchool(A)]);
+  assert.equal(notesQuery(student).length, 0, "no workspace: the notes table isn't read");
+  assert.equal(load.schools.get(A)!.features?.greek_life, 0.6, "the scrape stands");
+});
+
 test("a form: preferences made here, the form's majors when the request has none, its free text in the interest paragraph", async () => {
   const db = world({ answers: { version: 1, importance: { support: "very", size: "very" }, sizes: ["under_2k"], majors: ["Software Engineering"], idealCollege: "quirky and near the ocean" } });
   const embedded: string[] = [];
@@ -231,4 +253,43 @@ test("interest paragraph: without the form's fields it is exactly v1's (same cac
     interestParagraph({ ...base, wouldLove: "marine mammal research", idealCollege: "near the ocean.", interestAreas: ["ecology"] }),
     "Intended majors: Biology. Interested in: ecology. Would love: marine mammal research. Ideal college: near the ocean. Tide pools."
   );
+});
+
+test("a broad major: the family code is asked for, and a school with any program of the family covers it", async () => {
+  const db = world();
+  const load = await loadListV2(deps(db), STUDENT, criteria({ majors: ["Engineering"] }), [listSchool(A), listSchool(B)]);
+  assert.deepEqual(load.ctx.cips, ["14"]);
+  const call = db.rpcs.find((r) => r.name === "list_v2_programs")!;
+  assert.deepEqual(call.args.p_cips, ["14"]);
+  assert.deepEqual([...load.ctx.schoolCips.get(A)!], ["14"], "1409 is in family 14");
+  assert.deepEqual([...load.ctx.schoolCips.get(B)!], [], "program data, nothing in the family: fails Majors");
+});
+
+test("the form's dealbreakers: budget priced at the student's net price, places, and the form's majors when the request has none", async () => {
+  const answers = {
+    version: 1,
+    importance: { net_cost: "dealbreaker", location: "dealbreaker", program_availability: "dealbreaker" },
+    budgetMax: 15000,
+    places: ["northeast"],
+    majors: ["Software Engineering"],
+  };
+  const db = world({ answers });
+  const load = await loadListV2(deps(db), STUDENT, criteria(), [listSchool(A), listSchool(B)]);
+  assert.ok(load.prefs);
+  assert.equal(load.ctx.budget?.max, 15000);
+  // A: private, average net price $20,000 (no band for this range) -> over the ceiling; B: no stats -> unknown.
+  assert.equal(load.ctx.budget?.priceOf(A), 20000);
+  assert.equal(load.ctx.budget?.priceOf(B), null);
+  assert.deepEqual(load.ctx.places, ["northeast"]);
+  assert.deepEqual(load.criteria.majors, ["Software Engineering"]);
+  assert.deepEqual(load.ctx.cips, ["1409"]);
+});
+
+test("a track (pre-med) adds its opportunity text to the interest vector; free text stays in the embedded paragraph only", async () => {
+  const { interestWithTracks } = await import("../../src/lib/listV2Load.js");
+  const x = interestWithTracks({ version: 1, lovePrograms: "marine mammal research", idealCollege: "artsy, near the ocean" }, ["Pre-med", "Biology"]);
+  assert.equal(x.wouldLove, "marine mammal research");
+  assert.equal(x.idealCollege, "artsy, near the ocean");
+  assert.ok(x.interestAreas.some((t) => /pre-medical/i.test(t)));
+  assert.deepEqual(interestWithTracks(null, ["Biology"]).interestAreas, []);
 });

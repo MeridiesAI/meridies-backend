@@ -14,6 +14,8 @@
  * Build) live in routes/applicationAi.ts under the same prefix.
  */
 
+import { studentHidesFit } from "../lib/listV2Labels.js";
+import { serviceClient } from "../lib/supabase.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { activityProposalsFromDocument } from "../lib/activityListImport.js";
@@ -340,12 +342,24 @@ async function loadListRow(request: FastifyRequest, id: string): Promise<Row> {
  */
 async function serializeOne(request: FastifyRequest, row: Row) {
   const ids = row.college_id ? [String(row.college_id)] : [];
-  const [counts, photos, logos] = await Promise.all([
+  const [counts, photos, logos, mask] = await Promise.all([
     supplementCounts(request, ids),
     loadCollegePhotos(request.db, ids, request.log),
     collegeLogoUrls(request.db, ids, request.log),
+    fitMask(request),
   ]);
-  return toListCollege(row, counts, photos, logos);
+  return mask(toListCollege(row, counts, photos, logos));
+}
+
+/**
+ * List builder v2: a student of a v2 counselor sees Reach / Target / Safety only when that counselor lets students see
+ * labels (default hidden; lib/listV2Labels.ts studentHidesFit). Everyone else, v1 included, gets rows unchanged. Used
+ * by every answer a student can get with list rows or recommendations (the recommendation routes themselves refuse
+ * students).
+ */
+async function fitMask(request: FastifyRequest): Promise<<T extends { fit: unknown }>(x: T) => T> {
+  const hide = await studentHidesFit(serviceClient(), request.profile.role, request.auth.userId, request.log);
+  return <T extends { fit: unknown }>(x: T): T => (hide ? { ...x, fit: null } : x);
 }
 
 /** The student's name and email, for a Doc's title and who it is shared with. */
@@ -625,10 +639,11 @@ export default async function applicationRoutes(app: FastifyInstance) {
       const q = studentQuery.parse(request.query);
       const row = await readViewableStudent(request, studentInQuestion(request, q.studentId), LIST_READ());
       const board = row ? boardFrom(row) : await boardRows(request, await resolveStudentId(request, q.studentId, "view"));
+      const noFit = await fitMask(request);
       return {
-        rows: board.rows.map((r) => toListCollege(r, board.counts, board.photos, board.logos)),
+        rows: board.rows.map((r) => noFit(toListCollege(r, board.counts, board.photos, board.logos))),
         recommendations: board.openRecs.map((r) =>
-          toRecommendation({ ...r, recommended_by_name: board.names.get(String(r.recommended_by)) ?? null }, board.photos, board.logos)
+          noFit(toRecommendation({ ...r, recommended_by_name: board.names.get(String(r.recommended_by)) ?? null }, board.photos, board.logos))
         ),
       };
     }

@@ -181,11 +181,22 @@ function graduationOf(s: V2School): number | null {
   return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
 }
 
+/**
+ * The school's program rows for one student code: the group's own row, or for a broad major (a 2-digit family, review
+ * follow-up 1) every row of the family that list_v2_programs returned (20261229810003).
+ */
+function rowsFor(s: V2School, cip: string): { awards: number | null; earnings: number | null }[] {
+  if (cip.length !== 2) {
+    const r = s.programs.get(cip);
+    return r ? [r] : [];
+  }
+  return [...s.programs].filter(([k]) => k.startsWith(cip)).map(([, r]) => r);
+}
+
 function earningsOf(student: V2Student, s: V2School): number | null {
   let best: number | null = null;
   for (const c of student.majors[0] ?? []) {
-    const e = s.programs.get(c)?.earnings;
-    if (known(e) && (best == null || e > best)) best = e;
+    for (const r of rowsFor(s, c)) if (known(r.earnings) && (best == null || r.earnings > best)) best = r.earnings;
   }
   return best;
 }
@@ -199,7 +210,8 @@ function qualityOf(student: V2Student, s: V2School): number | null {
   let best = 0;
   student.majors.slice(0, MAJOR_RANK_WEIGHT.length).forEach((cips, i) => {
     let awards = 0;
-    for (const c of cips) awards = Math.max(awards, s.programs.get(c)?.awards ?? 0);
+    // A group: its degrees; a broad major: the degrees of its whole family.
+    for (const c of cips) awards = Math.max(awards, rowsFor(s, c).reduce((a, r) => a + (known(r.awards) ? r.awards : 0), 0));
     best = Math.max(best, MAJOR_RANK_WEIGHT[i]! * (awards / total));
   });
   return best;
@@ -224,7 +236,8 @@ export function majorMatchOf(student: V2Student, s: V2School): number | null {
   student.majors.slice(0, MAJOR_RANK_WEIGHT.length).forEach((cips, i) => {
     if (!cips.length) return;
     let credit = 0;
-    if (cips.some((c) => s.programs.has(c))) credit = CIP_CREDIT.group;
+    // A broad major (2-digit family) is fully met by any program of the family.
+    if (cips.some((c) => (c.length === 2 ? rowsFor(s, c).length > 0 || !!s.families?.has(c) : s.programs.has(c)))) credit = CIP_CREDIT.group;
     else if (s.families && cips.some((c) => s.families!.has(c.slice(0, 2)))) credit = CIP_CREDIT.family;
     best = Math.max(best, MAJOR_RANK_WEIGHT[i]! * credit);
   });

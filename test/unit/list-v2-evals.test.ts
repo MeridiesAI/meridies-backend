@@ -75,6 +75,28 @@ test("majors-family-credit passes now that program availability carries the fami
   assert.equal(check("majors-family-credit").run(ctx).status, "pass");
 });
 
+test("budget-dealbreaker passes now that the form's Net cost dealbreaker is built (no longer an expected fail), and fails on a school over the ceiling", () => {
+  const ctx = ctxFor("tight-budget");
+  assert.equal(check("budget-dealbreaker").expectedFail, undefined);
+  assert.equal(check("budget-dealbreaker").run(ctx).status, "pass");
+  const dear = SCHOOLS.find((s) => s.control === "private" && (s.avgNetPrice ?? 0) > 40000)!;
+  ctx.run.shown.target = [...ctx.run.shown.target, { school: dear.list, miles: null, odds: 50, fit: "target", notVerified: [] }];
+  ctx.run.relaxed = [];
+  assert.equal(check("budget-dealbreaker").run(ctx).status, "fail");
+});
+
+test("majors-broad-family fails when a broad major maps to one group, or a family school loses credit", () => {
+  const ok = ctxFor("broad-engineering");
+  assert.equal(check("majors-broad-family").run(ok).status, "pass");
+  const one = ctxFor("broad-engineering");
+  one.run.ctx = { ...one.run.ctx, cips: ["1401"] };
+  assert.equal(check("majors-broad-family").run(one).status, "fail");
+  const less = ctxFor("broad-engineering");
+  const id = less.run.picks[0]!.school.collegeId;
+  less.run.values.get(id)!.program_availability = 0.4;
+  assert.equal(check("majors-broad-family").run(less).status, "fail");
+});
+
 test("form-weights fails when a weight is off the spec's rules", () => {
   const ctx = ctxFor("form-small-rural");
   assert.equal(check("form-weights").run(ctx).status, "pass");

@@ -18,7 +18,7 @@ It exits 1 only when a check fails that isn't marked "expected fail".
 | File | What |
 |---|---|
 | `fixture.ts` | 72 synthetic schools: 60 generated with a fixed seed (admit 4%-95%, SAT/GPA middles, net price by income band, graduation and retention, programs by 4-digit CIP with degrees and earnings, region, size, setting, test policy, core features, some data missing; plus, from a separate seed so the original numbers didn't move, CDS aid values for about half, athletics division, campus safety, airport access and student-faculty ratio) plus 12 hand-written edge cases (no admit rate, 2% and 100% admit, no programs, no money data, weighted GPA, hidden earnings, an in-state public, an engineering school without software engineering...). No real college or student. |
-| `personas.ts` | 19 golden personas, one object each: strong STEM, strong humanities with a region, average, low-income first-gen, test optional, undecided, strict region, tight budget, artsy small college, athlete, impossible combination, low stats, in-state public, software engineering (family match); and 5 with the student form (the 17-parameter path): small and rural, everything Very important (uniform), private support picks, undecided with Don't cares, every option picked. |
+| `personas.ts` | 20 golden personas, one object each: broad major ("Engineering", the whole 14.xx family), strong STEM, strong humanities with a region, average, low-income first-gen, test optional, undecided, strict region, tight budget (a form with the Net cost dealbreaker and a $15,000 ceiling), artsy small college, athlete, impossible combination, low stats, in-state public, software engineering (family match); and 5 with the student form (the 17-parameter path): small and rural, everything Very important (uniform), private support picks, undecided with Don't cares, every option picked. |
 | `pipeline.ts` | Runs a persona through v1 and v2 the way `POST /colleges/list-builder` does, with the reads replaced by the fixture. The scoring wiring is the route's own (`src/lib/listV2Plan.ts`); **keep the loader shapes, quotas and shown slice in step with the route**. |
 | `checks.ts` | The checks. Each re-derives the spec's answer from the fixture's raw data and compares. |
 | `run.ts` | The report and the exit code. |
@@ -34,7 +34,8 @@ It exits 1 only when a check fails that isn't marked "expected fail".
 | `dealbreakers-respected` | Every school passes each active dealbreaker or is marked not verified for exactly the unknown ones. |
 | `unknown-kept` | A school with unknown data for a dealbreaker is never removed. |
 | `relax-reported` | Relaxed only when nothing passes, in the spec's order (region just before budget, budget last), and reported; plus the persona's `expect.relaxed`. |
-| `budget-dealbreaker` | Shown schools' net price at most the persona's `expect.budgetMax`. **Expected fail** until the phase 3 form adds the budget dealbreaker. |
+| `budget-dealbreaker` | Shown schools' net price at most the persona's `expect.budgetMax` (unknown kept, not verified), unless Budget was relaxed. Built in phase 3. |
+| `majors-broad-family` | A broad major maps to its 2-digit family: every school with a program in the family is kept with availability 1.0, and none without one (unless Majors was relaxed). |
 | `unknown-not-zero` | Unknown odds, net cost (including a public school out of state), graduation, programs, earnings and features are absent, never 0. |
 | `private-income-unlogged` | With and without the income range: identical logged weights, attributes and logged scores; no `net_cost` and no sensitive key in a row; the version ends `+private` only with a range. |
 | `deterministic` | Two runs, and the catalog in reverse order, give the same list. |

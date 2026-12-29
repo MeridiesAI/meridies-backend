@@ -16,7 +16,7 @@ import { CLASS_SIZE_OPTIONS, EXPERIENTIAL_OPTIONS, FLEXIBILITY_OPTIONS, HOUSING_
 import { INCOME_BAND_KEYS, v2Values } from "../../src/lib/listV2Score.js";
 import { schoolById, type FixtureSchool } from "./fixture.js";
 import type { Persona } from "./personas.js";
-import { displayOrder, FITS, runV2, toV2School, type V2Run } from "./pipeline.js";
+import { displayOrder, FITS, offersCip, runV2, toV2School, type V2Run } from "./pipeline.js";
 
 export type Status = "pass" | "fail" | "na";
 export type Outcome = { status: Status; detail?: string };
@@ -53,7 +53,8 @@ function specTests(p: Persona): Partial<Record<SpecConstraint, (s: FixtureSchool
   if (cips.length || unmappedFields.length) {
     out.Majors = (s) => {
       const r: Verdict[] = [];
-      if (cips.length) r.push(s.programs == null ? null : cips.some((g) => g in s.programs!));
+      // A broad major (2-digit family) passes on any group of its family.
+      if (cips.length) r.push(s.programs == null ? null : cips.some((g) => (g.length === 2 ? Object.keys(s.programs!).some((k) => k.startsWith(g)) : g in s.programs!)));
       if (unmappedFields.length) r.push(s.list.fields.length ? unmappedFields.some((f) => s.list.fields.includes(f!)) : null);
       return r.includes(true) ? true : r.includes(null) ? null : false;
     };
@@ -64,6 +65,15 @@ function specTests(p: Persona): Partial<Record<SpecConstraint, (s: FixtureSchool
   if (c.aid in AID_FLOOR) out["Financial aid"] = (s) => (s.list.needRating == null ? null : s.list.needRating >= AID_FLOOR[c.aid]!);
   if (c.diversity === "Yes") out.Diversity = (s) => (s.list.largestGroupPct == null ? null : s.list.largestGroupPct <= DIVERSE_MAX);
   if (c.origin) out.Region = (s) => Math.round(milesBetween(c.origin!, s.list)) <= c.miles;
+  // The form's Net cost dealbreaker with a ceiling (spec "Student form": "Yes (max budget)"): over it fails, an unknown
+  // price keeps the school as not verified, and Budget is relaxed last.
+  const max = p.form?.importance?.net_cost === "dealbreaker" ? p.form.budgetMax : undefined;
+  if (max != null) {
+    out.Budget = (s) => {
+      const price = netPrice(p, s, p.incomeBand);
+      return price == null ? null : price <= max;
+    };
+  }
   return out;
 }
 
@@ -174,7 +184,7 @@ const BASE_CHECKS: readonly Check[] = [
       const want = spec.relaxed.join(" > ") || "none";
       if (got !== want) return fail(`relaxed ${got}, spec says ${want}`);
       const order = RELAX_ORDER_V2.join(">");
-      const specOrder = SPEC_RELAX_ORDER.filter((k) => k !== "Budget").join(">");
+      const specOrder = SPEC_RELAX_ORDER.join(">");
       if (order !== specOrder) return fail(`code relax order ${order} differs from the spec's ${specOrder}`);
       if (persona.expect?.relaxed && persona.expect.relaxed.join(">") !== run.relaxed.join(">"))
         return fail(`persona expects ${persona.expect.relaxed.join(" > ") || "none"}, got ${got}`);
@@ -184,10 +194,10 @@ const BASE_CHECKS: readonly Check[] = [
   {
     id: "budget-dealbreaker",
     label: "Budget is a dealbreaker (net price at most the student's ceiling), relaxed last",
-    expectedFail: (p) => (p.expect?.budgetMax ? "No budget dealbreaker yet: the phase 3 form adds the budget answer (spec relax order: region, then budget last)." : null),
     run: ({ persona, run }) => {
       const max = persona.expect?.budgetMax;
       if (!max) return na();
+      if (run.relaxed.includes("Budget")) return pass("relaxed: nothing was under the ceiling");
       const over = shownPicks(run)
         .filter((p) => !(p.notVerified ?? []).includes("Budget"))
         .filter((p) => {
@@ -212,7 +222,10 @@ const BASE_CHECKS: readonly Check[] = [
         if (s.gradRate == null && s.retention == null && v.graduation !== undefined) bad.push(`${n}: graduation ${v.graduation} with no data`);
         if (netPrice(persona, s, run.student.incomeBand) == null && v.net_cost !== undefined) bad.push(`${n}: net cost ${v.net_cost} with no price for this student`);
         if (s.programs == null && v.program_quality !== undefined) bad.push(`${n}: program quality ${v.program_quality} with no program data`);
-        const earnings = (run.student.majors[0] ?? []).map((c) => s.programs?.[c]?.earnings).filter((e) => e != null);
+        // A broad major (2-digit family) reads every group of the family.
+        const earnings = (run.student.majors[0] ?? [])
+          .flatMap((c) => Object.entries(s.programs ?? {}).filter(([g]) => (c.length === 2 ? g.startsWith(c) : g === c)).map(([, x]) => x.earnings))
+          .filter((e) => e != null);
         if (earnings.length === 0 && v.career_outcomes !== undefined) bad.push(`${n}: career ${v.career_outcomes} with earnings hidden`);
         for (const k of CORE_FEATURE_KEYS) if (s.core[k] == null && v[k] !== undefined) bad.push(`${n}: ${k} ${v[k]} with no value`);
         for (const [k, x] of Object.entries(v)) if (x !== undefined && !Number.isFinite(x)) bad.push(`${n}: ${k} is ${x}`);
@@ -236,6 +249,10 @@ const BASE_CHECKS: readonly Check[] = [
         if (r.impressions.some((i) => "net_cost" in i.weights || "net_cost" in i.attributes)) return fail("net_cost in a logged row");
       }
       if (JSON.stringify(withIncome.loggedWeights) !== JSON.stringify(without.loggedWeights)) return fail("logged weights differ with the range");
+      // A budget dealbreaker prices the schools at the student's own range, so the range decides which schools pass it:
+      // the list (and so each school's percentile scores) depends on it by design. The run is "+private" (checked above),
+      // which keeps it out of learning; the rows still carry no range and no net cost.
+      if (withIncome.ctx.budget) return pass(`range ${band}: budget dealbreaker, the list depends on the range; ${withIncome.impressions.length} rows, version ${withIncome.scoringVersion}`);
       const ids = withIncome.picks.map((p) => p.school.collegeId);
       if (ids.slice().sort().join() !== without.picks.map((p) => p.school.collegeId).sort().join()) return fail("the range changed which schools are candidates");
       const rowOf = (r: V2Run, id: string) => JSON.stringify({ a: r.impressions.find((i) => i.collegeId === id)?.attributes ?? null, m: r.loggedMatch.get(id) });
@@ -276,9 +293,27 @@ const BASE_CHECKS: readonly Check[] = [
       if (run.relaxed.includes("Majors")) return na("Majors relaxed");
       const bad = run.picks
         .filter((p) => !(p.notVerified ?? []).includes("Majors"))
-        .filter((p) => !run.ctx.cips.some((c) => fx(p).programs?.[c]))
+        .filter((p) => !run.ctx.cips.some((c) => offersCip(fx(p), c)))
         .map((p) => p.school.name);
       return bad.length ? fail(`no matching group: ${names(bad)}`) : pass(`groups ${run.ctx.cips.join(", ")}`);
+    },
+  },
+  {
+    id: "majors-broad-family",
+    label: "Majors: a broad major (\"Engineering\") matches its whole 2-digit family, not one 4-digit group",
+    run: ({ persona, catalog, run }) => {
+      if (!persona.expect?.broadMajor) return na();
+      const fam = persona.expect.broadMajor;
+      if (run.ctx.cips.join() !== fam) return fail(`the major mapped to ${run.ctx.cips.join(", ") || "nothing"}, not family ${fam}`);
+      const inFamily = (s: FixtureSchool) => Object.keys(s.programs ?? {}).some((g) => g.startsWith(fam));
+      const have = new Set(run.picks.map((p) => p.school.collegeId));
+      const missing = catalog.filter((s) => s.programs && inFamily(s) && !have.has(s.list.collegeId)).map((s) => s.list.name);
+      if (missing.length) return fail(`schools with a ${fam}.xx program dropped: ${names(missing)}`);
+      const wrong = run.picks.filter((p) => fx(p).programs && !inFamily(fx(p))).map((p) => p.school.name);
+      if (wrong.length && !run.relaxed.includes("Majors")) return fail(`kept without any ${fam}.xx program: ${names(wrong)}`);
+      const partial = run.picks.filter((p) => inFamily(fx(p)) && run.values.get(p.school.collegeId)?.program_availability !== 1).map((p) => p.school.name);
+      if (partial.length) return fail(`a ${fam}.xx school without full availability credit: ${names(partial)}`);
+      return pass(`${run.picks.filter((p) => inFamily(fx(p))).length} schools with a ${fam}.xx program, each credit 1.0`);
     },
   },
   {
