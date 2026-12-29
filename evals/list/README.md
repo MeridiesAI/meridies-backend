@@ -17,9 +17,9 @@ It exits 1 only when a check fails that isn't marked "expected fail".
 
 | File | What |
 |---|---|
-| `fixture.ts` | 72 synthetic schools: 60 generated with a fixed seed (admit 4%-95%, SAT/GPA middles, net price by income band, graduation and retention, programs by 4-digit CIP with degrees and earnings, region, size, setting, test policy, core features, some data missing) plus 12 hand-written edge cases (no admit rate, 2% and 100% admit, no programs, no money data, weighted GPA, hidden earnings, an in-state public, an engineering school without software engineering...). No real college or student. |
-| `personas.ts` | 14 golden personas, one object each: strong STEM, strong humanities with a region, average, low-income first-gen, test optional, undecided, strict region, tight budget, artsy small college, athlete, impossible combination, low stats, in-state public, software engineering (family match). |
-| `pipeline.ts` | Runs a persona through v1 and v2 the way `POST /colleges/list-builder` does, with the reads replaced by the fixture. **Keep its glue in step with the route's `if (v2)` branch** (src/routes/collegesV10.ts). |
+| `fixture.ts` | 72 synthetic schools: 60 generated with a fixed seed (admit 4%-95%, SAT/GPA middles, net price by income band, graduation and retention, programs by 4-digit CIP with degrees and earnings, region, size, setting, test policy, core features, some data missing; plus, from a separate seed so the original numbers didn't move, CDS aid values for about half, athletics division, campus safety, airport access and student-faculty ratio) plus 12 hand-written edge cases (no admit rate, 2% and 100% admit, no programs, no money data, weighted GPA, hidden earnings, an in-state public, an engineering school without software engineering...). No real college or student. |
+| `personas.ts` | 19 golden personas, one object each: strong STEM, strong humanities with a region, average, low-income first-gen, test optional, undecided, strict region, tight budget, artsy small college, athlete, impossible combination, low stats, in-state public, software engineering (family match); and 5 with the student form (the 17-parameter path): small and rural, everything Very important (uniform), private support picks, undecided with Don't cares, every option picked. |
+| `pipeline.ts` | Runs a persona through v1 and v2 the way `POST /colleges/list-builder` does, with the reads replaced by the fixture. The scoring wiring is the route's own (`src/lib/listV2Plan.ts`); **keep the loader shapes, quotas and shown slice in step with the route**. |
 | `checks.ts` | The checks. Each re-derives the spec's answer from the fixture's raw data and compares. |
 | `run.ts` | The report and the exit code. |
 | `env.ts` | Placeholder env, loaded first, so the eval can never pick up a real project from a `.env`. |
@@ -39,7 +39,14 @@ It exits 1 only when a check fails that isn't marked "expected fail".
 | `private-income-unlogged` | With and without the income range: identical logged weights, attributes and logged scores; no `net_cost` and no sensitive key in a row; the version ends `+private` only with a range. |
 | `deterministic` | Two runs, and the catalog in reverse order, give the same list. |
 | `majors-exact-group` | A school kept on the Majors dealbreaker offers the same 4-digit CIP group. |
-| `majors-family-credit` | A school with only the same 2-digit family scores above one with nothing related. **Expected fail** until family credit (0.4) is wired into scoring. |
+| `majors-family-credit` | Program availability: the exact 4-digit group 1.0, a family-only school 0.4, above one with nothing related. |
+| `form-weights` | A form persona's weights equal the spec's rules re-derived: Dealbreaker/Very 1.0, Somewhat 0.5, Don't care 0, unanswered defaults, every option picked = 0, no major = 0 for the major parameters, undecided raise, 25% slack, top-3 x1.5. |
+| `form-unanswered-defaults` | Unanswered parameters: universal 0.5, taste 0. |
+| `form-uniform-flag` | Nearly uniform answers (6+ answers, 85% the same) are flagged; weights untouched. |
+| `closer-ordinal` | Size and setting: 1 in a picked option, 0.6 / 0.2 / 0 by steps away, unknown absent. |
+| `existence-type` | Research, study abroad, co-op: no = 0, yes = strength, unknown absent; the picked experiences only. |
+| `dont-care-ignored` | A Don't care parameter has weight 0 and its follow-ups change nothing. |
+| `private-support-unlogged` | The private support picks never reach a logged row (no `support` / `net_cost` weight, no `support_programs` / `net_price` attribute), logged scores don't depend on them, and a run they shaped ends `+private`. |
 
 ## Adding
 

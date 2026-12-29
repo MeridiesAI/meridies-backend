@@ -32,6 +32,9 @@ export type FixtureSchool = {
   /** null = no program data (unknown). Otherwise every bachelor's program the school has. */
   programs: Record<string, Program> | null;
   core: FeatureValues;
+  /** college_feature_values beyond the core features (CDS aid, official athletics / safety / airport), missing = unknown. */
+  features: Record<string, number>;
+  studentFacultyRatio: number | null;
   /** What makes a hand-written edge school interesting (shown in the report). */
   note?: string;
 };
@@ -116,6 +119,27 @@ const SETTINGS = ["Rural", "Small city", "Major city", "Suburban", "College town
 // ---- the generator ----
 
 export const GENERATED_COUNT = 60;
+
+/**
+ * The 17-parameter path's extra values. Their own fixed-seed generator per school, so adding them changed none of the
+ * numbers above (the original fixture's random sequence is untouched).
+ */
+function extras(i: number, admit: number, undergrads: number, control: string): Pick<FixtureSchool, "features" | "studentFacultyRatio"> {
+  const r = mulberry32(9_000 + i);
+  const f: Record<string, number> = {};
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  // CDS for about half the schools (the 50-100 college first pass), more of the selective ones.
+  if (r() < (admit < 40 ? 0.8 : 0.4)) {
+    f.pct_need_met = r2(clamp(control === "private" && admit < 25 ? 0.95 + r() * 0.05 : 0.45 + r() * 0.4, 0, 1));
+    if (r() < 0.8) f.merit_share = r2(admit < 15 ? r() * 0.05 : 0.1 + r() * 0.4);
+    if (r() < 0.7) f.merit_avg_award = r2(admit < 15 ? r() * 0.1 : 0.15 + r() * 0.5);
+  }
+  if (r() < 0.9) f.athletics_division = undergrads > 15000 ? (r() < 0.7 ? 1 : 0.85) : undergrads > 5000 ? (r() < 0.5 ? 0.5 : 0.75) : 0.3;
+  if (r() < 0.85) f.campus_safety = r2(r());
+  if (r() < 0.95) f.airport_access = r2(r());
+  const ratio = undergrads < 3000 ? 8 + Math.round(r() * 6) : 12 + Math.round(r() * 10);
+  return { features: f, studentFacultyRatio: r() < 0.93 ? ratio : null };
+}
 
 function core(undergrads: number, admit: number, profile: string): FeatureValues {
   const out: FeatureValues = {};
@@ -209,6 +233,7 @@ function generated(i: number): FixtureSchool {
     retention: chance(0.05) ? null : retention,
     programs,
     core: core(undergrads, admit, profile),
+    ...extras(i, admit, undergrads, control),
   };
 }
 
@@ -251,6 +276,8 @@ function edge(id: string, name: string, over: Partial<ListSchool>, rest: Partial
     retention: 0.8,
     programs: comp,
     core: { small_classes: 0.5, undergrad_research: 0.5 },
+    features: {},
+    studentFacultyRatio: 14,
     ...rest,
   };
 }

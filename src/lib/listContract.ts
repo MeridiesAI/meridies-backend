@@ -179,8 +179,12 @@ export const LEARNING_CONFIG = {
    * count less (alpha 1: half at the top, two thirds at 2, five sixths at 5). Removals count in full.
    */
   positionBiasAlpha: 1,
-  /** Only impressions of these scoring versions are learned from (and never one ending "+private"). */
-  learnableVersionPrefixes: ["v2-"],
+  /**
+   * Only impressions of these scoring versions are learned from (and never one ending "+private"): the card-sort path
+   * only. A form run's weights are the 17 parameters (lib/listV2Params.ts), which mean something else, so "v2-form-…"
+   * rows are not learned from yet; form-run learning is a later step (AGENTS.md, list builder v2 learning).
+   */
+  learnableVersionPrefixes: ["v2-cards-"],
   /** Logistic regression: full-batch gradient descent on the weighted mean log loss, with an L2 penalty. */
   fit: { iterations: 400, learningRate: 2, l2: 0.01 },
   /** A coefficient becomes a weight move of tanh(coef / coefScale), before shrinkage and the cap. */

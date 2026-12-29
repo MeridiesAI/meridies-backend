@@ -159,6 +159,23 @@ export function opportunityRaw(hits: OpportunityHit[], topK: number = MATCH_CONF
 }
 
 /**
+ * List builder v2's opportunity score (spec "Scoring and ranking" step 3): each opportunity's cosine x its category's
+ * weight, the top K OF THOSE averaged, so a strong academic program isn't pushed out of the top 3 by a slightly more
+ * similar community one (v1's `opportunityRaw` picks the top K by cosine, then averages their weighted scores).
+ */
+export function opportunityRawWeighted(hits: OpportunityHit[], topK: number = MATCH_CONFIG.topK): { raw: number | null; top: TopOpportunity[] } {
+  const usable = hits
+    .filter((h) => h.category in OPPORTUNITY_CATEGORIES && Number.isFinite(h.similarity) && Number.isFinite(h.weighted))
+    .sort((a, b) => b.weighted - a.weighted || b.similarity - a.similarity || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, Math.max(1, topK));
+  if (usable.length === 0) return { raw: null, top: [] };
+  return {
+    raw: mean(usable.map((h) => h.weighted)),
+    top: usable.map(({ id, name, category, quote, sourceUrl }) => ({ id, name, category, quote, sourceUrl })),
+  };
+}
+
+/**
  * Min-max across the candidates: the best 1, the worst 0. When every candidate has the same raw score (or there is
  * one), there is nothing to tell them apart and each gets 0.5.
  */
@@ -246,6 +263,10 @@ export type InterestInput = {
   activities: { name: string | null; position: string | null; category: string | null; description: string | null }[];
   /** The prompts of the cards the student rated "love". */
   lovedCards: string[];
+  /** List builder v2's form (absent for v1, so its paragraph and cached vector are unchanged). */
+  wouldLove?: string | null;
+  idealCollege?: string | null;
+  interestAreas?: string[];
 };
 
 const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
@@ -265,6 +286,12 @@ export function interestParagraph(input: InterestInput): string {
   const parts: string[] = [];
   const majors = input.majors.map(clean).filter(Boolean);
   if (majors.length) parts.push(`Intended majors: ${majors.join(", ")}.`);
+  const areas = (input.interestAreas ?? []).map(clean).filter(Boolean);
+  if (areas.length) parts.push(`Interested in: ${areas.join(", ")}.`);
+  const love = trimEnd(clean(input.wouldLove), ".!?");
+  if (love) parts.push(`Would love: ${love}.`);
+  const ideal = trimEnd(clean(input.idealCollege), ".!?");
+  if (ideal) parts.push(`Ideal college: ${ideal}.`);
   const headline = trimEnd(clean(input.headline), ".!?");
   if (headline) parts.push(`${headline}.`);
   const activities = input.activities
