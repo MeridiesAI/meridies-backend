@@ -81,6 +81,24 @@ try {
   check("both the correction and the undo are kept", history === "2", history);
   const again = await rest(editor.token, "POST", "/rest/v1/rpc/revert_major_alias", { p_alias_id: alias, p_college_id: college, p_note: null });
   check("nothing left to undo is refused", again.status >= 400 && again.body?.code === "22023", `${again.status}`);
+
+  // ---- Undo steps back one correction at a time (20261229860001) ----
+  const correct = (code) => rest(counselor.token, "POST", "/rest/v1/rpc/correct_major_alias", { p_alias_id: alias, p_college_id: college, p_cip_code: code, p_note: null });
+  const undoOnce = () => rest(editor.token, "POST", "/rest/v1/rpc/revert_major_alias", { p_alias_id: alias, p_college_id: college, p_note: null });
+  const state = () => sql(`select cip_code || '|' || (corrected_at is not null) from public.college_major_aliases where id = '${alias}'`);
+  await correct("1107");
+  await correct("5007");
+  const first = await undoOnce();
+  check("two corrections, one undo: the first correction stands", first.body?.cip_code === "1107" && first.body?.corrected === true && (await state()) === "1107|true", JSON.stringify(first.body));
+  const second = await undoOnce();
+  check("a second undo goes one further back, to the crawl's own code", second.body?.cip_code === "0901" && second.body?.corrected === false && (await state()) === "0901|false", JSON.stringify(second.body));
+  const third = await undoOnce();
+  check("a third has nothing to undo", third.status >= 400 && third.body?.code === "22023", `${third.status}`);
+  await correct("1107");
+  await undoOnce();
+  await correct("5007");
+  const last = await undoOnce();
+  check("fix, undo, fix, undo hands the row back to the crawl", last.body?.corrected === false && (await state()) === "0901|false", JSON.stringify(last.body));
 } finally {
   if (ids.length) await sql(`delete from public.college_opportunities where id in (${ids.map((i) => `'${i}'`).join(",")})`);
   await sql(`delete from public.college_opportunities where name like '% ${tag}'`);
