@@ -103,6 +103,35 @@ if (enabled) {
   const shared = Object.keys(before).filter((id) => id in after);
   check("logged scores are the same whatever the income range", r2.status === 200 && shared.length > 0 && shared.every((id) => before[id] === after[id]), `${shared.length}`);
 
+  // Learned weights end to end (lib/listLearnedWeights.ts v2RunWeights), only when the API also runs with
+  // LIST_LEARNED_WEIGHTS=true. A row scoped to this counselor (not global), so suites running in parallel aren't touched.
+  if (process.env.LIST_LEARNED_WEIGHTS === "true") {
+    const fresh = await studentOf(owner, "lv2-learned");
+    await sql(`insert into public.list_learned_weights (batch_id, scope, counselor_id, weights, evidence, n, share, config_version)
+               values (gen_random_uuid(), 'counselor', '${owner.id}', '{"greek_life": 0.2, "graduation": 0.6}', '{"greek_life": 80, "graduation": 80}', 80, 0.6154, 'learn-v1-2026-12')`);
+    const runRows = async (version) => {
+      for (let i = 0; i < 50; i++) {
+        const got = JSON.parse(await sql(`select coalesce(json_agg(json_build_object('v', scoring_version, 'w', weights)), '[]') from public.list_builder_impressions
+             where student_id = '${fresh.id}' and scoring_version = '${version}'`));
+        if (got.length) return got;
+        await pause(100);
+      }
+      return [];
+    };
+    const r3 = await call(owner.token, "POST", "/colleges/list-builder", { studentId: fresh.id, criteria: CRITERIA });
+    const learnedRows = await runRows("v2-official-2026-12+learned");
+    check("a no-form v2 student's run with learned weights is logged +learned", r3.status === 200 && learnedRows.length > 0, `${r3.status} ${learnedRows.length}`);
+    check("...with the learned weights logged", learnedRows.every((x) => x.w.greek_life === 0.2 && x.w.graduation === 0.6 && !("net_cost" in x.w)), JSON.stringify(learnedRows[0]?.w));
+    await sql(`insert into public.student_list_private_answers (student_id, income_band) values ('${fresh.id}', '30-48k')
+               on conflict (student_id) do update set income_band = excluded.income_band`);
+    const r4 = await call(owner.token, "POST", "/colleges/list-builder", { studentId: fresh.id, criteria: CRITERIA });
+    const privateRows = await runRows("v2-official-2026-12+learned+private");
+    check("...and a +private student is logged +learned+private", r4.status === 200 && privateRows.length > 0, `${r4.status} ${privateRows.length}`);
+    await sql(`delete from public.list_learned_weights where counselor_id = '${owner.id}'`);
+  } else {
+    console.log("SKIP  learned-weights route checks: the API runs with LIST_LEARNED_WEIGHTS off");
+  }
+
   // Leave the counselor on v1 for the suites that follow (list-learning tests that a client cannot set the flag).
   await sql(`update public.profiles set list_match_v2 = false where id = '${owner.id}'`);
 } else {
