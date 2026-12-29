@@ -126,6 +126,7 @@ src/
 │   ├── polygonEstimate.ts # Estimate with AI: the scoring prompt (anchored to the admitted-student polygon's scale), the schema, cleanEstimate (pure)
 │   ├── resume.ts          # resume builder: the older bullet drafting prompt and the checks on its answer
 │   ├── collegeAccessibility.ts # Accessibility & Support: the shared record, a practice's override on top, the 180-day stale rule, the research job (every field quote-checked, sourced; never the IPEDS percent)
+│   ├── ingest/ipedsCompletions.ts # IPEDS Completions (C<year>_A): bachelor's degrees per 6-digit CIP into college_completions (list builder v2)
 │   ├── ingest/ipedsAccessibility.ts # the IPEDS percent registered with disability services: CSV, row reading, the insert/update plan (the variable name is an argument, never guessed)
 │   ├── resumeImport.ts    # resume import: an existing resume's lines sorted into the builder's document; every value must be a piece of the resume's own text, lines left out come back as unplaced
 │   ├── resumeDoc.ts       # resume builder v2: the 8-format document schema (strict, 60000 bytes) and Polish (prompt, schema, the number guard)
@@ -174,6 +175,8 @@ src/
 │   ├── listV2Score.ts     # list builder v2: official parameters, the thin-data-safe score, percentile blend, what is logged (pure)
 │   ├── listV2.ts          # list builder v2: dealbreakers with unknown kept, relax order with Region, bands, quotas (pure)
 │   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs in one list_v2_programs call) on top of v1's loader
+│   ├── cip6Titles.ts, cip6.ts # list builder v2: every 6-digit CIP 2020 program (generated) and its lookup/search (pure)
+│   ├── listV2Completions.ts # list builder v2: 6-digit bachelor's programs per school (IPEDS Completions) in one list_v2_completions call; not wired in yet
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -3812,6 +3815,41 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Deploy order:** either; `20261227000001` is the programs function only (not in `REQUIRED_SCHEMA`); without it and
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
+
+## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
+
+Data and a reader only: **nothing in the v2 build reads it yet** (v2 still matches 4-digit groups from
+`college_fields_of_study`). A later PR moves majors to the spec's 6-digit levels (same 6-digit code 1.0, same 4-digit
+group 0.7, same 2-digit family 0.4) using what is below.
+
+- **Table** `college_completions` (`20261229400001`): one row per (college, `cip6`, `data_year`); `cip6` is the NCES code
+  without the dot (`110701`, like `college_fields_of_study`'s `1107`); `awards` = first-major bachelor's degrees
+  (`CTOTALT`, `MAJORNUM` 1; 0 = reported with no graduates, still offered), `second_major_awards` = `MAJORNUM` 2 (null
+  when none). `data_year` is the year the award year ends (2024 = July 2023 to June 2024, NCES's file name). Older
+  years are kept; readers use each college's newest. Catalog data: authenticated reads, service role writes, approval
+  gate attached.
+- **Reader** `public.list_v2_completions(college_ids, cips)` (`20261229400002`, SECURITY INVOKER, authenticated +
+  service_role, at most 2,000 colleges and 50 codes): per school with rows, `{ college_id, data_year, total_awards,
+  programs: [{ cip, awards, second_major_awards }] }` for its newest year, only the codes asked for; a school with no
+  rows is absent (unknown). TypeScript: `readCompletions` in `lib/listV2Completions.ts` (never throws; missing function
+  or error = unknown, logged by code).
+- **Load** (a person runs it, never CI): `npm run ingest:completions -- --year 2024 --dry-run`, check the counts, then
+  without `--dry-run`. Source `https://nces.ed.gov/ipeds/datacenter/data/C<year>_A.zip` (C2024_A is the newest on
+  2026-12-28; C2025_A answered 404). `--csv <file>` reads a downloaded CSV instead. Only schools already in the catalog
+  (by `unitid`) are written; idempotent upsert on the primary key. The 2024 file has 81,872 bachelor's school-programs
+  at 2,440 schools. Rules in `lib/ingest/ipedsCompletions.ts`. Needs `20261229400001` applied first.
+- **The 6-digit CIP list** for the form's major search: `lib/cip6Titles.ts` (1,734 programs, GENERATED from NCES
+  `CIPCode2020.csv` by `npm run cip:titles -- ./CIPCode2020.csv > src/lib/cip6Titles.ts`; same left-out families as
+  `cipCodes.ts`) and its loader `lib/cip6.ts` (`cip6Title`, `cip6Group`, `cip6InGroup`, `searchCip6`). The nickname
+  list (CS, poli sci...) stays in `cipMatch.ts` at 4 digits for now.
+- **Deploy order:** `…0001` then `…0002` (the function reads the table), either relative to the code. Not in
+  `REQUIRED_SCHEMA`. Tests: `test/unit/ipeds-completions.test.ts` (fixture `test/fixtures/completions-sample.csv`),
+  `test/integration/college-completions.test.mjs`.
+- **Merge order with the other v2 PRs (2026-12-28):** the production workflow runs `supabase db push --linked` without
+  `--include-all`, so a migration file that sorts before production's newest applied one is refused. Merge and apply
+  in timestamp order: `20261229300001` (official data, #275), then `20261229400001`-`02` (this), then `20261229500001`
+  (learning, #273). If a later one has already been applied, rename the waiting files to a timestamp after it before
+  merging (only comments and docs mention them; update those too). Never `migration repair`.
 
 ## Anthropic / AI rules
 
