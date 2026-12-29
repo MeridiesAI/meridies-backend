@@ -34,6 +34,15 @@ export const SCORING_VERSION_V2 = "v2-official-2026-12";
  */
 export const SCORING_VERSION_V2_PRIVATE = `${SCORING_VERSION_V2}+private`;
 
+/**
+ * The version an impression row logs: "+learned" when stored learned weights (lib/listLearnedWeights.ts) changed any of
+ * the student's weights, then "+private" when the student's own income range priced the schools (always last, so
+ * isLearnableScoringVersion keeps refusing it).
+ */
+export function scoringVersionV2(o: { learned: boolean; privateIncome: boolean }): string {
+  return `${SCORING_VERSION_V2}${o.learned ? "+learned" : ""}${o.privateIncome ? "+private" : ""}`;
+}
+
 /** Whether learning may use an impression row of this scoring version: never one priced by a private income range. */
 export const isLearnableScoringVersion = (version: string | null | undefined): boolean => !!version && !version.endsWith("+private");
 

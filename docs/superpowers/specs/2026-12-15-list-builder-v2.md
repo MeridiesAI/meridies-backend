@@ -64,6 +64,15 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Review data (Niche or similar) | Skip for now |
 | Counselor notes format | A short note (≤ 500 characters) plus one tag, private to the practice |
 | Per-counselor learning threshold | 50 choices |
+| Learning: what counts as a choice (2026-12-28, build) | A keep (added or recommended) or a remove linked to a shown v2 list (`run_id`); the newest per list and school wins. Only these "usable" choices count toward the gates |
+| Learning: whose vote a choice is | The student's primary counselor (`profiles.counselor_id`), whoever clicked |
+| Learning: who joins the global fit | Only counselors with at least 50 usable choices (one vote each); smaller counselors wait |
+| Learning: per-counselor prior | The global learned weights when the global gate is met, else the hand-set prior; the ±0.2 cap is always measured from the hand-set prior |
+| Learning: which runs | Scoring versions starting `v2-` (v1 runs are left out), never `+private`; runs scored with learned weights (`+learned`) are kept |
+| Learning: coefficient to weight | target = prior + tanh(coef / 4), held to the range (universal 0..1, taste -1..1); moved by min(level share, feature share), both n/(n+50) |
+| Learning: time decay / position bias | Half-life 180 days, nothing older than 730 days; a keep at position p counts 1/(1 + 1/p) |
+| Learning: "student first" | A learned weight replaces only a weight still equal to the no-form default for that student (taste 0, universal 0.5; career and program quality stay 0 without a major) |
+| Learning: switch | Env `LIST_LEARNED_WEIGHTS=true` (off by default) and a stored row; the ±0.2 cap stays until the team raises it in `LEARNING_CONFIG` |
 | Embedding model | Keep gte-small until the personas say otherwise |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
 

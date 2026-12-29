@@ -165,6 +165,7 @@ src/
 │   ├── studentListFit.ts   # the Reach / Target / Safety tag on a school a student added from Build College Lists (server-computed)
 │   ├── listLearning.ts    # list-builder learning: what Build College Lists showed and what was added/removed/recommended (service role, never awaited)
 │   ├── listContract.ts    # the list-match contract: core features, opportunity categories, card -> feature map, match and learning numbers (definitions only)
+│   ├── listLearnedWeights.ts # list builder v2 learning: samples, logistic fit, guards, the offline job's store, the read path (LIST_LEARNED_WEIGHTS)
 │   ├── listMatch.ts       # list matching (LIST_MATCH_ENABLED): student weights, core/opportunity/final scores, order inside a band, the explain check (pure)
 │   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC; the per-counselor v2 switch
 │   ├── featurePrecedence.ts # list builder v2: which source's value a college attribute takes (official > counselor note > licensed > scraped) (pure)
@@ -3661,7 +3662,7 @@ later. **Nothing here changes a ranking**; nothing reads these tables yet.
   `universal` ones only help a match, `taste` ones follow the student's preference), `OPPORTUNITY_CATEGORIES` with prior
   weights, `CARD_FEATURE_MAP` (preference card key -> feature and sign; the sign follows the card's situation, so the
   `housing` card, "guaranteed for one year only", is -1 on `residential`), `MATCH_CONFIG` and `LEARNING_CONFIG`.
-  Definitions only; nothing reads them yet. Keys are stored, so add, never rename. `test/unit/list-contract.test.ts`
+  `LEARNING_CONFIG` is read by v2 learning (below). Keys are stored, so add, never rename. `test/unit/list-contract.test.ts`
   checks every mapped card exists in the seed (`20261105000006`).
 - **Embeddings** (`lib/embeddings.ts`): `embed(texts)` runs `Supabase/gte-small` in process with
   `@huggingface/transformers` (mean pooling, unit length, 384 numbers, the `college_opportunities.embedding` size).
@@ -3812,6 +3813,45 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Deploy order:** either; `20261227000001` is the programs function only (not in `REQUIRED_SCHEMA`); without it and
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
+
+## List builder v2: learning (`20261229500001`; `lib/listLearnedWeights.ts`, `scripts/learn/list-weights.ts`)
+
+Spec "Learning" and the review's "Learning gate"; defaults in the spec's decision table. **Changes no list today**:
+learned weights reach a list only when the offline job has stored a row (a gate met) AND `LIST_LEARNED_WEIGHTS=true` on
+the API (off by default). Either missing: nothing is read (flag off) or nothing applies (no row), and v2 scores exactly as
+in phase 2. v1 never reads any of it.
+
+- **Every number is in `LEARNING_CONFIG`** (`lib/listContract.ts`): global gate 10 counselors x 50 usable choices
+  (`minFirms` dropped), per-counselor 50, shrinkage k 50, 30 choices of evidence per feature, cap ±0.2, half-life 180
+  days (nothing older than 730), position bias alpha 1, learnable versions `v2-`, the fit settings and `version`
+  (stored on each row; a reader ignores rows of another version, so **bump it when a change alters what a weight means**).
+- **Usable choice** (`samplesFrom`): a `list_builder_choices` row with a `run_id` whose impression (same run and school)
+  has a learnable `scoring_version` (`isLearnableVersion`: starts `v2-`, never ends `+private`). added / recommended =
+  kept, removed = removed; the newest per (run, school, student) wins. Its counselor is the student's primary
+  counselor; a student whose counselor isn't approved, or whose counselor or counselor's firm has `exclude_from_learning` (or can't be read), is left out
+  at fit time too (`clearedCounselors`), so flagging an account later also drops its history from the next run.
+- **Model** (`fitLogistic`): weighted logistic regression, pure TS, inputs the logged attributes centred at 0.5 (unknown
+  = 0, so a feature moves only on samples that know it). Weights per sample: time decay x position discount on keeps,
+  then each counselor's sum scaled to 1 (one counselor, one vote). `learnedFromFit`: target prior + tanh(coef / 4),
+  moved by min(n/(n+k), evidence/(evidence+k)), capped ±0.2 from the hand-set `PRIOR_WEIGHTS` (universal 0.5, taste 0),
+  universal kept 0..1. Net cost is never logged, so never learned (`LEARNABLE_KEYS`).
+- **Levels** (`learnAll`): global from the qualifying counselors only (n = their count); per-counselor (n = their
+  choices) fitted with the global weights as prior. Only moved parameters are stored.
+- **Storage** `list_learned_weights`: service role only (RLS, no client grants, approval gate), one row per level, a
+  run inserts a new `batch_id` then deletes every other batch (`storeLearnedWeights`), so a gate no longer met loses its
+  row. `learnedRows` runs `assertNoSensitive`.
+- **The job**: `npm run learn:list-weights` (dry run, prints counts and moved parameter names, never an id) and
+  `-- --write` to store. Needs `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` **in the environment** (it reads whatever
+  env it is given: never point it at production from a laptop; a person runs it there). No model calls. Not scheduled
+  yet: run it by hand (or add a Railway cron) once the gate is near.
+- **Read path** (`POST /colleges/list-builder`, v2 branch): `loadLearnedWeights(svc, studentId, log)` (counselor's own
+  row, else global, else null; never throws; a missing table pauses it 5 minutes), then `applyLearned(own, defaults,
+  learned)`: **student first**, only a weight still equal to the no-form default (`v2Weights(studentWeights([]), ...)`)
+  is replaced; a universal default of 0 (career / program quality without a major) stays 0. When anything changed, the
+  run logs `scoringVersionV2` = `v2-official-2026-12+learned` (and `+private` stays last, still unlearnable).
+- **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
+  one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
+  client reads or writes the table.
 
 ## Anthropic / AI rules
 

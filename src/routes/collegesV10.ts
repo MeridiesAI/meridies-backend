@@ -51,7 +51,8 @@ import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainPro
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { loadListV2 } from "../lib/listV2Load.js";
-import { loggedAttributes, SCORING_VERSION_V2, SCORING_VERSION_V2_PRIVATE, scoreV2, UNLOGGED_ATTRIBUTES, usesPrivateIncome, v2Values, v2Weights } from "../lib/listV2Score.js";
+import { applyLearned, loadLearnedWeights } from "../lib/listLearnedWeights.js";
+import { loggedAttributes, scoreV2, scoringVersionV2, UNLOGGED_ATTRIBUTES, usesPrivateIncome, v2Values, v2Weights } from "../lib/listV2Score.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
@@ -1489,7 +1490,12 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     if (v2) {
       const deps = await defaultMatchDeps(request.db, request.log);
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
-      const weights = v2Weights(load.match?.weights ?? studentWeights([]), load.student);
+      // Learned weights (lib/listLearnedWeights.ts; LIST_LEARNED_WEIGHTS on AND a stored row): only for the parameters
+      // the student left at the default (student first). Off or nothing stored: exactly the student's weights.
+      const learned = await loadLearnedWeights(serviceClient(), b.studentId, request.log);
+      const own = v2Weights(load.match?.weights ?? studentWeights([]), load.student);
+      const withLearned = learned ? applyLearned(own, v2Weights(studentWeights([]), load.student), learned.weights) : null;
+      const weights = withLearned?.weights ?? own;
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
       let values = new Map<string, Record<string, number | undefined>>();
       // What is logged is scored WITHOUT the unlogged parameters (net cost), so a logged score, the logged weights and
@@ -1504,7 +1510,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       relaxed = built.relaxed;
       // The shown schools and their order still follow the full score, net cost included; when the student's private
       // income range priced them, the rows say so and are kept out of learning (lib/listV2Score.ts).
-      const version = usesPrivateIncome(load.student) ? SCORING_VERSION_V2_PRIVATE : SCORING_VERSION_V2;
+      const version = scoringVersionV2({ learned: !!withLearned?.applied.length, privateIncome: usesPrivateIncome(load.student) });
       scoring = { version, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
       if (b.perTier === undefined) {
         const available = { reach: 0, target: 0, likely: 0 };

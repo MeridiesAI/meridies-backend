@@ -45,7 +45,8 @@ const kid = await studentOf(owner, "ll-student");
 
 // ---- The tables: no client reads or writes the logs; the catalog tables are read-only ----
 {
-  for (const t of ["list_builder_impressions", "list_builder_choices"]) {
+  // list_learned_weights (20261229500001): the learned weights are service-role only too.
+  for (const t of ["list_builder_impressions", "list_builder_choices", "list_learned_weights"]) {
     const read = await rest(owner.token, "GET", `/rest/v1/${t}?select=id&limit=1`);
     check(`a counselor can't read ${t}`, read.status >= 400, `${read.status}`);
     const write = await rest(owner.token, "POST", `/rest/v1/${t}`, { student_id: kid.id });
