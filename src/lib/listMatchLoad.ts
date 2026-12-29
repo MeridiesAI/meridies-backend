@@ -70,6 +70,12 @@ export type MatchLoadDeps = {
   log: Log;
   deadlineMs?: number;
   now?: () => number;
+  /**
+   * List builder v2 only (profiles.list_match_v2): read crawl v2's data too, its 'scraped_v2' feature values and its
+   * programs (match_college_opportunities p_crawl_v2). Off for v1 lists, which then read exactly what they read
+   * before crawl v2 existed.
+   */
+  crawlV2?: boolean;
 };
 
 // ---- A missing migration: one warning, then quiet for a while ----
@@ -215,10 +221,10 @@ export async function interestVector(deps: MatchLoadDeps, studentId: string, par
  * per source, 20261222000001) with the winner picked by lib/featurePrecedence.ts; until that table exists, from
  * college_core_features as before.
  */
-async function readFeatures(db: Db, ids: string[], now: number, log: Log): Promise<Map<string, FeatureValues>> {
+async function readFeatures(db: Db, ids: string[], now: number, log: Log, crawlV2: boolean): Promise<Map<string, FeatureValues>> {
   if (now >= perSourceMissingUntil) {
     try {
-      return await readFeatureValues(db, ids);
+      return await readFeatureValues(db, ids, crawlV2);
     } catch (err) {
       if (!isSchemaMissing(err)) throw err;
       perSourceMissingUntil = now + PAUSE_MS;
@@ -231,7 +237,10 @@ async function readFeatures(db: Db, ids: string[], now: number, log: Log): Promi
 export const FEATURE_VALUES_MIGRATION = "20261222000001_college_feature_values";
 let perSourceMissingUntil = 0;
 
-async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
+/** Crawl v2's rows (20261229100001): read only for list builder v2. */
+export const CRAWL_V2_SOURCE = "scraped_v2";
+
+async function readFeatureValues(db: Db, ids: string[], crawlV2: boolean): Promise<Map<string, FeatureValues>> {
   const rows: FeatureRow[] = [];
   // At most one row per (college, feature, source): colleges per read = the 1,000-row cap / (features x sources), 16
   // today. Up to FEATURE_READ_CONCURRENCY reads in flight (review of #268: they ran one after another).
@@ -252,6 +261,8 @@ async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, Fea
       if (error) throw error;
       for (const r of (data ?? []) as Row[]) {
         if (!isSourceType(r.source_type)) continue;
+        // v1 lists never read crawl v2's values (review of PR #276: v1 users see no change).
+        if (r.source_type === CRAWL_V2_SOURCE && !crawlV2) continue;
         const value = r.value == null ? null : Number(r.value);
         rows.push({
           collegeId: String(r.college_id),
@@ -299,16 +310,15 @@ async function readCoreFeatures(db: Db, ids: string[]): Promise<Map<string, Feat
 const PRIOR_WEIGHTS = Object.fromEntries(Object.entries(OPPORTUNITY_CATEGORIES).map(([key, c]) => [key, c.priorWeight]));
 
 /** Each candidate's best-matching opportunities (match_college_opportunities, as the caller). */
-async function readOpportunities(db: Db, ids: string[], vector: number[]): Promise<Map<string, OpportunityHit[]>> {
+async function readOpportunities(db: Db, ids: string[], vector: number[], crawlV2: boolean): Promise<Map<string, OpportunityHit[]>> {
   const out = new Map<string, OpportunityHit[]>();
   const embedding = vectorText(vector);
   for (const part of chunks(ids, OPPORTUNITY_CHUNK)) {
-    const { data, error } = await db.rpc("match_college_opportunities", {
-      p_college_ids: part,
-      p_embedding: embedding,
-      p_weights: PRIOR_WEIGHTS,
-      p_top_k: MATCH_CONFIG.topK,
-    });
+    const args = { p_college_ids: part, p_embedding: embedding, p_weights: PRIOR_WEIGHTS, p_top_k: MATCH_CONFIG.topK };
+    // p_crawl_v2 is sent only when on, so v1 lists call exactly what they called before 20261229100001. A database
+    // without that file doesn't know the argument: v2 then reads v1's rows (there are no v2 rows without it).
+    let { data, error } = await db.rpc("match_college_opportunities", crawlV2 ? { ...args, p_crawl_v2: true } : args);
+    if (error && crawlV2 && (error.code === "PGRST202" || error.code === "42883")) ({ data, error } = await db.rpc("match_college_opportunities", args));
     if (error) throw error;
     for (const r of (data ?? []) as Row[]) {
       const id = String(r.college_id);
@@ -354,7 +364,7 @@ export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, c
     // The schools' features don't depend on the student: read them while the student's record is read.
     const features = now < pausedUntil.features
       ? null
-      : readFeatures(db, ids, now, log).catch((err: unknown) => {
+      : readFeatures(db, ids, now, log, deps.crawlV2 === true).catch((err: unknown) => {
           if (isSchemaMissing(err)) pause("features", now, log);
           else log.warn({ code: codeOf(err) }, "List match: core features couldn't be read");
           return null;
@@ -365,7 +375,7 @@ export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, c
       ? null
       : interestVector(deps, studentId, student.paragraph).then((vector) =>
           vector
-            ? readOpportunities(db, ids, vector).catch((err: unknown) => {
+            ? readOpportunities(db, ids, vector, deps.crawlV2 === true).catch((err: unknown) => {
                 if (isSchemaMissing(err)) pause("opportunities", now, log);
                 else log.warn({ code: codeOf(err) }, "List match: opportunities couldn't be read");
                 return null;

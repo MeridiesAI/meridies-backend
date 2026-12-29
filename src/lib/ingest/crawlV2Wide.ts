@@ -10,7 +10,8 @@
  *      THIN_PAGE_CHARS of text goes to `render` (a headless browser) when one is wired. None is in this repo yet, so
  *      thin pages are counted (`thin`) and kept as they are; plug a renderer into `WideDeps.render` to turn it on.
  *      A page the last run stored validators for is fetched conditionally (If-None-Match / If-Modified-Since); a 304 is
- *      `notModified`, costs no body, and is not re-extracted.
+ *      `notModified`, costs no body, and is not re-extracted. Last run's page set comes back as `seeds`, so a page is
+ *      re-checked even when the page that linked to it answered 304. A 404/410 is `gone`.
  *   2. Filter. Only addresses that pass `urlVerdict` are fetched at all (besides the home page): a path word from
  *      INCLUDE_WORDS (programs, centers, institutes, research, fellowships, scholars...) and none from EXCLUDE_WORDS
  *      (news, events, scores, directories, people...). Then `scoreRelevance` compares each fetched page's title and
@@ -187,6 +188,8 @@ export type WideResult = {
   pages: WidePage[];
   /** Pages that answered 304 to the validators the last run stored: unchanged, not re-read. */
   notModified: string[];
+  /** Pages that answered 404 or 410: gone from the site (their programs count a miss). */
+  gone: string[];
   /** Fetches that failed, by reason (robots, off-domain, not-found, error, duplicate). */
   skipped: Record<string, number>;
   /** Pages under THIN_PAGE_CHARS that no headless tier re-read. */
@@ -197,8 +200,14 @@ export type WideResult = {
 
 export type WideOptions = {
   maxFetches: number;
-  /** Validators from the last run, by pageKey (college_source_pages.etag / last_modified). */
+  /** Validators from the last run, by pageKey (college_crawl_pages.etag / last_modified). */
   known?: Map<string, Conditional>;
+  /**
+   * Pages the last run kept, offered again as if linked from the home page: a refresh re-checks last run's page set
+   * even when the page that linked to one answers 304 (a 304 has no body, so no links to follow) or the frontier's
+   * order changed.
+   */
+  seeds?: string[];
 };
 
 /** The college's home page as a URL, or null. */
@@ -232,6 +241,7 @@ export async function crawlWide(website: string | null, deps: WideDeps, opts: Wi
     urlDropped: {},
     pages: [],
     notModified: [],
+    gone: [],
     skipped: {},
     thin: 0,
     notFetched: 0,
@@ -307,6 +317,7 @@ export async function crawlWide(website: string | null, deps: WideDeps, opts: Wi
     }
   }
   result.sitemapUrls = sitemapUrls;
+  for (const u of opts.seeds ?? []) if (onSchoolDomain(u, domain)) offer(u, 1);
 
   const reasonOf = (err: unknown) =>
     err instanceof CrawlRefusal ? err.reason : codeOf(err) === "link_not_found" ? "not-found" : "error";
@@ -396,7 +407,9 @@ export async function crawlWide(website: string | null, deps: WideDeps, opts: Wi
       }
       await take(got.page, next.depth, { etag: got.etag, lastModified: got.lastModified });
     } catch (err) {
-      bump(result.skipped, reasonOf(err));
+      const reason = reasonOf(err);
+      if (reason === "not-found") result.gone.push(next.url);
+      bump(result.skipped, reason);
     }
   }
   result.notFetched = frontier.length;

@@ -5,9 +5,10 @@
  * budget (the same 1,500 calls a month as the v1 crawl), and the service-role store.
  *
  * A system job acting for no one: it reads public catalog rows, which colleges students list (ids only), and the
- * colleges' public pages, and writes only catalog tables no client can write (college_feature_values 'scraped' rows,
- * college_opportunities, college_major_aliases except a counselor-corrected code, college_source_pages,
- * college_crawl_status) and the run's ai_runs summary row. It never writes college_core_features.
+ * colleges' public pages, and writes only catalog tables no client can write (college_feature_values 'scraped_v2'
+ * rows, college_opportunities rows with crawler 'v2', college_major_aliases except a counselor-corrected code,
+ * college_crawl_pages, college_crawl_status) and the run's ai_runs summary row. It never writes or reads v1's rows:
+ * college_core_features, college_source_pages, the 'scraped' feature rows, crawler 'v1' programs (review of PR #276).
  */
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -39,6 +40,11 @@ const LEASE = "college-crawl-v2";
 /** 20 colleges at up to 300 fetches each, one a second per site, three at a time: well under this. */
 const LEASE_TTL_SECONDS = 8 * 60 * 60;
 const MIGRATIONS = "20261124000007_college_source_pages.sql, 20261222000001_college_feature_values.sql and 20261229100001_list_v2_crawl.sql";
+/** Crawl v2's own rows: its feature source and its programs' crawler tag. */
+const SOURCE = "scraped_v2";
+const CRAWLER = "v2";
+/** A page log row no run has reached for this long is dropped (the table stays bounded; gone pages stop being re-checked). */
+const PAGE_RETENTION_DAYS = 120;
 const toVector = (v: number[] | null) => (v ? `[${v.join(",")}]` : null);
 const CHUNK = 100;
 
@@ -51,11 +57,11 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
   return {
     async sourcePages(collegeId) {
       const { data, error } = await svc
-        .from("college_source_pages")
-        .select("url, content_hash, extracted_hash, etag, last_modified, relevance")
+        .from("college_crawl_pages")
+        .select("url, content_hash, extracted_hash, etag, last_modified, relevance, kept")
         .eq("college_id", collegeId)
         .limit(5000);
-      if (error) fail("college_source_pages", error.message);
+      if (error) fail("college_crawl_pages", error.message);
       return ((data ?? []) as Row[]).map((r) => ({
         url: String(r.url),
         content_hash: String(r.content_hash),
@@ -63,6 +69,7 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
         etag: (r.etag as string | null) ?? null,
         last_modified: (r.last_modified as string | null) ?? null,
         relevance: r.relevance === null || r.relevance === undefined ? null : Number(r.relevance),
+        kept: r.kept === true,
       }));
     },
 
@@ -71,6 +78,7 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
         .from("college_opportunities")
         .select("id, name, source_url, content_hash, missed_runs, active")
         .eq("college_id", collegeId)
+        .eq("crawler", CRAWLER)
         .limit(5000);
       if (error) fail("college_opportunities", error.message);
       return ((data ?? []) as Row[]).map((r) => ({
@@ -88,7 +96,7 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
         .from("college_feature_values")
         .select("feature_key, source_url")
         .eq("college_id", collegeId)
-        .eq("source_type", "scraped")
+        .eq("source_type", SOURCE)
         .limit(500);
       if (error) fail("college_feature_values", error.message);
       return ((data ?? []) as Row[]).map((r) => ({ feature_key: String(r.feature_key), source_url: (r.source_url as string | null) ?? null }));
@@ -112,14 +120,14 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
     },
 
     async save(collegeId, w) {
-      // Scraped values only: official rows (ipeds, scorecard, clery, cds) are other rows of the same table and are
-      // never touched; lib/featurePrecedence.ts ranks them above these on every read.
+      // Crawl v2's own rows only: official rows (ipeds, scorecard, clery, cds) and v1's 'scraped' mirror are other
+      // rows of the same table and are never touched; lib/featurePrecedence.ts ranks official data above these.
       if (w.features.length) {
         const { error } = await svc.from("college_feature_values").upsert(
           w.features.map((f) => ({
             college_id: collegeId,
             feature_key: f.key,
-            source_type: "scraped",
+            source_type: SOURCE,
             source_year: null,
             value: f.value,
             raw: null,
@@ -136,7 +144,7 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
           .from("college_feature_values")
           .delete()
           .eq("college_id", collegeId)
-          .eq("source_type", "scraped")
+          .eq("source_type", SOURCE)
           .in("feature_key", w.clearedFeatures);
         if (error) fail("college_feature_values", error.message);
       }
@@ -155,6 +163,7 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
             last_seen_at: w.at,
             active: true,
             missed_runs: 0,
+            crawler: CRAWLER,
           }))
         );
         if (error) fail("college_opportunities", error.message);
@@ -166,7 +175,8 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
           .from("college_opportunities")
           .update({ name: o.name, category: o.category, description: o.description, quote: o.quote, source_url: o.sourceUrl, last_seen_at: w.at, active: true, missed_runs: 0, ...vector })
           .eq("id", s.id)
-          .eq("college_id", collegeId);
+          .eq("college_id", collegeId)
+          .eq("crawler", CRAWLER);
         if (error) fail("college_opportunities", error.message);
       }
       for (const m of w.missed) {
@@ -174,7 +184,8 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
           .from("college_opportunities")
           .update({ missed_runs: m.missedRuns, ...(m.deactivate ? { active: false } : {}) })
           .eq("id", m.id)
-          .eq("college_id", collegeId);
+          .eq("college_id", collegeId)
+          .eq("crawler", CRAWLER);
         if (error) fail("college_opportunities", error.message);
       }
       if (w.aliases.inserts.length) {
@@ -221,14 +232,17 @@ export function supabaseV2Store(svc: SupabaseClient): V2Store {
         // would be written as null, losing the hash a page was last extracted at.
         for (const part of [rows.filter((r) => "extracted_hash" in r), rows.filter((r) => !("extracted_hash" in r))]) {
           if (!part.length) continue;
-          const { error } = await svc.from("college_source_pages").upsert(part, { onConflict: "college_id,url", defaultToNull: false });
-          if (error) fail("college_source_pages", error.message);
+          const { error } = await svc.from("college_crawl_pages").upsert(part, { onConflict: "college_id,url", defaultToNull: false });
+          if (error) fail("college_crawl_pages", error.message);
         }
       }
       for (let i = 0; i < w.notModified.length; i += CHUNK) {
-        const { error } = await svc.from("college_source_pages").update({ fetched_at: w.at }).eq("college_id", collegeId).in("url", w.notModified.slice(i, i + CHUNK));
-        if (error) fail("college_source_pages", error.message);
+        const { error } = await svc.from("college_crawl_pages").update({ fetched_at: w.at }).eq("college_id", collegeId).in("url", w.notModified.slice(i, i + CHUNK));
+        if (error) fail("college_crawl_pages", error.message);
       }
+      const cutoff = new Date(Date.parse(w.at) - PAGE_RETENTION_DAYS * 86_400_000).toISOString();
+      const pruned = await svc.from("college_crawl_pages").delete().eq("college_id", collegeId).lt("fetched_at", cutoff);
+      if (pruned.error) fail("college_crawl_pages", pruned.error.message);
     },
 
     async recordStatus(collegeId, s) {
@@ -322,11 +336,11 @@ async function crawlStatus(svc: SupabaseClient): Promise<Array<{ college_id: str
 
 async function missingSchema(svc: SupabaseClient): Promise<string | null> {
   const checks = await Promise.all([
-    svc.from("college_source_pages").select("extracted_hash").limit(0),
+    svc.from("college_crawl_pages").select("extracted_hash").limit(0),
     svc.from("college_feature_values").select("college_id").limit(0),
     svc.from("college_major_aliases").select("id").limit(0),
     svc.from("college_crawl_status").select("college_id").limit(0),
-    svc.from("college_opportunities").select("missed_runs").limit(0),
+    svc.from("college_opportunities").select("missed_runs, crawler").limit(0),
   ]);
   return checks.some((c) => c.error) ? `Apply ${MIGRATIONS} first.` : null;
 }

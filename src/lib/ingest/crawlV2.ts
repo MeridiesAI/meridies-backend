@@ -2,20 +2,27 @@
  * Crawl v2 (list builder v2, phase 5; spec docs/superpowers/specs/2026-12-15-list-builder-v2.md, "Data pipeline"):
  * one college end to end, and a run over many.
  *
- *   1. crawl wide, no AI           lib/ingest/crawlV2Wide.ts `crawlWide` (sitemaps + internal links, robots.txt, one
- *                                  request a second per host, conditional fetch of pages stored last time)
+ *   1. crawl wide, no AI           lib/ingest/crawlV2Wide.ts `crawlWide` (sitemaps + internal links + last run's page
+ *                                  set, robots.txt, one request a second per host, conditional fetch of pages whose
+ *                                  stored text was already extracted)
  *   2. filter, free                the address filter during the crawl, then `scoreRelevance` (gte-small) >= the
  *                                  similarity floor; the best `maxExtractPages` by relevance are the college's page set
  *   3. extract, Haiku              only pages of the set whose text changed since they were last extracted (ETag /
  *                                  Last-Modified 304 first, then the content hash), PAGES_PER_CALL a call
  *                                  (lib/ingest/crawlV2Extract.ts), every item grounded with a verbatim quote
- *   4. store                       features -> `college_feature_values` with source_type 'scraped' (never
- *                                  college_core_features; lib/featurePrecedence.ts keeps official data on top);
- *                                  opportunities -> `college_opportunities` with v1's plan (new / seen / missed, two
- *                                  misses in a row -> inactive, never deleted); aliases -> `college_major_aliases`
- *                                  (a counselor's correction is never overwritten); every page fetched ->
- *                                  `college_source_pages` with its validators, relevance and the hash it was last
- *                                  extracted at; the college's line -> `college_crawl_status`.
+ *   4. store                       crawl v2 owns its rows and never touches v1's (review of PR #276): features ->
+ *                                  `college_feature_values` with source_type 'scraped_v2' (never college_core_features
+ *                                  or v1's 'scraped' row; lib/featurePrecedence.ts keeps official data on top);
+ *                                  opportunities -> `college_opportunities` rows with crawler 'v2' (v1's plan: new /
+ *                                  seen / missed, two misses in a row -> inactive, never deleted); aliases ->
+ *                                  `college_major_aliases` (a counselor's correction is never overwritten); every page
+ *                                  fetched -> `college_crawl_pages` (its own table, not v1's college_source_pages) with
+ *                                  its validators, relevance and the hash it was last extracted at; the college's line
+ *                                  -> `college_crawl_status`.
+ *
+ * A program counts a miss only when its own page was read this run and the model didn't find it there, or its page
+ * answered 404/410. A page that simply wasn't reached, answered 304, or fell out of the top `maxExtractPages` is still
+ * there: no miss (spec "Refresh"; review of PR #276).
  *
  * Handed its crawler, embedder, model call and store, so it is unit tested without network, model or database;
  * lib/ingest/crawlV2Run.ts wires the real ones.
@@ -28,7 +35,6 @@ import {
   embeddingText,
   isBudgetStop,
   MIN_PAGE_CHARS,
-  MIN_PAGES_FOR_GONE,
   PAGE_PROMPT_CHARS,
   planFeatures,
   planOpportunities,
@@ -70,7 +76,7 @@ export type V2Options = {
 
 // ---- The store -------------------------------------------------------------------------------
 
-/** A `college_source_pages` row as crawl v2 reads it. */
+/** A `college_crawl_pages` row as crawl v2 reads it. */
 export type StoredPageV2 = {
   url: string;
   content_hash: string;
@@ -78,6 +84,8 @@ export type StoredPageV2 = {
   etag: string | null;
   last_modified: string | null;
   relevance: number | null;
+  /** In the page set last run. */
+  kept: boolean;
 };
 
 export type PageWriteV2 = {
@@ -121,8 +129,9 @@ export type CrawlStatusWrite = {
 
 export type V2Store = {
   sourcePages(collegeId: string): Promise<StoredPageV2[]>;
+  /** The college's crawl v2 rows only (crawler 'v2'). */
   opportunities(collegeId: string): Promise<ExistingOpportunity[]>;
-  /** The college's `scraped` rows in college_feature_values. */
+  /** The college's `scraped_v2` rows in college_feature_values. */
   scrapedFeatures(collegeId: string): Promise<ExistingFeature[]>;
   aliases(collegeId: string): Promise<ExistingAlias[]>;
   save(collegeId: string, w: V2Write): Promise<void>;
@@ -284,12 +293,17 @@ export async function processCollegeV2(college: CollegeInput, deps: V2Deps, opts
   const storedByKey = new Map(stored.map((s) => [pageKey(s.url) ?? s.url, s]));
   const known = new Map<string, Conditional>();
   if (!opts.force) {
-    for (const [k, s] of storedByKey) if (s.etag || s.last_modified) known.set(k, { etag: s.etag, lastModified: s.last_modified });
+    // Validators only for a page whose stored text is the text it was last extracted at: a page that changed while
+    // outside the cap (stored hash moved, never extracted) is fetched in full, or a 304 would pin its old extraction.
+    for (const [k, s] of storedByKey) {
+      if ((s.etag || s.last_modified) && s.extracted_hash && s.extracted_hash === s.content_hash) known.set(k, { etag: s.etag, lastModified: s.last_modified });
+    }
   }
+  const seeds = stored.filter((s) => s.kept).map((s) => s.url);
 
   let wide: WideResult;
   try {
-    wide = await deps.crawl(college, { maxFetches: opts.maxFetches, known });
+    wide = await deps.crawl(college, { maxFetches: opts.maxFetches, known, seeds });
   } catch (err) {
     return fail(err instanceof Error ? err.message : "crawl failed");
   }
@@ -360,7 +374,8 @@ export async function processCollegeV2(college: CollegeInput, deps: V2Deps, opts
       extracted: extractedKeys.has(k),
     };
   });
-  const pageSet = kept.length >= MIN_PAGES_FOR_GONE ? keptKeys : null;
+  // Pages that answered 404/410: their programs count a miss like a page read without them.
+  const goneKeys = new Set(wide.gone.map((u) => pageKey(u)).filter((k): k is string => Boolean(k)));
 
   if (!kept.length) {
     report.status = "no-pages";
@@ -368,7 +383,10 @@ export async function processCollegeV2(college: CollegeInput, deps: V2Deps, opts
     report.lowYield = lowYieldV2(report);
     if (opts.dryRun) return { ...report, status: "dry-run", note: `${report.note} (dry run)` };
     try {
-      await deps.store.save(college.id, emptyWrite(at, pageWrites, wide.notModified));
+      // Only a gone page (404/410) costs a program a miss here; nothing was read.
+      const plan = goneKeys.size ? planOpportunities(await deps.store.opportunities(college.id), [], goneKeys, [], null) : null;
+      if (plan) countMissed(report, plan);
+      await deps.store.save(college.id, { ...emptyWrite(at, pageWrites, wide.notModified), missed: plan?.missed ?? [] });
     } catch (err) {
       return fail(err instanceof Error ? err.message : "store failed");
     }
@@ -393,7 +411,7 @@ export async function processCollegeV2(college: CollegeInput, deps: V2Deps, opts
     // Nothing changed: stored rows are still checked against the name rules and the page set (v1's cleanup).
     report.status = "unchanged";
     report.note = "no page of the set changed since it was last extracted";
-    const plan = planOpportunities(existing, [], new Set(), storedVerdicts(existing, college.name), pageSet);
+    const plan = planOpportunities(existing, [], goneKeys, storedVerdicts(existing, college.name), null);
     countMissed(report, plan);
     try {
       await deps.store.save(college.id, { ...emptyWrite(at, pageWrites, wide.notModified), missed: plan.missed });
@@ -439,7 +457,8 @@ export async function processCollegeV2(college: CollegeInput, deps: V2Deps, opts
     const clearedFeatures = planFeatures(await deps.store.scrapedFeatures(college.id), merged.features, readKeys);
     report.featuresCleared = clearedFeatures.length;
     const verdicts = [...merged.notForUndergraduates, ...storedVerdicts(existing, college.name)];
-    const plan = planOpportunities(existing, merged.opportunities, readKeys, verdicts, pageSet);
+    // No page set (null): absence from this run's set is never a miss, only a page read without it, or gone.
+    const plan = planOpportunities(existing, merged.opportunities, new Set([...readKeys, ...goneKeys]), verdicts, null);
     report.inserted = plan.inserts.length;
     report.seen = plan.seen.length;
     countMissed(report, plan);

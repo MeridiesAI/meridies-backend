@@ -3818,7 +3818,21 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 
 Spec "Data pipeline" -> "Crawl: three stages" and "Refresh". **A script and a by-hand workflow, never a request path:**
 nothing a counselor or student sees changes until the scoring reads the new rows (v2 users only, behind
-`profiles.list_match_v2` + `LIST_MATCH_ENABLED`). v1 is untouched: crawl v2 never writes `college_core_features`.
+`profiles.list_match_v2` + `LIST_MATCH_ENABLED`). **Crawl v2 shares no row with the v1 crawl** (review of PR #276), so
+both can run and v1 lists read nothing v2 writes:
+
+| | v1 (`ingest:features`) | crawl v2 |
+|---|---|---|
+| page log | `college_source_pages` | `college_crawl_pages` |
+| feature values | `college_core_features` -> trigger -> `college_feature_values` 'scraped' | `college_feature_values` 'scraped_v2' |
+| programs | `college_opportunities` crawler 'v1' (the default) | `college_opportunities` crawler 'v2' |
+
+Each crawler reads, matches, misses and switches off only its own programs (v1's read is `.eq("crawler", "v1")`,
+falling back to unfiltered on a database without the column). **Readers:** `featurePrecedence` ranks 'scraped_v2'
+just above 'scraped' (below licensed, counselor, official); `listMatchLoad` drops 'scraped_v2' rows unless
+`MatchLoadDeps.crawlV2` (set only on the v2 branch of `POST /colleges/list-builder`), and sends
+`match_college_opportunities(..., p_crawl_v2 => true)` only then: a college's v2 programs once it has an active one,
+else its v1 programs. v1 lists call the function with four arguments, exactly as before.
 
 - **Files.** `lib/ingest/crawlV2Wide.ts` (stages 1-2), `crawlV2Extract.ts` (stage 3: schema, prompt, alias grounding,
   merge, alias plan), `crawlV2.ts` (one college, the run, cost, yield report), `crawlV2Run.ts` (store, queue, lease,
@@ -3828,8 +3842,11 @@ nothing a counselor or student sees changes until the scoring reads the new rows
 - **Stage 1, wide, no AI** (`crawlWide`): sitemaps (robots.txt's, else /sitemap.xml; up to 10 children of an index,
   never news/events) + internal links up to 3 steps from the home page, own domain only, robots.txt and Crawl-delay via
   `siteAccess`, one request a second per host (`HostThrottle`, shared across concurrent colleges). At most
-  `--max-fetches` (300) pages a college, best first (more include words, shallower). Pages stored last time are fetched
-  conditionally; a 304 is `notModified` (no body; its links aren't followed that run). **Tiered fetch:** there is no
+  `--max-fetches` (300) pages a college, best first (more include words, shallower). Last run's page set (`kept`) is
+  offered again as `seeds`, so a page is re-checked even when the page linking to it answers 304 (no body, no links).
+  Validators (ETag / Last-Modified) are sent only for a page whose stored `content_hash` equals its `extracted_hash`;
+  a page that changed while outside the cap is fetched in full, so a 304 can't pin an old extraction. A 404/410 is
+  `gone`. **Tiered fetch:** there is no
   headless browser in this repo; a page under 500 characters is counted `thin`, and `WideFetchers.render` is the hook
   (wire a browser there; it must go through `beforeRequest`).
 - **Stage 2, free filter.** `urlVerdict`: an INCLUDE_WORDS path word (programs, centers, institutes, research,
@@ -3845,15 +3862,15 @@ nothing a counselor or student sees changes until the scoring reads the new rows
   a CIP 2020 4-digit group in `cipCodes.ts`, a verbatim quote on its page naming the local name). Calls merged
   (`mergeGrounded`: first per feature key / `opportunityKey` / `aliasKey`, best page first). Any failure but the budget
   fails the college and writes nothing (next run re-extracts); a 429 stops the run.
-- **Storage.** Features -> `college_feature_values` `source_type = 'scraped'` (upsert; a scraped row whose page was
+- **Storage.** Features -> `college_feature_values` `source_type = 'scraped_v2'` (upsert; a v2 row whose page was
   re-read and not confirmed is deleted). Official rows are other rows and `featurePrecedence` keeps them on top.
-  **Caveat:** v1's `ingest:features` still writes `college_core_features`, whose trigger overwrites the same `scraped`
-  row; don't run both on one college (v2 replaces v1 for the colleges it covers). Opportunities -> v1's
-  `planOpportunities` (new / seen / missed only when the page was re-extracted; two misses in a row -> inactive, never
-  deleted; a page that left the set -> "gone"). Aliases -> `college_major_aliases`; a row with `corrected_at` keeps its
-  code forever (only quote/page/last_seen move; the update is guarded `corrected_at is null` against a race). Every
-  fetched page -> `college_source_pages` (etag, last_modified, title, relevance, kept, extracted_hash). Note v1 skips a
-  page whose `content_hash` matches, so a page v2 fetched but didn't extract looks "unchanged" to v1.
+  Opportunities -> v1's `planOpportunities` on v2's own rows with **no page set** (`pageSet = null`): a program counts a
+  miss only when its page was sent to the model this run and it wasn't found there, or its page answered 404/410; a
+  page not reached, answering 304, or ranked past the cap is still there. Two misses in a row -> inactive, never
+  deleted. Aliases -> `college_major_aliases`; a row with `corrected_at` keeps its code forever (only quote/page/
+  last_seen move; the update is guarded `corrected_at is null` against a race). Every fetched page ->
+  `college_crawl_pages` (etag, last_modified, title, relevance, kept, extracted_hash); rows no run has reached for 120
+  days are pruned.
 - **Queue** (`pickQueue`): with no `--college`, colleges on any student's list with no `college_crawl_status` line
   (never crawled: "a college a counselor adds joins the queue") first, most-listed first; then lines older than
   `dueAfterDays` (6 days March-August, else 27), oldest first; `--max-colleges` (20). No trigger on `student_colleges`.
@@ -3866,15 +3883,20 @@ nothing a counselor or student sees changes until the scoring reads the new rows
   `corrected_by`) and `POST /colleges/:id/major-aliases/:aliasId/correct { cipCode, note? }` (approved counselor, 60 an
   hour): `public.correct_major_alias` (SECURITY DEFINER, checks `private.is_counselor`, locks the row) records
   `college_major_alias_corrections` (append-only; readable by its author and catalog editors) and re-points the alias at
-  once. Any approved counselor can correct any college (global catalog data): the history is the audit trail; a catalog
-  editor revert route is not built. No app UI yet.
+  once. Any approved counselor can correct any college (global catalog data, immediate for everyone). The undo is
+  `POST /colleges/:id/major-aliases/:aliasId/revert { note? }` -> `public.revert_major_alias` (catalog editors only,
+  `public.catalog_editors`; 42501 otherwise): back to the code before the latest correction, recorded as a correction;
+  undoing the only correction clears `corrected_at` so the crawl owns the row again. No app UI yet.
 - **Workflow** `crawl-v2-refresh.yml`: `workflow_dispatch` only (dry run on by default), `production-db` environment,
   keys from the Management API like `college-photos.yml`; **needs an `ANTHROPIC_API_KEY` secret on `production-db`** for
   a real run. The weekly/monthly crons are written and commented out: a person turns them on.
-- **Deploy order:** either; `20261229100001` is additive (columns on `college_source_pages`, three tables, one
-  function), not in `REQUIRED_SCHEMA`; without it the routes answer 503 `major_aliases_unavailable` and the script
-  refuses to start. Tests: `test/unit/crawl-v2.test.ts`, `major-aliases-route.test.ts` (no integration test yet: the
-  RLS of the new tables follows the existing catalog-table pattern and `approval-db.test.mjs` checks the gate).
+- **Deploy order:** either. `20261229100001` adds four tables, `college_opportunities.crawler` (default 'v1'), the
+  'scraped_v2' source type, two functions, and replaces `match_college_opportunities` with a five-argument version
+  whose new argument defaults to false (the previous build's four-argument call reads the same v1 rows). Not in
+  `REQUIRED_SCHEMA`; without it the routes answer 503 `major_aliases_unavailable`, the script refuses to start, and a
+  v2 list's `p_crawl_v2` call falls back to four arguments. Tests: `test/unit/crawl-v2.test.ts`,
+  `major-aliases-route.test.ts`, `list-match.test.ts` (v1 ignores v2 data), `feature-precedence.test.ts`,
+  `test/integration/list-v2-crawl.test.mjs` (the RPC's v1/v2 split, the trigger, RLS, correct + revert).
 
 ## Anthropic / AI rules
 

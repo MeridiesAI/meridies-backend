@@ -1,7 +1,7 @@
 /**
  * Crawl v2 (list builder v2, phase 5; src/lib/ingest/crawlV2.ts): crawl colleges' sites wide with no AI, filter for
  * free (address patterns, then gte-small relevance), extract the surviving pages with Haiku (grounded: every item has a
- * verbatim quote), store scraped values in college_feature_values ('scraped'), programs in college_opportunities and
+ * verbatim quote), store scraped values in college_feature_values ('scraped_v2'), programs in college_opportunities and
  * major names in college_major_aliases.
  *
  *   npm run ingest:crawl-v2 -- --dry-run                    the queue, crawled and filtered; nothing extracted or written

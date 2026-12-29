@@ -35,6 +35,7 @@ function fakeDb(state: State) {
   const rpc = async (name: string, args: Row) => {
     state.rpcCalls.push([name, args]);
     if (state.rpcError) return { data: null, error: state.rpcError };
+    if (name === "revert_major_alias") return { data: { id: ALIAS, cip_code: "0901", previous: "1107", corrected: false }, error: null };
     return { data: { id: ALIAS, cip_code: args.p_cip_code, previous: "0901", changed: true }, error: null };
   };
   return { from, rpc } as unknown as FastifyRequest["db"];
@@ -107,5 +108,19 @@ test("a student can't correct; the database's refusals map to 403, 404 and 503",
     const app = await build(fresh({ rpcError: { code, message: "x" } }));
     const res = await app.inject({ method: "POST", url: `/colleges/${COLLEGE}/major-aliases/${ALIAS}/correct`, payload: { cipCode: "1107" } });
     assert.equal(res.statusCode, status, code);
+  }
+});
+
+test("a catalog editor's undo runs revert_major_alias as the caller; the database decides who is an editor", async () => {
+  const state = fresh();
+  const app = await build(state, "counselor");
+  const res = await app.inject({ method: "POST", url: `/colleges/${COLLEGE}/major-aliases/${ALIAS}/revert`, payload: { note: "Wrong group" } });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(state.rpcCalls, [["revert_major_alias", { p_alias_id: ALIAS, p_college_id: COLLEGE, p_note: "Wrong group" }]]);
+  assert.deepEqual(res.json(), { id: ALIAS, cipCode: "0901", cipTitle: res.json().cipTitle, previousCipCode: "1107", corrected: false });
+  for (const [code, status] of [["42501", 403], ["P0002", 404], ["PGRST202", 503], ["22023", 400]] as const) {
+    const refused = await build(fresh({ rpcError: { code, message: "x" } }));
+    const r = await refused.inject({ method: "POST", url: `/colleges/${COLLEGE}/major-aliases/${ALIAS}/revert`, payload: {} });
+    assert.equal(r.statusCode, status, code);
   }
 });

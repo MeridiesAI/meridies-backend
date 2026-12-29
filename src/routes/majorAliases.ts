@@ -14,6 +14,11 @@
  *                                                          step: the write is one SECURITY DEFINER function run AS the
  *                                                          caller (correct_major_alias), which locks the row, checks
  *                                                          the caller is an approved counselor and records old and new.
+ *   POST /colleges/:id/major-aliases/:aliasId/revert       a Meridies catalog editor: { note? } undoes the latest
+ *                                                          correction (revert_major_alias, as the caller), recorded
+ *                                                          like one. Undoing the only correction hands the row back
+ *                                                          to the crawl. A correction is immediate for everyone, so a
+ *                                                          wrong one needs an undo that isn't another correction.
  *
  * Without the migration both answer 503 major_aliases_unavailable.
  */
@@ -105,6 +110,37 @@ export default async function majorAliasRoutes(app: FastifyInstance) {
         previousCipCode: out.previous ? String(out.previous) : null,
         changed: out.changed === true,
         corrected: true,
+      };
+    }
+  );
+
+  app.post(
+    "/:id/major-aliases/:aliasId/revert",
+    { preHandler: [app.authenticate, limit("colleges:major-alias-revert", 60, 3600)] },
+    async (request) => {
+      const { id, aliasId } = z.object({ id: uuid, aliasId: uuid }).parse(request.params);
+      const b = z
+        .object({ note: z.string().trim().max(500).optional() })
+        .strict()
+        .parse(request.body ?? {});
+      // Who is a catalog editor is checked in the database (public.catalog_editors), as the caller.
+      const rpc = await request.db.rpc("revert_major_alias", { p_alias_id: aliasId, p_college_id: id, p_note: b.note || null });
+      if (rpc.error) {
+        const code = rpc.error.code ?? "";
+        if (MISSING.has(code)) throw unavailableAliases();
+        if (code === "42501") throw forbidden("Only a catalog editor can undo a major mapping correction");
+        if (code === "P0002") throw notFound("That major name isn't on this college");
+        if (code === "22023") throw badRequest("That mapping has no correction to undo");
+        throw fromPostgrest(rpc.error);
+      }
+      const out = (rpc.data ?? {}) as Row;
+      const code = String(out.cip_code ?? "");
+      return {
+        id: aliasId,
+        cipCode: code,
+        cipTitle: cipTitle(code),
+        previousCipCode: out.previous ? String(out.previous) : null,
+        corrected: out.corrected === true,
       };
     }
   );

@@ -368,7 +368,17 @@ const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 /** A student with a headline, one activity and two rated cards; colleges A and B with features and opportunities. */
-function world(opts: { headline?: string; featuresError?: unknown; rpcError?: unknown; perSource?: "rows" | "missing"; extraRows?: Record<string, unknown>[] } = {}) {
+function world(
+  opts: {
+    headline?: string;
+    featuresError?: unknown;
+    rpcError?: unknown;
+    perSource?: "rows" | "missing";
+    extraRows?: Record<string, unknown>[];
+    rpcSeen?: Record<string, unknown>[];
+    noCrawlV2Arg?: boolean;
+  } = {}
+) {
   const coreRows = [
     { college_id: A, feature_key: "undergrad_research", value: 1 },
     { college_id: A, feature_key: "greek_life", value: 0 },
@@ -405,6 +415,8 @@ function world(opts: { headline?: string; featuresError?: unknown; rpcError?: un
     },
     (name, args) => {
       assert.equal(name, "match_college_opportunities");
+      opts.rpcSeen?.push(args);
+      if (opts.noCrawlV2Arg && "p_crawl_v2" in args) return { data: null, error: { code: "PGRST202" } };
       if (opts.rpcError) return { data: null, error: opts.rpcError };
       assert.equal(args.p_top_k, MATCH_CONFIG.topK);
       assert.equal((args.p_weights as Record<string, number>).academic_program, 1);
@@ -548,4 +560,25 @@ test("loading: nothing to score is null", async () => {
 
 test("every core feature key used in the fixtures is a real one", () => {
   for (const k of ["undergrad_research", "greek_life", "small_classes", "curriculum_flexibility"] as CoreFeatureKey[]) assert.ok(k in CORE_FEATURES);
+});
+
+test("loading: crawl v2's values and programs are read only for list builder v2; v1 lists see exactly what they saw before", async () => {
+  const svc = fakeClient(() => ({ data: null, error: null }));
+  const v2Row = { college_id: B, feature_key: "undergrad_research", value: 1, source_type: "scraped_v2", source_year: null, extracted_at: "2026-12-28T00:00:00Z" };
+  const plain = (await loadListMatch(deps(world(), svc).d, STUDENT_ID, [A, B]))!;
+  const v1Seen: Record<string, unknown>[] = [];
+  const v1 = (await loadListMatch(deps(world({ extraRows: [v2Row], rpcSeen: v1Seen }), svc).d, STUDENT_ID, [A, B]))!;
+  assert.equal(v1.get(B)!.core, plain.get(B)!.core, "a v1 list ignores the scraped_v2 row");
+  assert.ok(v1Seen.length > 0 && v1Seen.every((a) => !("p_crawl_v2" in a)), "a v1 list calls the RPC exactly as before");
+
+  const v2Seen: Record<string, unknown>[] = [];
+  const v2 = (await loadListMatch(deps(world({ extraRows: [v2Row], rpcSeen: v2Seen }), svc, { crawlV2: true }).d, STUDENT_ID, [A, B]))!;
+  assert.ok(v2.get(B)!.core! > plain.get(B)!.core!, "list builder v2 reads crawl v2's value over v1's scrape");
+  assert.ok(v2Seen.every((a) => a.p_crawl_v2 === true));
+
+  // A database without 20261229100001: v2 falls back to the four-argument call.
+  const oldSeen: Record<string, unknown>[] = [];
+  const old = (await loadListMatch(deps(world({ rpcSeen: oldSeen, noCrawlV2Arg: true }), svc, { crawlV2: true }).d, STUDENT_ID, [A, B]))!;
+  assert.ok(old.get(B)!.opportunityRaw !== null);
+  assert.deepEqual(oldSeen.map((a) => "p_crawl_v2" in a), [true, false]);
 });

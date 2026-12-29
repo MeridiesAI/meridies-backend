@@ -1487,7 +1487,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     let counts: Record<"reach" | "target" | "likely", number> | null = null;
     let loggedMatch: ReadonlyMap<string, MatchScore> | null = null;
     if (v2) {
-      const deps = await defaultMatchDeps(request.db, request.log);
+      // crawlV2: v2 lists also read crawl v2's values and programs; v1 lists never do (review of PR #276).
+      const deps = { ...(await defaultMatchDeps(request.db, request.log)), crawlV2: true };
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
       const weights = v2Weights(load.match?.weights ?? studentWeights([]), load.student);
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));

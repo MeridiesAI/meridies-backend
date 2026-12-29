@@ -1,6 +1,6 @@
 # Crawl v2 refresh (list builder v2, phase 5; scripts/ingest/crawl-v2.ts, rules in src/lib/ingest/crawlV2.ts):
 # colleges' own sites crawled wide, filtered for free, and the surviving pages extracted with Haiku into
-# college_feature_values ('scraped'), college_opportunities and college_major_aliases.
+# college_feature_values ('scraped_v2'), college_opportunities and college_major_aliases.
 #
 # BY HAND ONLY. Runs cost money (Haiku calls on the "college-features" budget, about 6 calls a college on a first pass),
 # so there is no schedule yet. The spec's refresh cadence (weekly March-August, monthly otherwise) is written below,

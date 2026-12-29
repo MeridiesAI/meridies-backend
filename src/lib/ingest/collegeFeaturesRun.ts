@@ -6,7 +6,7 @@
  * module "college-features", an ai_runs row per call), the in-process embedder, and the service-role store.
  *
  * A system job acting for no one: it reads public catalog rows and the colleges' public pages, and writes only
- * catalog tables no client can write (college_core_features, college_opportunities, college_source_pages,
+ * catalog tables no client can write (college_core_features, college_opportunities rows with crawler 'v1', college_source_pages,
  * college_page_discovery; a feature its
  * re-read page no longer supports is deleted) and the run's ai_runs summary row. No student or counselor data is read
  * except which colleges students list, as ids.
@@ -83,11 +83,14 @@ export function supabaseFeatureStore(svc: SupabaseClient): FeatureStore {
     },
 
     async opportunities(collegeId) {
-      const { data, error } = await svc
-        .from("college_opportunities")
-        .select("id, name, source_url, content_hash, missed_runs, active")
-        .eq("college_id", collegeId)
-        .limit(2000);
+      // v1's own rows only: crawl v2's (crawler 'v2', 20261229100001) are never matched, missed or switched off here.
+      // Before that file there is no crawler column and no v2 row: the unfiltered read is the same rows.
+      const read = (own: boolean) => {
+        const q = svc.from("college_opportunities").select("id, name, source_url, content_hash, missed_runs, active").eq("college_id", collegeId);
+        return (own ? q.eq("crawler", "v1") : q).limit(2000);
+      };
+      let { data, error } = await read(true);
+      if (error && (error.code === "42703" || error.code === "PGRST204")) ({ data, error } = await read(false));
       if (error) fail("college_opportunities", error.message);
       return ((data ?? []) as Row[]).map((r) => ({
         id: String(r.id),

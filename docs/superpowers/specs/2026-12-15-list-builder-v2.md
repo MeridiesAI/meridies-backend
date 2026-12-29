@@ -72,7 +72,10 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Crawl v2: headless tier | Not built (no browser in the repo); thin pages are counted and a `render` hook is left |
 | Crawl v2: refresh | By-hand workflow; weekly (Mar-Aug) / monthly cron written but commented out until a person turns it on; a college is due after 6 days (Mar-Aug) or 27 |
 | Crawl v2: queue for counselor-added colleges | Computed at run time: listed colleges never crawled go first (no database trigger) |
-| Crawl v2: major-name corrections | Any approved counselor, applied at once and kept; history in `college_major_alias_corrections`; no editor review step |
+| Crawl v2: major-name corrections | Any approved counselor, applied at once and kept; history in `college_major_alias_corrections`; a catalog editor can undo the latest correction (`revert_major_alias`); no review step before it applies (Elvin may switch to the proposal-and-approval flow) |
+| Crawl v2 and v1 crawl rows | Separate: v2 has its own page log (`college_crawl_pages`), feature source (`scraped_v2`, ranked just above v1's `scraped`) and program tag (`crawler = 'v2'`); neither crawler touches the other's rows |
+| Who sees crawl v2 data | Only counselors with list builder v2 (`profiles.list_match_v2`); v1 lists read exactly what they read before (Elvin may later let v2 data improve v1 lists) |
+| Crawl v2: when a program counts a miss | Only when its page was re-read and the model didn't find it, or the page answered 404/410; not reached, 304 or past the cap is "still there" |
 
 ### Build order (replaces the original order)
 

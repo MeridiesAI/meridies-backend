@@ -35,9 +35,9 @@ import {
   planAliases,
   type ExistingAlias,
 } from "../../src/lib/ingest/crawlV2Extract.js";
-import { dueAfterDays, pickQueue } from "../../src/lib/ingest/crawlV2Run.js";
-import { crawlWide, pageLead, scoreRelevance, urlVerdict, RELEVANCE_ANCHOR, type WideDeps, type WideResult } from "../../src/lib/ingest/crawlV2Wide.js";
-import { HostThrottle } from "../../src/lib/ingest/siteCrawl.js";
+import { dueAfterDays, pickQueue, supabaseV2Store } from "../../src/lib/ingest/crawlV2Run.js";
+import { crawlWide, pageLead, scoreRelevance, urlVerdict, RELEVANCE_ANCHOR, type WideDeps, type WideOptions, type WideResult } from "../../src/lib/ingest/crawlV2Wide.js";
+import { HostThrottle, pageKey } from "../../src/lib/ingest/siteCrawl.js";
 
 const DOMAIN = "example.edu";
 const HOME = "https://www.example.edu/";
@@ -188,6 +188,16 @@ test("a page with stored validators is fetched conditionally; a 304 is unchanged
   assert.equal(site.requests.find((x) => x.url === fellow)?.conditional, true);
 });
 
+test("last run's page set is re-checked even when the page linking to it answers 304; a 404 is gone", async () => {
+  const hidden = "https://www.example.edu/programs/hidden-honors";
+  const removed = "https://www.example.edu/programs/removed";
+  const site = fakeSite({ pages: { ...PAGES, [hidden]: html("Hidden Honors Program", para("The Hidden Honors Program admits twenty first-year undergraduates each fall.")) } });
+  const r = await crawlWide("https://www.example.edu", site.deps, { maxFetches: 50, seeds: [hidden, removed, "https://other.edu/programs/x"] });
+  assert.ok(r.pages.some((p) => p.url === hidden), "a seeded page no link reaches is fetched");
+  assert.deepEqual(r.gone, [removed]);
+  assert.ok(!site.requests.some((x) => x.url.includes("other.edu")), "a seed off the domain is ignored");
+});
+
 test("the headless hook re-reads a thin page when wired, through the same guard", async () => {
   const seen: string[] = [];
   const site = fakeSite({
@@ -315,7 +325,7 @@ const text2 = "The Ocean Center hires undergraduate research assistants each ter
 const text3 = "Summer Research Fellows receive a stipend for ten weeks of mentored undergraduate research on campus and in the field. Students from every major are welcome to apply, and the staff help each one plan coursework, mentors and summer funding.";
 const textOff = "Parking permits for the parking structures are sold online. Parking enforcement runs every weekday from seven until five. Students from every major are welcome to apply, and the staff help each one plan coursework, mentors and summer funding.";
 
-function wide(o: { pages?: Array<{ url: string; text: string; title: string }>; notModified?: string[] } = {}): WideResult {
+function wide(o: { pages?: Array<{ url: string; text: string; title: string }>; notModified?: string[]; gone?: string[] } = {}): WideResult {
   const pages = o.pages ?? [
     { url: P1, text: text1, title: "Marine Science Program" },
     { url: P2, text: text2, title: "Ocean Center" },
@@ -333,6 +343,7 @@ function wide(o: { pages?: Array<{ url: string; text: string; title: string }>; 
     urlDropped: { exclude: 5 },
     pages: pages.map((p) => ({ ...p, chars: p.text.length, hash: `h-${p.text.length}-${p.url.length}`.padEnd(8, "0"), lead: p.text.slice(0, 200), etag: null, lastModified: null, rendered: false })),
     notModified: o.notModified ?? [],
+    gone: o.gone ?? [],
     skipped: {},
     thin: 0,
     notFetched: 0,
@@ -390,7 +401,7 @@ function memoryStore(init: { pages?: StoredPageV2[]; opportunities?: ExistingOpp
       for (const m of w.missed) Object.assign(state.opportunities.find((o) => o.id === m.id)!, { missed_runs: m.missedRuns, ...(m.deactivate ? { active: false } : {}) });
       for (const p of w.pages) {
         const prev = state.pages.get(p.url);
-        state.pages.set(p.url, { url: p.url, content_hash: p.hash, extracted_hash: p.extracted ? p.hash : (prev?.extracted_hash ?? null), etag: p.etag, last_modified: p.lastModified, relevance: p.relevance });
+        state.pages.set(p.url, { url: p.url, content_hash: p.hash, extracted_hash: p.extracted ? p.hash : (prev?.extracted_hash ?? null), etag: p.etag, last_modified: p.lastModified, relevance: p.relevance, kept: p.kept });
       }
     },
     async recordStatus(_id, s) {
@@ -404,10 +415,13 @@ const OPTS: V2Options = { maxExtractPages: DEFAULT_MAX_EXTRACT_PAGES, maxFetches
 const COLLEGE = { id: "c-example", name: "Example University", website: "https://www.example.edu" };
 const price: PriceOf = (_m, u) => (u.input * 1 + u.output * 5) / 1_000_000;
 
-function deps(store: V2Store, model = fakeModel(), w: () => WideResult = () => wide()): V2Deps & { model: string } {
+function deps(store: V2Store, model = fakeModel(), w: () => WideResult = () => wide(), seen: WideOptions[] = []): V2Deps & { model: string } {
   return {
     store,
-    crawl: async () => w(),
+    crawl: async (_c, o) => {
+      seen.push(o);
+      return w();
+    },
     embed: fakeEmbed,
     extract: model.extract,
     model: "claude-haiku-4-5",
@@ -416,7 +430,7 @@ function deps(store: V2Store, model = fakeModel(), w: () => WideResult = () => w
   };
 }
 
-test("a college end to end: relevant pages extracted, scraped values stored as 'scraped' only, yield reported", async () => {
+test("a college end to end: relevant pages extracted, scraped values stored as crawl v2's own rows, yield reported", async () => {
   const mem = memoryStore();
   const model = fakeModel();
   const r = await processCollegeV2(COLLEGE, deps(mem.store, model), OPTS);
@@ -477,7 +491,7 @@ test("a second run re-extracts nothing unchanged; a changed page is the only one
 
 test("a 304 page of the set is kept and not re-extracted", async () => {
   const mem = memoryStore({
-    pages: [{ url: P3, content_hash: "x".repeat(64), extracted_hash: "x".repeat(64), etag: '"v1"', last_modified: null, relevance: 0.9 }],
+    pages: [{ url: P3, content_hash: "x".repeat(64), extracted_hash: "x".repeat(64), etag: '"v1"', last_modified: null, relevance: 0.9, kept: true }],
   });
   const model = fakeModel();
   const w = () => wide({ pages: [{ url: P1, text: text1, title: "Marine Science Program" }], notModified: [P3] });
@@ -561,4 +575,127 @@ test("the queue: never-crawled listed colleges first, then the stalest due ones;
   assert.equal(q.queued, 2);
   assert.equal(q.due, 2);
   assert.deepEqual(pickQueue(listed, status, catalog, { max: 3, now }).colleges.map((x) => x.id), ["a", "c", "d"]);
+});
+
+// ---- Misses only for pages really read (review of PR #276) ----------------------------------------
+
+test("a refresh where a page answers 304 and its child page isn't found again doesn't raise the child's program's misses", async () => {
+  const mem = memoryStore();
+  await processCollegeV2(COLLEGE, deps(mem.store), OPTS);
+  const ocean = () => mem.state.opportunities.find((o) => o.name === "Ocean Center")!;
+  assert.equal(ocean().missed_runs, 0);
+
+  // Run 2: the Marine Science page answers 304 (no body, so no links), the Ocean Center page (its child) is never
+  // reached, Research Fellows is read unchanged. No model call; nothing missed.
+  const seen: WideOptions[] = [];
+  const refresh = () => wide({ pages: [{ url: P3, text: text3, title: "Research Fellows" }], notModified: [P1] });
+  for (let run = 0; run < 3; run++) {
+    const r = await processCollegeV2(COLLEGE, deps(mem.store, fakeModel(), refresh, seen), OPTS);
+    assert.equal(r.status, "unchanged");
+    assert.equal(r.missed, 0);
+  }
+  assert.equal(ocean().missed_runs, 0);
+  assert.equal(ocean().active, true);
+  // Last run's page set goes back to the crawler as seeds, so the child is asked for again next time.
+  assert.ok(seen[0]!.seeds!.includes(P2));
+});
+
+test("a page that falls out of the cap doesn't cost its program a miss; a page that 404s does, and two switch it off", async () => {
+  const mem = memoryStore();
+  await processCollegeV2(COLLEGE, deps(mem.store), OPTS);
+  // The cap shrinks to one page: the Ocean Center page is read (unchanged) but no longer in the set.
+  const capped = await processCollegeV2(COLLEGE, deps(mem.store), { ...OPTS, maxExtractPages: 1 });
+  assert.equal(capped.missed, 0);
+  const ocean = () => mem.state.opportunities.find((o) => o.name === "Ocean Center")!;
+  assert.equal(ocean().missed_runs, 0);
+
+  const gone = () => wide({ pages: [{ url: P1, text: text1, title: "Marine Science Program" }, { url: P3, text: text3, title: "Research Fellows" }], gone: [P2] });
+  const first = await processCollegeV2(COLLEGE, deps(mem.store, fakeModel(), gone), OPTS);
+  assert.equal(first.missed, 1);
+  assert.equal(ocean().active, true);
+  const second = await processCollegeV2(COLLEGE, deps(mem.store, fakeModel(), gone), OPTS);
+  assert.equal(second.deactivated, 1);
+  assert.equal(ocean().active, false);
+});
+
+test("validators are sent only for a page whose stored text was extracted; a page that changed outside the cap is fetched in full", async () => {
+  const h = (c: string) => c.repeat(64);
+  const mem = memoryStore({
+    pages: [
+      { url: P1, content_hash: h("a"), extracted_hash: h("a"), etag: '"p1"', last_modified: null, relevance: 0.9, kept: true },
+      { url: P2, content_hash: h("b"), extracted_hash: h("c"), etag: '"p2"', last_modified: null, relevance: 0.9, kept: false },
+      { url: P3, content_hash: h("d"), extracted_hash: null, etag: '"p3"', last_modified: null, relevance: 0.85, kept: false },
+    ],
+  });
+  const seen: WideOptions[] = [];
+  await processCollegeV2(COLLEGE, deps(mem.store, fakeModel(), () => wide(), seen), { ...OPTS, dryRun: true });
+  assert.deepEqual([...seen[0]!.known!.keys()], [pageKey(P1)]);
+  assert.deepEqual(seen[0]!.seeds, [P1]);
+});
+
+// ---- The real store writes only crawl v2's own rows (review of PR #276) ------------------------------
+
+type Op = { table: string; op: string; payload?: unknown; filters: Array<[string, string, unknown]> };
+function recordingSvc() {
+  const ops: Op[] = [];
+  const client = {
+    from(table: string) {
+      const make = (op: string, payload?: unknown) => {
+        const rec: Op = { table, op, payload, filters: [] };
+        ops.push(rec);
+        const chain: Record<string, unknown> = {};
+        const self: unknown = new Proxy(chain, {
+          get(_t, prop) {
+            if (prop === "then") return (ok: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(ok);
+            return (...args: unknown[]) => {
+              rec.filters.push([String(prop), String(args[0]), args[1]]);
+              return self;
+            };
+          },
+        });
+        return self;
+      };
+      return {
+        select: (cols: string) => make("select", cols),
+        insert: (rows: unknown) => make("insert", rows),
+        upsert: (rows: unknown) => make("upsert", rows),
+        update: (row: unknown) => make("update", row),
+        delete: () => make("delete"),
+      };
+    },
+  };
+  return { ops, client: client as never };
+}
+
+test("the store reads and writes crawl v2's own rows only: scraped_v2 values, crawler 'v2' programs, college_crawl_pages", async () => {
+  const svc = recordingSvc();
+  const store = supabaseV2Store(svc.client);
+  await store.sourcePages("c");
+  await store.opportunities("c");
+  await store.scrapedFeatures("c");
+  const found = { name: "Ocean Center", category: "research", description: "d", quote: "q", sourceUrl: P2, embedding: null, contentHash: null };
+  await store.save("c", {
+    at: "2026-12-28T12:00:00.000Z",
+    features: [{ key: "small_classes", value: 0.8, quote: "q", sourceUrl: P1 }],
+    clearedFeatures: ["greek_life"],
+    inserts: [found],
+    seen: [{ id: "o1", found, reembedded: false, stale: false }],
+    missed: [{ id: "o2", missedRuns: 1, deactivate: false, why: "read" }],
+    aliases: { inserts: [], updates: [] },
+    pages: [{ url: P1, hash: "a".repeat(64), chars: 100, title: "t", etag: null, lastModified: null, relevance: 0.9, kept: true, extracted: true }],
+    notModified: [P3],
+  } as V2Write);
+  const tables = new Set(svc.ops.map((o) => o.table));
+  assert.ok(!tables.has("college_source_pages"), "v1's page log is never touched");
+  assert.ok(!tables.has("college_core_features"));
+  const has = (o: Op, col: string, v: unknown) => o.filters.some(([m, c, val]) => m === "eq" && c === col && val === v);
+  for (const o of svc.ops.filter((x) => x.table === "college_opportunities" && x.op !== "insert")) assert.ok(has(o, "crawler", "v2"), `${o.op} is limited to v2 rows`);
+  const inserted = svc.ops.find((o) => o.table === "college_opportunities" && o.op === "insert")!.payload as Array<Record<string, unknown>>;
+  assert.equal(inserted[0]!.crawler, "v2");
+  for (const o of svc.ops.filter((x) => x.table === "college_feature_values")) {
+    if (o.op === "upsert") assert.ok((o.payload as Array<Record<string, unknown>>).every((r) => r.source_type === "scraped_v2"));
+    else assert.ok(has(o, "source_type", "scraped_v2"), `${o.op} is limited to scraped_v2 rows`);
+  }
+  assert.ok(svc.ops.some((o) => o.table === "college_crawl_pages" && o.op === "upsert"));
+  assert.ok(svc.ops.some((o) => o.table === "college_crawl_pages" && o.op === "delete" && o.filters.some(([m]) => m === "lt")), "pages unreached for months are pruned");
 });
