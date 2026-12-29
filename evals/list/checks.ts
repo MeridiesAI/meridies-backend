@@ -8,6 +8,7 @@
  */
 
 import { AID_FLOOR, DIVERSE_MAX, fieldFor, milesBetween, sizeLabel, type ListPick } from "../../src/lib/collegesV10.js";
+import { OFFICIAL_ODDS_FALL } from "../../src/lib/cds/cdsOdds.js";
 import { majorToCips } from "../../src/lib/cipMatch.js";
 import { CORE_FEATURE_KEYS } from "../../src/lib/listContract.js";
 import { findSensitive } from "../../src/lib/listPrivacy.js";
@@ -16,7 +17,7 @@ import { CLASS_SIZE_OPTIONS, EXPERIENTIAL_OPTIONS, FLEXIBILITY_OPTIONS, HOUSING_
 import { INCOME_BAND_KEYS, v2Values } from "../../src/lib/listV2Score.js";
 import { schoolById, type FixtureSchool } from "./fixture.js";
 import type { Persona } from "./personas.js";
-import { displayOrder, FITS, offersCip, runV2, toV2School, type V2Run } from "./pipeline.js";
+import { displayOrder, FITS, offersCip, runV1, runV2, toV2School, type V2Run } from "./pipeline.js";
 
 export type Status = "pass" | "fail" | "na";
 export type Outcome = { status: Status; detail?: string };
@@ -535,4 +536,42 @@ export const FORM_CHECKS: readonly Check[] = [
   },
 ];
 
-export const CHECKS: readonly Check[] = [...BASE_CHECKS, ...FORM_CHECKS];
+// ---- reviewed CDS odds (lib/cds/cdsOdds.ts, spec phase 4): v2 odds use a newer CDS, v1 never ----
+
+/** The odds inputs the spec says v2 uses for a fixture school: a CDS value wins when newer, or when there's no official one. */
+function specOddsInputs(s: FixtureSchool): Pick<FixtureSchool["list"], "admit" | "satMid" | "gpaMid"> {
+  const out = { admit: s.list.admit, satMid: s.list.satMid, gpaMid: s.list.gpaMid };
+  if (!s.cds) return out;
+  const officialYear = s.cds.officialYear ?? OFFICIAL_ODDS_FALL;
+  for (const f of ["admit", "satMid", "gpaMid"] as const) {
+    const v = s.cds[f];
+    if (v != null && (s.cds.year > officialYear || out[f] == null)) out[f] = v;
+  }
+  return out;
+}
+
+const CDS_CHECKS: readonly Check[] = [
+  {
+    id: "cds-odds",
+    label: "CDS odds: a newer reviewed CDS sets v2's odds inputs (admit rate, SAT / GPA middles); v1 keeps the official ones",
+    run: ({ persona, catalog, run }) => {
+      const withCds = run.picks.filter((p) => fx(p).cds);
+      const want = persona.expect?.cdsMovesBand;
+      if (!withCds.length && !want) return na("no school with CDS odds in the list");
+      const bad = withCds.filter((p) => {
+        const e = specOddsInputs(fx(p));
+        return p.school.admit !== e.admit || p.school.satMid !== e.satMid || p.school.gpaMid !== e.gpaMid;
+      });
+      if (bad.length) return fail(`v2 odds inputs aren't the CDS's for ${names(bad.map((p) => p.school.name))}`);
+      if (!want) return pass(`${withCds.length} schools with CDS odds`);
+      const v2 = run.picks.find((p) => p.school.collegeId === want);
+      const v1 = runV1(persona, catalog).picks.find((p) => p.school.collegeId === want);
+      if (!v2 || !v1) return fail(`${want} isn't in both lists (v2 ${!!v2}, v1 ${!!v1})`);
+      if (v1.school.admit !== schoolById.get(want)!.list.admit) return fail(`v1 read the CDS admit rate (${v1.school.admit}%)`);
+      if (v1.fit === v2.fit) return fail(`the CDS didn't move the band: ${v2.fit} in both`);
+      return pass(`${v2.school.name}: v1 ${v1.fit} (${v1.school.admit}% admitted), v2 ${v2.fit} (CDS ${v2.school.admit}%)`);
+    },
+  },
+];
+
+export const CHECKS: readonly Check[] = [...BASE_CHECKS, ...FORM_CHECKS, ...CDS_CHECKS];

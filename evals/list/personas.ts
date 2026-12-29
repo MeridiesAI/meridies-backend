@@ -36,6 +36,8 @@ export type Persona = {
     familyMajor?: boolean;
     /** A broad major that must map to this whole 2-digit family (e.g. "14" for "Engineering"). */
     broadMajor?: string;
+    /** A school whose newer reviewed CDS odds must move its band away from v1's (official numbers) band. */
+    cdsMovesBand?: string;
   };
 };
 
@@ -284,5 +286,14 @@ export const PERSONAS: readonly Persona[] = [
       places: ["midwest", "IL"],
       maxMilesFromHome: 300,
     },
+  },
+  {
+    id: "cds-newer-odds",
+    label: "CDS odds: 1200 / 3.50 near Chicago, a school whose newer reviewed CDS is far more selective than its official numbers",
+    numbers: { sat: 1200, gpaUnweighted: 3.5 },
+    criteria: { ...base, ...near("midwest", 500) },
+    incomeBand: null,
+    homeState: "IL",
+    expect: { cdsMovesBand: "edge-cds-newer" },
   },
 ];

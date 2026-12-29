@@ -4,10 +4,12 @@
  *
  * The scoring wiring (weights, logged weights, the score callback, the version) is lib/listV2Plan.ts, the same function
  * the route calls. KEEP IN STEP WITH THE ROUTE what is still repeated here: the loader's shapes (toV2School, the form
- * and private answers -> preferences, as lib/listV2Load.ts does), the band quotas and the shown slice.
+ * and private answers -> preferences, as lib/listV2Load.ts does; the CDS odds rows, cdsOddsRows), the reviewed CDS odds
+ * applied to the candidates before buildListV2 (applyCdsOdds, as the route does), the band quotas and the shown slice.
  */
 
 import { buildList, type Fit, type ListCriteria, type ListPick, type ListSchool } from "../../src/lib/collegesV10.js";
+import { applyCdsOdds, cdsOddsOverrides, type OddsRow, type SchoolOddsOverrides } from "../../src/lib/cds/cdsOdds.js";
 import { majorToCips } from "../../src/lib/cipMatch.js";
 import { studentWeights, type MatchScore } from "../../src/lib/listMatch.js";
 import { applyFormDealbreakers, bandCounts, buildListV2, type V2Constraint, type V2Context } from "../../src/lib/listV2.js";
@@ -53,6 +55,8 @@ export type V2Run = {
   path: "form" | "cards";
   scoringVersion: string;
   impressions: ImpressionRow[];
+  /** The reviewed CDS odds overrides the run applied (lib/cds/cdsOdds.ts), from the fixture's `cds`. */
+  oddsOverrides: ReadonlyMap<string, SchoolOddsOverrides>;
 };
 
 export type V1Run = { picks: ListPick[]; relaxed: string[]; shown: Record<Fit, ListPick[]> };
@@ -88,6 +92,25 @@ export function toV2School(s: FixtureSchool, cips: readonly string[]): V2School 
     lat: s.list.lat,
     lng: s.list.lng,
   };
+}
+
+/**
+ * The fixture's CDS odds inputs as the college_feature_values rows loadCdsOddsOverrides reads: one 'cds' row per value,
+ * and the official ('ipeds') row of the same key in the year it is compared with, when the school has an official value.
+ */
+export function cdsOddsRows(catalog: readonly FixtureSchool[]): OddsRow[] {
+  const rows: OddsRow[] = [];
+  const keys = [["admit", "admit_rate"], ["satMid", "sat_mid"], ["gpaMid", "gpa_mid"]] as const;
+  for (const s of catalog) {
+    if (!s.cds) continue;
+    for (const [field, featureKey] of keys) {
+      const raw = s.cds[field];
+      if (raw == null) continue;
+      rows.push({ collegeId: s.list.collegeId, featureKey, sourceType: "cds", sourceYear: s.cds.year, raw });
+      if (s.cds.officialYear != null && s.list[field] != null) rows.push({ collegeId: s.list.collegeId, featureKey, sourceType: "ipeds", sourceYear: s.cds.officialYear, raw: s.list[field] });
+    }
+  }
+  return rows;
 }
 
 export type RunOptions = {
@@ -135,7 +158,9 @@ export function runV2(persona: Persona, catalog: readonly FixtureSchool[], opts:
   // lib/listV2Plan.ts, exactly as the route. No opportunities: they need embeddings of the student's interests.
   const plan = planV2Scoring({ student, schools: bySchool, cardWeights: studentWeights(persona.cards ?? []), prefs, opportunities: new Map() });
   const listSchools: ListSchool[] = schools.map((s) => ({ ...s.list, fields: [...s.list.fields] }));
-  const built = buildListV2(persona.numbers, listSchools, applied.criteria, ctx, plan.score);
+  // As the route: reviewed CDS admit rate / SAT / GPA middles replace older official ones for v2 odds only.
+  const oddsOverrides = cdsOddsOverrides(cdsOddsRows(schools));
+  const built = buildListV2(persona.numbers, applyCdsOdds(listSchools, oddsOverrides), applied.criteria, ctx, plan.score);
   const values = plan.values();
   const loggedMatch = plan.loggedMatch();
   const loggedWeights = plan.loggedWeights;
@@ -160,7 +185,7 @@ export function runV2(persona: Persona, catalog: readonly FixtureSchool[], opts:
       };
     })
   );
-  return { student, ctx, picks: built.picks, relaxed: built.relaxed, counts, shown, values, weights: plan.weights, loggedWeights, loggedMatch, scoringVersion, impressions, prefs, path: plan.path };
+  return { student, ctx, picks: built.picks, relaxed: built.relaxed, counts, shown, values, weights: plan.weights, loggedWeights, loggedMatch, scoringVersion, impressions, prefs, path: plan.path, oddsOverrides };
 }
 
 /** v1 as every user without the v2 flag sees it (LIST_MATCH_ENABLED off: odds order, 4 a band). */

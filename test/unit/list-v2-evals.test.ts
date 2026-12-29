@@ -25,7 +25,7 @@ test("the fixture is synthetic, varied and deterministic", () => {
   assert.ok(Math.min(...admits) <= 4 && Math.max(...admits) >= 95);
   assert.ok(SCHOOLS.some((s) => s.programs === null) && SCHOOLS.some((s) => s.list.admit === null));
   assert.equal(new Set(SCHOOLS.map((s) => s.list.collegeId)).size, SCHOOLS.length);
-  assert.ok(PERSONAS.length >= 12 && PERSONAS.length <= 20);
+  assert.ok(PERSONAS.length >= 12 && PERSONAS.length <= 24);
   assert.ok(PERSONAS.filter((p) => p.form).length >= 5, "form personas for the 17-parameter checks");
 });
 
@@ -160,4 +160,20 @@ test("the seed script's SQL: 8 fake students, @test.local only, refuses a non-uu
   assert.match(sql, /now\(\), now\(\), '', '', '', ''\n/);
   assert.throws(() => seed.studentsSql("x'; drop table profiles; --", "abc123"));
   assert.match(seed.cleanupSql(), /like 'list-v2-seed-%@test\.local'/);
+});
+
+test("cds-odds fails when v2 ignores a newer reviewed CDS (the pipeline without applyCdsOdds)", () => {
+  const ctx = ctxFor("cds-newer-odds");
+  assert.equal(check("cds-odds").run(ctx).status, "pass");
+  assert.ok(ctx.run.oddsOverrides.has("edge-cds-newer"));
+  // As if the CDS weren't applied: the school keeps its official numbers in v2 too.
+  const official = SCHOOLS.find((s) => s.list.collegeId === "edge-cds-newer")!.list;
+  ctx.run.picks = ctx.run.picks.map((p) => (p.school.collegeId === "edge-cds-newer" ? { ...p, school: official, fit: "likely" } : p));
+  assert.equal(check("cds-odds").run(ctx).status, "fail");
+});
+
+test("cds-odds fails when the CDS reaches the odds but the band doesn't move", () => {
+  const ctx = ctxFor("cds-newer-odds");
+  ctx.run.picks = ctx.run.picks.map((p) => (p.school.collegeId === "edge-cds-newer" ? { ...p, fit: "likely" } : p));
+  assert.equal(check("cds-odds").run(ctx).status, "fail");
 });

@@ -35,6 +35,13 @@ export type FixtureSchool = {
   /** college_feature_values beyond the core features (CDS aid, official athletics / safety / airport), missing = unknown. */
   features: Record<string, number>;
   studentFacultyRatio: number | null;
+  /**
+   * Optional reviewed Common Data Set odds inputs (college_feature_values source 'cds', lib/cds/cdsDerive.ts), as the
+   * loader reads them (lib/listV2Load.ts loadCdsOddsOverrides): the CDS's fall and its admit rate (percent) / SAT middle
+   * / GPA middle, and the fall of the official row each is compared with (absent = lib/cds/cdsOdds.ts OFFICIAL_ODDS_FALL).
+   * v2 only: v1 never reads them.
+   */
+  cds?: { year: number; admit?: number; satMid?: number; gpaMid?: number; officialYear?: number };
   /** What makes a hand-written edge school interesting (shown in the report). */
   note?: string;
 };
@@ -331,6 +338,10 @@ export const EDGE_SCHOOLS: readonly FixtureSchool[] = [
   edge("edge-rocky-marine", "Timberline Marine & Mountain College", { state: "CO", lat: 39.6, lng: -105.3, admit: 74, undergrads: 1200, setting: "Rural", testPolicy: "optional", largestGroupPct: 70, satMid: 1150, gpaMid: 3.3 }, {
     note: "small, rural, near Denver, marine biology, test optional, but not diverse",
     programs: { "2613": { awards: 40, earnings: 39000 }, "0301": { awards: 60, earnings: 43000 }, "2601": { awards: 50, earnings: 42000 } },
+  }),
+  edge("edge-cds-newer", "Kestrel Bay College", { admit: 78, satMid: 1180, gpaMid: 3.4, undergrads: 3800, state: "WI", lat: 43.1, lng: -88.0 }, {
+    note: "official numbers say 78% admitted, but a newer reviewed CDS says 18% (SAT middle 1390): v2 odds use the CDS, v1 doesn't",
+    cds: { year: 2024, admit: 18, satMid: 1390, gpaMid: 3.85 },
   }),
 ];
 
