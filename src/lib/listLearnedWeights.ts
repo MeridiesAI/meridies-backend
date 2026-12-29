@@ -28,7 +28,9 @@ import { env } from "../env.js";
 import { isSchemaMissing } from "./axis/failsafe.js";
 import { CORE_FEATURE_KEYS, CORE_FEATURES, LEARNING_CONFIG, type FeaturePolarity } from "./listContract.js";
 import { assertNoSensitive } from "./listPrivacy.js";
-import { isLearnableScoringVersion } from "./listV2Score.js";
+import { studentWeights } from "./listMatch.js";
+import type { MatchRun } from "./listMatchLoad.js";
+import { isLearnableScoringVersion, scoringVersionV2, UNLOGGED_ATTRIBUTES, usesPrivateIncome, v2Weights, type V2Key, type V2Student } from "./listV2Score.js";
 
 type Row = Record<string, unknown>;
 type Svc = Pick<SupabaseClient, "from">;
@@ -224,15 +226,26 @@ export function learnAll(samples: readonly Sample[], cfg: Config = LEARNING_CONF
 
 /**
  * The student's weights with learned ones in place of those the student left at the default (`defaults`: what the
- * same student would get with no card sort / form). A weight the student set is never touched; a universal parameter
- * whose default is 0 (career and program quality without a mapped major: no data to score) stays 0.
+ * same student would get with no card sort / form). "Left at the default" means no rated card maps to the parameter
+ * (`stated`, from statedFeatures), NOT that the value happens to equal the default: card ratings are centred on the
+ * student's own average, so a card the student did rate can land exactly on the default (all cards rated the same,
+ * a card at their average, two cards that cancel) and is still the student's own say. A stated parameter is never
+ * touched; a universal parameter whose default is 0 (career and program quality without a mapped major: no data to
+ * score) stays 0.
  */
-export function applyLearned<T extends Record<string, number>>(weights: T, defaults: Readonly<Record<string, number>>, learned: Readonly<Record<string, number>>): { weights: T; applied: string[] } {
+export function applyLearned<T extends Record<string, number>>(
+  weights: T,
+  defaults: Readonly<Record<string, number>>,
+  learned: Readonly<Record<string, number>>,
+  stated: ReadonlySet<string>
+): { weights: T; applied: string[] } {
   const out = { ...weights } as Record<string, number>;
   const applied: string[] = [];
   for (const [key, w] of Object.entries(learned)) {
     if (!known(w) || !(key in out) || !(key in defaults) || !LEARNABLE_KEYS.includes(key)) continue;
+    if (stated.has(key)) continue;
     const def = defaults[key]!;
+    // Belt and braces: a value off its default came from somewhere other than the defaults; leave it.
     if (Math.abs(out[key]! - def) > 1e-9) continue;
     if (polarityOf(key) === "universal" && def === 0) continue;
     const [lo, hi] = rangeOf(key);
@@ -243,6 +256,28 @@ export function applyLearned<T extends Record<string, number>>(weights: T, defau
     }
   }
   return { weights: out as T, applied };
+}
+
+/**
+ * One v2 run's weights (POST /colleges/list-builder): the student's own (card sort, or the no-form defaults), learned
+ * weights for what they didn't state, the logged weights (never net cost), and the impression rows' scoring version
+ * ("+learned" only when a learned weight actually changed something; "+private" always last). `match` null (nothing
+ * could be read, so what the student stated is unknown) uses no learned weight.
+ */
+export function v2RunWeights(o: {
+  match: Pick<MatchRun, "weights" | "stated"> | null;
+  student: V2Student;
+  learned: Learned | null;
+}): { weights: Record<V2Key, number>; loggedWeights: Record<string, number>; applied: string[]; version: string } {
+  const own = v2Weights(o.match?.weights ?? studentWeights([]), o.student);
+  const withLearned = o.learned && o.match ? applyLearned(own, v2Weights(studentWeights([]), o.student), o.learned.weights, o.match.stated) : null;
+  const weights = withLearned?.weights ?? own;
+  const applied = withLearned?.applied ?? [];
+  // What is logged is scored WITHOUT the unlogged parameters (net cost), so a logged score, the logged weights and
+  // the other logged attributes can't be solved for the net cost and so the student's income range (review of #269).
+  const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));
+  const version = scoringVersionV2({ learned: applied.length > 0, privateIncome: usesPrivateIncome(o.student) });
+  return { weights, loggedWeights, applied, version };
 }
 
 // ---- The offline job: read, learn, store ----

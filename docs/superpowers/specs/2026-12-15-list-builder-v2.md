@@ -71,7 +71,8 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Learning: which runs | Scoring versions starting `v2-` (v1 runs are left out), never `+private`; runs scored with learned weights (`+learned`) are kept |
 | Learning: coefficient to weight | target = prior + tanh(coef / 4), held to the range (universal 0..1, taste -1..1); moved by min(level share, feature share), both n/(n+50) |
 | Learning: time decay / position bias | Half-life 180 days, nothing older than 730 days; a keep at position p counts 1/(1 + 1/p) |
-| Learning: "student first" | A learned weight replaces only a weight still equal to the no-form default for that student (taste 0, universal 0.5; career and program quality stay 0 without a major) |
+| Learning: "student first" (fixed 2026-12-28, review of #273) | A learned weight replaces only a parameter the student said nothing about: no rated card maps to it. A parameter a card maps to is never replaced, even when its value equals the default (ratings are centred on the student's average, so all-equal ratings or a card at their average land on the default). Career and program quality stay 0 without a major. If nothing about the student could be read, no learned weight is used |
+| Learning: running the job | Prints the target database host first; `--write` also needs `--i-know-target=<host>` (or `LEARN_TARGET_HOST`) naming that host, because the job auto-loads `.env` |
 | Learning: switch | Env `LIST_LEARNED_WEIGHTS=true` (off by default) and a stored row; the ±0.2 cap stays until the team raises it in `LEARNING_CONFIG` |
 | Embedding model | Keep gte-small until the personas say otherwise |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |

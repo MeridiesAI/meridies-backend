@@ -3841,14 +3841,22 @@ in phase 2. v1 never reads any of it.
   run inserts a new `batch_id` then deletes every other batch (`storeLearnedWeights`), so a gate no longer met loses its
   row. `learnedRows` runs `assertNoSensitive`.
 - **The job**: `npm run learn:list-weights` (dry run, prints counts and moved parameter names, never an id) and
-  `-- --write` to store. Needs `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` **in the environment** (it reads whatever
-  env it is given: never point it at production from a laptop; a person runs it there). No model calls. Not scheduled
-  yet: run it by hand (or add a Railway cron) once the gate is near.
+  `-- --write --i-know-target=<host>` to store. **It auto-loads `.env` from the folder it runs in** (`src/env.ts`
+  imports `dotenv/config`), and the main checkout's `.env` is PRODUCTION Supabase: run from a laptop it reads prod
+  choice data. So it first prints `Target database: <host>`, and `--write` refuses unless `--i-know-target=` (or env
+  `LEARN_TARGET_HOST`) names exactly that host. Point it elsewhere with `DOTENV_CONFIG_PATH=<file>`. Claude never runs it
+  against prod; a person does. No model calls. Not scheduled yet: run it by hand (or add a Railway cron) once the gate
+  is near.
 - **Read path** (`POST /colleges/list-builder`, v2 branch): `loadLearnedWeights(svc, studentId, log)` (counselor's own
-  row, else global, else null; never throws; a missing table pauses it 5 minutes), then `applyLearned(own, defaults,
-  learned)`: **student first**, only a weight still equal to the no-form default (`v2Weights(studentWeights([]), ...)`)
-  is replaced; a universal default of 0 (career / program quality without a major) stays 0. When anything changed, the
-  run logs `scoringVersionV2` = `v2-official-2026-12+learned` (and `+private` stays last, still unlearnable).
+  row, else global, else null; never throws; a missing table pauses it 5 minutes), then `v2RunWeights({ match, student,
+  learned })` (pure, unit-tested: the route's whole weights / logged weights / scoring version step) calls
+  `applyLearned(own, defaults, learned, stated)`: **student first**, a parameter any rated card maps to
+  (`MatchRun.stated`, from `statedFeatures(ratings)`) is never replaced, **whatever its value** (card ratings are
+  centred on the student's average, so a rated card can land exactly on the default: all cards rated the same, a card
+  at the student's average, cards that cancel). Do not go back to "equals the default" as the test. A universal default
+  of 0 (career / program quality without a major) stays 0; `match` null (nothing read) applies nothing. When anything
+  changed, the run logs `scoringVersionV2` = `v2-official-2026-12+learned` (and `+private` stays last, still
+  unlearnable). If the v2 form ever sets weights, add those parameters to `stated` too.
 - **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.

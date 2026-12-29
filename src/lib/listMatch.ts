@@ -90,6 +90,18 @@ export function studentWeights(ratings: CardRating[]): FeatureWeights {
   return weights;
 }
 
+/**
+ * The core features the student rated a card for (any numeric rating, whatever its signal). A card rated at the
+ * student's own average, or two cards that cancel out, still leave the weight at its default value, but the student
+ * did state it: learned counselor habits must not replace it (lib/listLearnedWeights.ts applyLearned, student first).
+ */
+export function statedFeatures(ratings: CardRating[]): Set<CoreFeatureKey> {
+  const signals = cardSignals(ratings);
+  const out = new Set<CoreFeatureKey>();
+  for (const [card, link] of Object.entries(CARD_FEATURE_MAP)) if (signals.has(card)) out.add(link.feature);
+  return out;
+}
+
 // ---- 2. A school's scores ----
 
 /** A school's core feature values, 0-1; null or absent means unknown. */

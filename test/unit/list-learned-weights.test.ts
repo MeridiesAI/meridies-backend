@@ -18,8 +18,10 @@ import {
   type ChoiceRow,
   type ImpressionRow,
   type Sample,
+  v2RunWeights,
 } from "../../src/lib/listLearnedWeights.js";
-import { isLearnableScoringVersion, scoringVersionV2 } from "../../src/lib/listV2Score.js";
+import { statedFeatures, studentWeights, type CardRating } from "../../src/lib/listMatch.js";
+import { isLearnableScoringVersion, scoreV2, scoringVersionV2, type V2Student } from "../../src/lib/listV2Score.js";
 
 // List builder v2 learning (lib/listLearnedWeights.ts): every guard proved on synthetic choice logs. No database, no
 // network; the reads use a fake service client. Ids here are made up.
@@ -202,16 +204,112 @@ test("student first: learned weights only replace weights the student left at th
   const defaults = { ...PRIOR_WEIGHTS, career_outcomes: 0, program_quality: 0 };
   const student = { ...defaults, greek_life: -0.8, small_classes: 0.5 };
   const learned = { greek_life: 0.2, small_classes: 0.7, athletics_culture: 0.15, career_outcomes: 0.6, net_cost: 0.9 };
-  const { weights, applied } = applyLearned(student, defaults, learned);
+  const { weights, applied } = applyLearned(student, defaults, learned, new Set(["greek_life"]));
   assert.equal(weights.greek_life, -0.8, "the student's own taste stands");
   assert.equal(weights.small_classes, 0.7, "a default the student left alone takes the learned weight");
   assert.equal(weights.athletics_culture, 0.15, "a neutral taste parameter takes the learned weight");
   assert.equal(weights.career_outcomes, 0, "a universal parameter off by default (no major) stays off");
   assert.equal("net_cost" in weights, false, "never a key that isn't learnable");
   assert.deepEqual(applied.sort(), ["athletics_culture", "small_classes"]);
-  const none = applyLearned(student, defaults, {});
+  const none = applyLearned(student, defaults, {}, new Set());
   assert.deepEqual(none.weights, student);
   assert.deepEqual(none.applied, []);
+});
+
+// A card the student rated can land exactly on the default (ratings are centred on the student's own average), and it
+// is still the student's say: "left at the default" means no rated card maps to the parameter, never "equals it".
+const DEFAULTS = { ...PRIOR_WEIGHTS, career_outcomes: 0, program_quality: 0 };
+const LEARNED_ALL = { undergrad_research: 0.7, greek_life: 0.2, athletics_culture: 0.15, coop_internships: 0.65, residential: -0.1 };
+const fromCards = (ratings: CardRating[]) => ({ ...DEFAULTS, ...studentWeights(ratings) });
+
+test("student first: every card rated the same (all signals 0) is still the student's say", () => {
+  const ratings: CardRating[] = [
+    { cardKey: "research", rating: "good" },
+    { cardKey: "greek", rating: "good" },
+    { cardKey: "sports", rating: "good" },
+  ];
+  const own = fromCards(ratings);
+  assert.equal(own.undergrad_research, DEFAULTS.undergrad_research, "lands exactly on the universal default");
+  assert.equal(own.greek_life, 0, "lands exactly on the taste default");
+  const { weights, applied } = applyLearned(own, DEFAULTS, LEARNED_ALL, statedFeatures(ratings));
+  assert.equal(weights.undergrad_research, own.undergrad_research);
+  assert.equal(weights.greek_life, 0);
+  assert.equal(weights.athletics_culture, 0);
+  assert.deepEqual(applied.sort(), ["coop_internships", "residential"], "only parameters no card mentions take a learned weight");
+});
+
+test("student first: a card rated at the student's own average is still the student's say", () => {
+  const ratings: CardRating[] = [
+    { cardKey: "research", rating: "love" },
+    { cardKey: "greek", rating: "okay" },
+    { cardKey: "sports", rating: "really-bad" },
+  ];
+  const own = fromCards(ratings);
+  assert.equal(own.greek_life, 0, "okay is this student's average: signal 0");
+  const { weights, applied } = applyLearned(own, DEFAULTS, LEARNED_ALL, statedFeatures(ratings));
+  assert.equal(weights.greek_life, 0);
+  assert.equal(applied.includes("greek_life"), false);
+});
+
+test("student first: cards that cancel out on one parameter are still the student's say", () => {
+  // CARD_FEATURE_MAP maps one card per feature today, so two cards can't cancel yet; the guard is the stated set, so it
+  // holds whatever value the cards net out to.
+  const own = { ...DEFAULTS };
+  const { weights, applied } = applyLearned(own, DEFAULTS, LEARNED_ALL, new Set(["athletics_culture", "undergrad_research"]));
+  assert.equal(weights.athletics_culture, 0);
+  assert.equal(weights.undergrad_research, DEFAULTS.undergrad_research);
+  assert.deepEqual(applied.sort(), ["coop_internships", "greek_life", "residential"]);
+  assert.deepEqual([...statedFeatures([{ cardKey: "unmapped-card", rating: "love" }])], [], "a card mapped to no feature states nothing");
+});
+
+// The route's wiring (POST /colleges/list-builder, v2 branch) in one pure function: learned weights reach the full score
+// and the logged score, the logged weights hold them (never net cost), and the version says "+learned" only on change.
+const NO_FORM: V2Student = { majors: [], incomeBand: null, homeState: null };
+const PRIVATE: V2Student = { ...NO_FORM, incomeBand: "0-30k" };
+const NO_CARDS = { weights: studentWeights([]), stated: statedFeatures([]) };
+const GLOBAL = { level: "global" as const, weights: { greek_life: 0.2, graduation: 0.6, career_outcomes: 0.6 } };
+
+test("route wiring: a no-form v2 student gets the learned weights, logged as +learned", () => {
+  const run = v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: GLOBAL });
+  assert.equal(run.version, "v2-official-2026-12+learned");
+  assert.equal(run.weights.greek_life, 0.2);
+  assert.equal(run.weights.graduation, 0.6);
+  assert.equal(run.weights.career_outcomes, 0, "no major: career outcomes stays off");
+  assert.equal(run.loggedWeights.greek_life, 0.2, "the logged weights are the learned ones");
+  assert.equal(run.loggedWeights.graduation, 0.6);
+  assert.equal("net_cost" in run.loggedWeights, false, "net cost is never logged");
+  assert.equal(run.weights.net_cost, 0.5, "...but still scores the shown list");
+  assert.deepEqual(run.applied.sort(), ["graduation", "greek_life"]);
+
+  // Both the full score and the logged score move with the learned weight.
+  const values = new Map([["a", { greek_life: 1, graduation: 0.5, net_cost: 0.5 }], ["b", { greek_life: 0, graduation: 0.5, net_cost: 0.5 }]]);
+  const none = new Map();
+  const plain = v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: null });
+  const full = scoreV2(run.weights, values, none, ["a", "b"]);
+  const logged = scoreV2(run.loggedWeights, values, none, ["a", "b"]);
+  const fullPlain = scoreV2(plain.weights, values, none, ["a", "b"]);
+  assert.ok(full.get("a")!.matchScore! > full.get("b")!.matchScore!, "full score: the learned taste ranks a first");
+  assert.ok(logged.get("a")!.matchScore! > logged.get("b")!.matchScore!, "logged score too");
+  assert.equal(fullPlain.get("a")!.matchScore, fullPlain.get("b")!.matchScore, "without learning the two tie");
+});
+
+test("route wiring: a +private student is logged +learned+private, so the run is still never learned from", () => {
+  const run = v2RunWeights({ match: NO_CARDS, student: PRIVATE, learned: GLOBAL });
+  assert.equal(run.version, "v2-official-2026-12+learned+private");
+  assert.equal(isLearnableScoringVersion(run.version), false);
+});
+
+test("route wiring: +learned only when something changed", () => {
+  assert.equal(v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: null }).version, "v2-official-2026-12", "flag off / no row");
+  const ratings: CardRating[] = [{ cardKey: "greek", rating: "love" }, { cardKey: "research", rating: "bad" }];
+  const stated = { weights: studentWeights(ratings), stated: statedFeatures(ratings) };
+  const onlyStated = { level: "counselor" as const, weights: { greek_life: -0.2 } };
+  const r = v2RunWeights({ match: stated, student: NO_FORM, learned: onlyStated });
+  assert.equal(r.version, "v2-official-2026-12", "the only learned weight is one the student stated: nothing changed");
+  assert.deepEqual(r.applied, []);
+  assert.equal(v2RunWeights({ match: null, student: NO_FORM, learned: GLOBAL }).version, "v2-official-2026-12", "match unread: no learning");
+  const same = { level: "global" as const, weights: { graduation: 0.5 } };
+  assert.equal(v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: same }).version, "v2-official-2026-12", "a learned value equal to the prior changes nothing");
 });
 
 // ---- What is learned from ----
