@@ -78,6 +78,10 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | IPEDS Completions year and counting (2026-12-28) | C2024_A (award year 2023-24, newest published); bachelor's (AWLEVEL 5) only; `awards` = first majors, second majors kept in their own column; a school's newest year is used; codes stored without the dot (`110701`) |
 | 6-digit CIP list for the major search (2026-12-28) | NCES CIP 2020, minus deleted/moved-away codes and the same non-major families as the 4-digit list (21, 32-37, 53, 60-61, 99): 1,734 programs |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
+| How the personas are checked (evals) | `npm run eval:list`, offline on 72 synthetic schools and 14 personas, in CI; known gaps (budget dealbreaker, 2-digit family credit) are "expected fail" until built (proposed by builder 2026-12-28, awaiting Elvin) |
+| "Strong student still gets reaches" | At least 3 reaches shown (quota 4) for a persona marked strong (proposed by builder 2026-12-28, awaiting Elvin) |
+| v1 in the side-by-side | v1 as users without the flag see it, `LIST_MATCH_ENABLED` off: odds order, 4 a band (proposed by builder 2026-12-28, awaiting Elvin) |
+| Test students in production | A person runs the seed script's printed SQL for a dedicated test counselor; local runs are automatic (proposed by builder 2026-12-28, awaiting Elvin) |
 
 ### Build order (replaces the original order)
 
