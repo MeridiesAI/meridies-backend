@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { env } from "../../src/env.js";
-import { listMatchV2For, listMatchV2ForUser, resetListMatchV2ForTest } from "../../src/lib/listMatchLoad.js";
+import { listMatchV2For, listMatchV2ForUser, listMatchV2State, resetListMatchV2ForTest } from "../../src/lib/listMatchLoad.js";
+import { studentHidesFit } from "../../src/lib/listV2Labels.js";
 
 // The per-counselor v2 switch (lib/listMatchLoad.ts listMatchV2For; spec must-fix 5). Fake service client only.
 
@@ -67,6 +68,26 @@ test("any other read error is v1 and never throws", async () => {
   assert.equal(await listMatchV2For(fakeSvc({ student: { data: null, error: { code: "57014" } } }).client, STUDENT, log), false);
   const throwing = { from: () => { throw new Error("socket hang up"); } } as never;
   assert.equal(await listMatchV2For(throwing, STUDENT, log), false);
+});
+
+// ---- Hiding labels fails closed (lib/listV2Labels.ts) ----
+
+test("a failed read is 'unknown' (null), and a student's labels stay hidden; a known v1 student still sees them", async () => {
+  const log = { warn: () => {} };
+  const failed: Answer = { data: null, error: { code: "57014" } };
+  const throwing = { from: () => { throw new Error("socket hang up"); } } as never;
+  assert.equal(await listMatchV2State(fakeSvc({ student: failed }).client, STUDENT, log), null);
+  assert.equal(await listMatchV2State(fakeSvc({ counselor: failed }).client, STUDENT, log), null);
+  assert.equal(await studentHidesFit(fakeSvc({ counselor: failed }).client, "student", STUDENT, log), true);
+  assert.equal(await studentHidesFit(throwing, "student", STUDENT, log), true);
+  assert.equal(await studentHidesFit(throwing, "counselor", STUDENT, log), false, "counselors always see labels");
+  const v1 = fakeSvc({ counselor: counselor({ list_match_v2: false }) }).client;
+  assert.equal(await listMatchV2State(v1, STUDENT, log), false);
+  assert.equal(await studentHidesFit(v1, "student", STUDENT, log), false);
+  const missing = fakeSvc({ counselor: { data: null, error: { code: "42703" } } }).client;
+  assert.equal(await studentHidesFit(missing, "student", STUDENT, log), false, "no v2 column: nobody has v2");
+  setFlag("false");
+  assert.equal(await studentHidesFit(throwing, "student", STUDENT, log), false, "kill switch: v1, nothing read");
 });
 
 // ---- GET /auth/me's listMatchV2 (listMatchV2ForUser) ----

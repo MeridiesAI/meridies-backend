@@ -48,7 +48,7 @@ import { requireRole, requireRoleIn, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoices, logImpressions } from "../lib/listLearning.js";
 import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainProgram, type MatchScore } from "../lib/listMatch.js";
-import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
+import { defaultMatchDeps, listMatchEnabled, listMatchV2For, listMatchV2State, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { hideLabels, studentHidesFit, studentsSeeLabels } from "../lib/listV2Labels.js";
 import { attachHidden } from "../lib/fitColumns.js";
@@ -1510,7 +1510,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     const [student, curated, v2] = await Promise.all([
       reads.then((r) => r[0]),
       reads.then((r) => r[1]),
-      listMatchEnabled() ? listMatchV2For(serviceClient(), b.studentId, request.log) : Promise.resolve(false),
+      listMatchEnabled() ? listMatchV2State(serviceClient(), b.studentId, request.log) : Promise.resolve(false),
     ]);
     // The curated list-profile schools, plus the rest of the catalog that fits the hard criteria (v2: without
     // pre-filtering on what v2 relaxes or keeps as "not verified", catalogListCandidatesV2).
@@ -1604,7 +1604,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     // The one-line AxIS reasons are the counselor's; a student's run is the deterministic list alone (and spends no model call).
     if (b.explain && request.profile.role !== "student") {
       const shown = picks.filter((p) => tiers.some((t) => t.schools.some((x) => x.collegeId === p.school.collegeId)));
-      why = await explainPicks(request, b.studentId, student, shown, v2);
+      why = await explainPicks(request, b.studentId, student, shown, v2 === true);
     }
 
     // What this answer shows, for list-builder learning (lib/listLearning.ts). Never awaited, never throws.
@@ -1626,13 +1626,14 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       ...(scoring ? { scoring } : {}),
     });
 
-    // v2, a student's own run: the labels only when their counselor lets students see them (default hidden).
-    const labelsHidden = v2 && request.profile.role === "student" && !(await studentsSeeLabels(serviceClient(), b.studentId, request.log));
+    // v2, a student's own run: the labels only when their counselor lets students see them (default hidden). The same
+    // when the v2 switch couldn't be read (null): the list is v1's then, and still mustn't show a hidden label.
+    const labelsHidden = v2 !== false && request.profile.role === "student" && !(await studentsSeeLabels(serviceClient(), b.studentId, request.log));
     const tiersOut = tiers.map((t) => ({ ...t, schools: t.schools.map((x) => ({ ...x, why: why.get(x.collegeId) ?? null })) }));
     return {
       student: { id: b.studentId, fullName: student.fullName },
       // List builder v2 only, so a v1 answer is exactly what it was.
-      ...(v2 ? { version: "v2" as const, labelsHidden } : {}),
+      ...(v2 ? { version: "v2" as const, labelsHidden } : labelsHidden ? { labelsHidden } : {}),
       // v2 with form answers only: nearly every answer the same (shown to the counselor, never corrected).
       ...(formFlags ? { form: formFlags } : {}),
       matched: picks.length,

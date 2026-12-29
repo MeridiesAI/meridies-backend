@@ -4351,7 +4351,7 @@ else its v1 programs. v1 lists call the function with four arguments, exactly as
   once. Any approved counselor can correct any college (global catalog data, immediate for everyone). The undo is
   `POST /colleges/:id/major-aliases/:aliasId/revert { note? }` -> `public.revert_major_alias` (catalog editors only,
   `public.catalog_editors`; 42501 otherwise): back to the code before the latest correction not undone yet. Each undo is
-  recorded with `undoes` = the correction it reversed (`20261229860001`), so a second undo steps one further back;
+  recorded with `undoes` = the correction it reversed (`20261230110001`), so a second undo steps one further back;
   undoing the last one standing clears `corrected_at` so the crawl owns the row again. App screen: meridies-app #262.
 - **Workflow** `crawl-v2-refresh.yml`: `workflow_dispatch` only (dry run on by default), `production-db` environment,
   keys from the Management API like `college-photos.yml`; **needs an `ANTHROPIC_API_KEY` secret on `production-db`** for

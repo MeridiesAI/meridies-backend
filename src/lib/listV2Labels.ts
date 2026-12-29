@@ -20,7 +20,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { listMatchEnabled, listMatchV2For } from "./listMatchLoad.js";
+import { listMatchEnabled, listMatchV2State } from "./listMatchLoad.js";
 
 type Row = Record<string, unknown>;
 type Log = { warn(obj: unknown, msg?: string): void };
@@ -47,12 +47,13 @@ export async function studentsSeeLabels(svc: Pick<SupabaseClient, "from"> | null
 
 /**
  * Are this student's labels hidden from them, whoever is asking? LIST_MATCH_ENABLED AND their counselor has v2 AND
- * the counselor's switch is off. For a writer that stores text the student will read (an AI reason), not for
+ * the counselor's switch is off. When the v2 switch can't be read, only a counselor who shows labels counts as showing
+ * them (fail closed). For a writer that stores text the student will read (an AI reason), not for
  * deciding what a counselor sees: that is studentHidesFit.
  */
 export async function labelsHiddenFor(svc: Pick<SupabaseClient, "from"> | null, studentId: string, log: Log): Promise<boolean> {
   if (!listMatchEnabled()) return false;
-  if (!(await listMatchV2For(svc, studentId, log))) return false;
+  if ((await listMatchV2State(svc, studentId, log)) === false) return false;
   return !(await studentsSeeLabels(svc, studentId, log));
 }
 

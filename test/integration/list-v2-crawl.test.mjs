@@ -82,7 +82,7 @@ try {
   const again = await rest(editor.token, "POST", "/rest/v1/rpc/revert_major_alias", { p_alias_id: alias, p_college_id: college, p_note: null });
   check("nothing left to undo is refused", again.status >= 400 && again.body?.code === "22023", `${again.status}`);
 
-  // ---- Undo steps back one correction at a time (20261229860001) ----
+  // ---- Undo steps back one correction at a time (20261230110001) ----
   const correct = (code) => rest(counselor.token, "POST", "/rest/v1/rpc/correct_major_alias", { p_alias_id: alias, p_college_id: college, p_cip_code: code, p_note: null });
   const undoOnce = () => rest(editor.token, "POST", "/rest/v1/rpc/revert_major_alias", { p_alias_id: alias, p_college_id: college, p_note: null });
   const state = () => sql(`select cip_code || '|' || (corrected_at is not null) from public.college_major_aliases where id = '${alias}'`);
