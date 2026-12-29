@@ -36,6 +36,10 @@ export type Persona = {
     familyMajor?: boolean;
     /** A broad major that must map to this whole 2-digit family (e.g. "14" for "Engineering"). */
     broadMajor?: string;
+    /** A school whose newer reviewed CDS odds must move its band away from v1's (official numbers) band. */
+    cdsMovesBand?: string;
+    /** A major that names this 6-digit program (e.g. "261302"): the 6-digit tiers check (1.0 / 0.7 / 0.4). */
+    sixDigit?: string;
   };
 };
 
@@ -192,6 +196,15 @@ export const PERSONAS: readonly Persona[] = [
     homeState: "IL",
     expect: { familyMajor: true },
   },
+  {
+    id: "marine-bio-6digit",
+    label: "Marine biology (CIP 26.1302, a 6-digit program): exact program 1.0, ecology-only 0.7, biology-only 0.4",
+    numbers: { sat: 1250, gpaUnweighted: 3.6 },
+    criteria: { ...base, majors: ["Marine Biology"] },
+    incomeBand: null,
+    homeState: "NC",
+    expect: { sixDigit: "261302" },
+  },
   // ---- With the student form (the 17-parameter path) ----
   {
     id: "form-small-rural",
@@ -284,5 +297,14 @@ export const PERSONAS: readonly Persona[] = [
       places: ["midwest", "IL"],
       maxMilesFromHome: 300,
     },
+  },
+  {
+    id: "cds-newer-odds",
+    label: "CDS odds: 1200 / 3.50 near Chicago, a school whose newer reviewed CDS is far more selective than its official numbers",
+    numbers: { sat: 1200, gpaUnweighted: 3.5 },
+    criteria: { ...base, ...near("midwest", 500) },
+    incomeBand: null,
+    homeState: "IL",
+    expect: { cdsMovesBand: "edge-cds-newer" },
   },
 ];

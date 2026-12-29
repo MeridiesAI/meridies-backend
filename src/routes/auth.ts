@@ -10,6 +10,7 @@ import { accessStatusOf } from "../lib/access.js";
 import { requestAccess, reviewBase } from "../lib/accessReview.js";
 import { badRequest, forbidden, fromPostgrest, notFound, unavailable } from "../lib/errors.js";
 import { limit } from "../lib/limits.js";
+import { listMatchV2ForUser } from "../lib/listMatchLoad.js";
 import { isProfileTooLarge, MAX_PROFILE_BYTES, mergeProfile, profileBytes } from "../lib/profileSize.js";
 import { toMeridiesUser } from "../lib/serialize.js";
 import { loadProfileBlob } from "../lib/ownProfile.js";
@@ -49,7 +50,9 @@ export default async function authRoutes(app: FastifyInstance) {
 
     // The blob and the counselor's name are two independent reads: side by side.
     // The caller's own photo: signed for their own row only.
-    const [blob, counselorName, avatars] = await Promise.all([
+    // listMatchV2: list builder v2's switch for this user (lib/listMatchLoad.ts), read with the service role (the flag is
+    // ours, not the caller's); false on any error, so /auth/me never fails on it.
+    const [blob, counselorName, avatars, listMatchV2] = await Promise.all([
       loadProfileBlob(request),
       p.counselor_id
         ? request.db
@@ -60,11 +63,12 @@ export default async function authRoutes(app: FastifyInstance) {
             .then(({ data }) => (data?.full_name as string | null | undefined) ?? null)
         : Promise.resolve(null),
       signAvatarUrls(serviceClient(), [p]),
+      listMatchV2ForUser(serviceClient(), p, request.log),
     ]);
 
     return toMeridiesUser(
       { ...p, profile: blob },
-      { counselorName, avatarUrl: avatars.get(p.id) ?? null, avatarEditable: p.role === "student" || p.role === "counselor" }
+      { counselorName, avatarUrl: avatars.get(p.id) ?? null, avatarEditable: p.role === "student" || p.role === "counselor", listMatchV2 }
     );
   });
 

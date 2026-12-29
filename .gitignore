@@ -9,3 +9,6 @@ perf-roster.json
 
 # Signed terms exports (names and emails)
 terms-signatures/
+
+# Blind list comparison sheets and answer keys (student first names)
+list-compare/

@@ -476,11 +476,40 @@ export function resetListMatchV2ForTest(): void {
  * not the caller's, and a collaborator's run follows the student's own counselor.
  */
 export async function listMatchV2For(svc: Pick<SupabaseClient, "from"> | null, studentId: string, log: Log, now: number = Date.now()): Promise<boolean> {
+  return v2Switch(svc, log, now, async (db) => {
+    const student = await db.from("profiles").select("counselor_id").eq("id", studentId).maybeSingle();
+    if (student.error) throw student.error;
+    return nstr((student.data as Row | null)?.counselor_id);
+  });
+}
+
+/**
+ * The same switch for the signed-in user, for GET /auth/me's `listMatchV2` (so the app can show v2-only screens): a
+ * student gets what their lists use (listMatchV2For: their own counselor's flag); a counselor gets their own flag (the
+ * one their students' lists follow), under the same rules (LIST_MATCH_ENABLED on, list_match_v2 set, approved). Anyone
+ * else (a parent) false. Same failure rules as listMatchV2For: false on any read error, never throws.
+ */
+export async function listMatchV2ForUser(
+  svc: Pick<SupabaseClient, "from"> | null,
+  user: { id: string; role: string },
+  log: Log,
+  now: number = Date.now()
+): Promise<boolean> {
+  if (user.role === "student") return listMatchV2For(svc, user.id, log, now);
+  if (user.role === "counselor") return v2Switch(svc, log, now, async () => user.id);
+  return false;
+}
+
+/** Reads one counselor's v2 switch (the counselor id from `counselorOf`); the shared rules of listMatchV2For. */
+async function v2Switch(
+  svc: Pick<SupabaseClient, "from"> | null,
+  log: Log,
+  now: number,
+  counselorOf: (db: Pick<SupabaseClient, "from">) => Promise<string | null>
+): Promise<boolean> {
   if (!listMatchEnabled() || !svc || now < v2MissingUntil) return false;
   try {
-    const student = await svc.from("profiles").select("counselor_id").eq("id", studentId).maybeSingle();
-    if (student.error) throw student.error;
-    const counselorId = nstr((student.data as Row | null)?.counselor_id);
+    const counselorId = await counselorOf(svc);
     if (!counselorId) return false;
     const c = await svc.from("profiles").select("role, counselor_approved_at, list_match_v2").eq("id", counselorId).maybeSingle();
     if (c.error) throw c.error;

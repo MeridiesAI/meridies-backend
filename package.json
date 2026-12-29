@@ -11,6 +11,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "merge-check": "node scripts/merge-check.mjs",
     "lint": "tsc --noEmit",
     "test": "node --import tsx --import ./test/env.ts --test test/unit/*.test.ts",
     "test:integration": "node scripts/test-integration.mjs",
@@ -28,6 +29,7 @@
     "ingest:features": "tsx scripts/ingest/college-features.ts",
     "ingest:crawl-v2": "tsx scripts/ingest/crawl-v2.ts",
     "learn:list-weights": "tsx scripts/learn/list-weights.ts",
+    "compare:lists": "tsx scripts/compare/list-v1-v2.ts",
     "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts",
     "ingest:completions": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-completions.ts",
     "cip:titles": "tsx scripts/ingest/cip6-titles.ts"

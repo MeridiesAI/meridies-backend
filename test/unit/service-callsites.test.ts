@@ -61,6 +61,9 @@ const REVIEWED = [
   // lib/studentListFit.ts, which sets ONE column, `fit`, on the rows that request just inserted (keyed on the row,
   // the student and added_by = the student). The tag is computed from the student's own numbers; nothing in the
   // request chooses it (the body is strict). The database refuses a student-set fit, which is why the server writes it.
+  // The same route also reads, with the service role, whether the student's own counselor has list builder v2 on
+  // (lib/listMatchLoad.ts listMatchV2For, the flag and approval of that one counselor), so a v2 tag uses the same
+  // reviewed CDS odds the v2 list did (read on the student's own RLS client).
   // lib/listLearning.ts: list-builder learning (20261119000001), inside the caller's own request after its route
   // authorized them (resolveStudentId, or the row their own RLS client just wrote or deleted). The service role only
   // reads the student's counselor's firm and its exclude_from_learning flag, reads that student's own impression rows,
@@ -196,7 +199,9 @@ const REVIEWED = [
   // routes/students.ts: GET /students, GET/PATCH /students/:id hand the service client to signAvatarUrls
   // (lib/studentAvatar.ts) to sign read URLs for the photos of exactly the rows the caller's own RLS query returned;
   // a stored reference is honoured only inside the row's own student folder. Nothing is written. routes/auth.ts
-  // (listed below) does the same for the caller's own row in GET and PATCH /auth/me.
+  // (listed below) does the same for the caller's own row in GET and PATCH /auth/me. GET /auth/me also hands the
+  // service client to lib/listMatchLoad.ts listMatchV2ForUser, which reads list builder v2's switch for the caller
+  // only (a student's own counselor's list_match_v2 / role / approval, or a counselor's own): one boolean, nothing written.
   "routes/students.ts",
   // routes/outcomes.ts: GET /alumni, GET/PATCH /alumni/:id hand the service client to signAvatarUrls (alumAvatars) to
   // sign read URLs for the photos of exactly the alumni rows the caller's own RLS query returned, as routes/students.ts

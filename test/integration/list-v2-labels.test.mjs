@@ -27,6 +27,13 @@ await sql(`update public.profiles set list_match_v2 = true where id = '${C.id}'`
 for (const c of [C, C1]) await call(c.token, "PATCH", "/settings/privacy", { studentAiTools: true });
 await pause(200);
 
+// GET /auth/me's listMatchV2 (lib/listMatchLoad.ts listMatchV2ForUser): the app's switch for v2-only screens.
+{
+  const me = async (u) => (await call(u.token, "GET", "/auth/me")).body?.listMatchV2;
+  check("auth/me: the v2 counselor and their student see listMatchV2 true", (await me(C)) === true && (await me(S)) === true);
+  check("auth/me: the v1 counselor and their student see listMatchV2 false", (await me(C1)) === false && (await me(S1)) === false);
+}
+
 const [college, college2, college3] = (await sql(`select string_agg(id::text, ',') from (select id from public.colleges order by name limit 3) x`)).split(",");
 const board = (token, studentId) => call(token, "GET", `/application/college-list${studentId ? `?studentId=${studentId}` : ""}`);
 const build = (token, studentId) => call(token, "POST", "/colleges/list-builder", { studentId, criteria: CRITERIA });

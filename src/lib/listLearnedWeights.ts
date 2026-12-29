@@ -18,7 +18,7 @@
  *            counselor or counselor's firm has exclude_from_learning (or can't be read)
  *
  * Numbers in LEARNING_CONFIG (lib/listContract.ts). Stored in list_learned_weights (20261229500001, service role
- * only). Applied (lib/listV2Plan.ts planV2Scoring, card and form runs alike, student first) only with env
+ * only). Applied (lib/listV2Plan.ts planV2Scoring, card-sort runs only, student first; form runs ignore them) only with env
  * LIST_LEARNED_WEIGHTS=true; with no stored row (gate unmet) nothing changes either way.
  * Nothing here reads a private answer: impression rows never carry one (lib/listPrivacy.ts), and net cost is never
  * logged (UNLOGGED_ATTRIBUTES), so it is never learned.
