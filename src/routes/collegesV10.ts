@@ -51,6 +51,7 @@ import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainPro
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { loadListV2 } from "../lib/listV2Load.js";
+import { applyCdsOdds } from "../lib/cds/cdsOdds.js";
 import { loggedAttributes, SCORING_VERSION_V2, SCORING_VERSION_V2_PRIVATE, scoreV2, UNLOGGED_ATTRIBUTES, usesPrivateIncome, v2Values, v2Weights } from "../lib/listV2Score.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
@@ -1495,7 +1496,9 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       // What is logged is scored WITHOUT the unlogged parameters (net cost), so a logged score, the logged weights and
       // the other logged attributes can't be solved for the net cost and so the student's income range (review of #269).
       const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));
-      const built = buildListV2(student.numbers, candidates, b.criteria as ListCriteria, load.ctx, (ids) => {
+      // Reviewed CDS admit rate / SAT / GPA middles replace older official ones for v2 odds only (lib/cds/cdsOdds.ts).
+      const v2Candidates = applyCdsOdds(candidates, load.oddsOverrides);
+      const built = buildListV2(student.numbers, v2Candidates, b.criteria as ListCriteria, load.ctx, (ids) => {
         values = v2Values(load.student, ids.map((id) => load.schools.get(id)!).filter(Boolean));
         loggedMatch = scoreV2(loggedWeights, values, opps, ids);
         return scoreV2(weights, values, opps, ids);

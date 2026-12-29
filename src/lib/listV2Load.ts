@@ -11,6 +11,9 @@
  *                 candidate, list_v2_programs (20261227000001): each school's total bachelor's degrees and the rows for
  *                 the student's own CIP groups only (degrees awarded, earnings). A school with no bachelor's rows is
  *                 absent (unknown); before the migration every school's programs are unknown.
+ *   CDS odds      the 'cds' (and official) college_feature_values rows admit_rate / sat_mid / gpa_mid, as the caller, in
+ *                 parts of 100 colleges (lib/cds/cdsOdds.ts): the route applies them to the v2 candidates' odds inputs
+ *                 where the CDS is newer than the official data. Absent before 20261222000001 or any import (none used).
  *   the rest      v1's loader (lib/listMatchLoad.ts loadListMatchRun): card weights, core feature values per source,
  *                 and the opportunity scores
  *
@@ -23,6 +26,8 @@ import type { ListCriteria, ListSchool } from "./collegesV10.js";
 import type { FeatureValues } from "./listMatch.js";
 import { loadListMatchRun, type MatchLoadDeps, type MatchRun } from "./listMatchLoad.js";
 import type { V2Context } from "./listV2.js";
+import { CDS_ODDS_KEYS } from "./cds/cdsDerive.js";
+import { cdsOddsOverrides, type OddsRow, type SchoolOddsOverrides } from "./cds/cdsOdds.js";
 import type { V2School, V2Student } from "./listV2Score.js";
 
 type Row = Record<string, unknown>;
@@ -45,6 +50,8 @@ export type V2Load = {
   schools: ReadonlyMap<string, V2School>;
   /** v1's run (card weights, core values, opportunities); null when nothing could be read. */
   match: MatchRun | null;
+  /** Per school, the reviewed CDS odds inputs (lib/cds/cdsOdds.ts); empty when none were read. */
+  oddsOverrides: ReadonlyMap<string, SchoolOddsOverrides>;
 };
 
 async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; error: unknown }>, fallback: T): Promise<T | unknown> {
@@ -85,7 +92,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
   const majors = criteria.majors.slice(0, MAX_RANKED_MAJORS).map(majorToCips);
   const cips = [...new Set(majors.flat())];
 
-  const [privateRow, prefsRow, stats, programs, match] = await Promise.all([
+  const [privateRow, prefsRow, stats, programs, match, oddsParts] = await Promise.all([
     soft(log, "private_answers", db.from("student_list_private_answers").select("income_band").eq("student_id", studentId).maybeSingle(), null),
     soft(log, "preferences", db.from("student_list_preferences").select("home_state").eq("student_id", studentId).maybeSingle(), null),
     Promise.all(
@@ -100,6 +107,22 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
     ),
     ids.length ? readPrograms(db, log, ids, cips) : Promise.resolve(new Map<string, SchoolPrograms>()),
     ids.length ? loadListMatchRun(deps, studentId, ids) : Promise.resolve(null),
+    Promise.all(
+      chunks(ids, STATS_CHUNK).map((part) =>
+        soft(
+          log,
+          "cds_odds",
+          db
+            .from("college_feature_values")
+            .select("college_id, feature_key, source_type, source_year, raw")
+            .in("college_id", part)
+            .in("feature_key", [...CDS_ODDS_KEYS])
+            .in("source_type", ["cds", "ipeds", "scorecard"])
+            .limit(1000),
+          []
+        )
+      )
+    ),
   ]);
 
   const income = (privateRow as Row | null)?.income_band;
@@ -134,5 +157,9 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
 
   const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((_, i) => majors[i]!.length === 0);
   const ctx: V2Context = { cips, unmapped, schoolCips: new Map([...programsBy].map(([id, p]) => [id, new Set(p.programs.keys())])) };
-  return { student, ctx, schools, match };
+  const oddsRows: OddsRow[] = [];
+  for (const part of oddsParts as unknown[])
+    for (const r of (Array.isArray(part) ? part : []) as Row[])
+      oddsRows.push({ collegeId: String(r.college_id), featureKey: String(r.feature_key), sourceType: String(r.source_type), sourceYear: num(r.source_year), raw: num(r.raw) });
+  return { student, ctx, schools, match, oddsOverrides: cdsOddsOverrides(oddsRows) };
 }
