@@ -14,9 +14,10 @@
  *   the form      student_list_preferences.answers (lib/listV2Form.ts parseFormAnswers; no usable form = the
  *                 card-sort path) and the support services picked (student_list_private_answers, the caller's client:
  *                 the student and their primary counselor only). Preferences are made here; nothing is logged.
- *   attributes    every 17-parameter feature key (lib/listV2Params.ts PARAM_FEATURE_KEYS) from college_feature_values,
- *                 with the practice's counselor notes (college_counselor_notes, as the caller: RLS shows only the
- *                 caller's practice, so a student's own run sees none) through lib/featurePrecedence.ts pickFeature;
+ *   attributes    every 17-parameter feature key (lib/listV2Params.ts PARAM_FEATURE_KEYS) plus every core feature key
+ *                 (the card path's), from college_feature_values in one list_v2_feature_rows call (20261229600002;
+ *                 plain selects before it), with the practice's counselor notes (college_counselor_notes, as the
+ *                 caller: RLS shows only the caller's practice, so a student's own run sees none) through lib/featurePrecedence.ts pickFeature;
  *                 before that table exists, the core features as v1 reads them
  *   the rest      v1's loader (lib/listMatchLoad.ts loadListMatchRun) WITHOUT its feature read: card weights and the
  *                 opportunity scores, the top 3 by cosine x category weight (the spec), with the form's free text in
@@ -29,7 +30,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { isSchemaMissing } from "./axis/failsafe.js";
 import { majorToCips } from "./cipMatch.js";
 import type { ListCriteria, ListSchool } from "./collegesV10.js";
-import { pickFeature, type FeatureRow } from "./featurePrecedence.js";
+import { isSourceType, pickFeature, type FeatureRow } from "./featurePrecedence.js";
 import { CORE_FEATURE_KEYS } from "./listContract.js";
 import type { FeatureValues } from "./listMatch.js";
 import { loadListMatchRun, readFeatureRows, readFeatures, type MatchLoadDeps, type MatchRun } from "./listMatchLoad.js";
@@ -79,7 +80,7 @@ async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; e
 type SchoolPrograms = {
   totalAwards: number | null;
   programs: Map<string, { awards: number | null; earnings: number | null }>;
-  /** Every 2-digit family the school has (20261229500001); null before that migration. */
+  /** Every 2-digit family the school has (20261229600001); null before that migration. */
   families: Set<string> | null;
 };
 
@@ -100,6 +101,40 @@ async function readPrograms(db: Db, log: Log, ids: string[], cips: string[]): Pr
   return out;
 }
 
+/** Every key v2 reads: the 17 parameters' attributes plus every core (card-sort) feature, so the card path loses none. */
+export const V2_ATTRIBUTE_KEYS: readonly string[] = [...new Set<string>([...PARAM_FEATURE_KEYS, ...CORE_FEATURE_KEYS])];
+/** Colleges per list_v2_feature_rows call (the function refuses more than 2,000; one run has about 350). */
+const FEATURE_CALL_MAX = 2000;
+
+/**
+ * Every per-source row for these colleges and keys, in one list_v2_feature_rows call per 2,000 colleges (20261229600002;
+ * review of #278: the plain selects took about 50 requests a run). Before that function exists (PGRST202), the plain
+ * selects (lib/listMatchLoad.ts readFeatureRows). Throws what the read throws; the caller decides.
+ */
+async function readV2FeatureRows(db: Db, ids: string[], keys: readonly string[]): Promise<FeatureRow[]> {
+  const answers = await Promise.all(chunks(ids, FEATURE_CALL_MAX).map((part) => db.rpc("list_v2_feature_rows", { p_college_ids: part, p_keys: keys })));
+  if (answers.some((a) => a.error && codeOf(a.error) === "PGRST202")) return readFeatureRows(db, ids, keys);
+  const rows: FeatureRow[] = [];
+  for (const { data, error } of answers) {
+    if (error) throw error;
+    for (const school of (Array.isArray(data) ? data : []) as Row[]) {
+      for (const r of (Array.isArray(school.r) ? school.r : []) as unknown[][]) {
+        if (!Array.isArray(r) || !isSourceType(r[1])) continue;
+        const value = num(r[3]);
+        rows.push({
+          collegeId: String(school.c),
+          featureKey: String(r[0]),
+          sourceType: r[1],
+          sourceYear: num(r[2]),
+          value,
+          extractedAt: String(r[4] ?? ""),
+        });
+      }
+    }
+  }
+  return rows;
+}
+
 /**
  * Every attribute value for these colleges: per (college, key) the winner among its sources and this practice's newest
  * counselor note value (lib/featurePrecedence.ts). Before college_feature_values exists, the core features as v1 reads
@@ -110,7 +145,7 @@ async function readAttributes(db: Db, log: Log, ids: string[]): Promise<Map<stri
   if (!ids.length) return out;
   let rows: FeatureRow[];
   try {
-    rows = await readFeatureRows(db, ids, PARAM_FEATURE_KEYS);
+    rows = await readV2FeatureRows(db, ids, V2_ATTRIBUTE_KEYS);
   } catch (err) {
     if (!isSchemaMissing(err)) {
       log.warn({ part: "college_feature_values", code: codeOf(err) }, "List builder v2: a read failed; that part is unknown");

@@ -3816,7 +3816,7 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
-## List builder v2: the 17 parameters (`20261229500001`)
+## List builder v2: the 17 parameters (`20261229600001`)
 
 Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
 (2026-12-28 rows). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
@@ -3845,7 +3845,7 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   college_stats; v1's loader with `{ features: false, opportunityPick: "weighted", extraInterest }` (v1 calls it with no
   options and is unchanged).
 - **CIP credit**: `majorMatchOf` (exact group 1.0, family 0.4, times rank weight). Families come from
-  `list_v2_programs`' new `families` field (`20261229500001`, same signature; deploy order either; without it no family
+  `list_v2_programs`' new `families` field (`20261229600001`, same signature; deploy order either; without it no family
   credit; not in `REQUIRED_SCHEMA`).
 - **Opportunity score (v2 only)**: top 3 by cosine x category weight from each school's `V2_OPPORTUNITY_CANDIDATES` (10)
   most similar active programs (`opportunityRawWeighted`); the form's free text joins the interest paragraph.

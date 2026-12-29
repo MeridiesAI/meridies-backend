@@ -52,6 +52,32 @@ const enabled = (await call(owner.token, "GET", "/health")).body && process.env.
   check("...and refuses more than 50 groups", tooMany.status === 400, `${tooMany.status}`);
 }
 
+// list_v2_feature_rows (20261229600002): every candidate's per-source attribute rows in one call (review of #278).
+{
+  // Two probe keys no other suite uses, on a catalog school, so no other suite's data is touched.
+  const college = await sql(`select id from public.colleges order by id desc limit 1`);
+  const other = await sql(`select id from public.colleges order by id desc offset 1 limit 1`);
+  await sql(`insert into public.college_feature_values (college_id, feature_key, source_type, source_year, value)
+       values ('${college}', 'lv2_probe_a', 'ipeds', 2024, 0.25), ('${college}', 'lv2_probe_a', 'scraped', null, 0.75),
+              ('${college}', 'lv2_probe_b', 'cds', 2025, null)
+       on conflict (college_id, feature_key, source_type) do nothing`);
+  const r = await rest(owner.token, "POST", "/rest/v1/rpc/list_v2_feature_rows", { p_college_ids: [college, other], p_keys: ["lv2_probe_a", "lv2_probe_b"] });
+  const rows = Array.isArray(r.body) ? r.body : [];
+  const mine = rows.find((x) => x.c === college);
+  check("list_v2_feature_rows answers one call, a school with no value absent", r.status === 200 && rows.length === 1 && !!mine, `${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+  const got = (mine?.r ?? []).map((x) => `${x[0]}/${x[1]}/${x[2]}/${x[3]}`).sort();
+  check("...every source's row (precedence stays in code), null values left out", JSON.stringify(got) === JSON.stringify(["lv2_probe_a/ipeds/2024/0.25", "lv2_probe_a/scraped/null/0.75"]), JSON.stringify(got));
+  const anon = await fetch(`${SB}/rest/v1/rpc/list_v2_feature_rows`, {
+    method: "POST",
+    headers: { apikey: ANON, Authorization: `Bearer ${ANON}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ p_college_ids: [college], p_keys: ["lv2_probe_a"] }),
+  });
+  check("...and anon can't call it", anon.status === 401 || anon.status === 403 || anon.status === 404, `${anon.status}`);
+  const tooMany = await rest(owner.token, "POST", "/rest/v1/rpc/list_v2_feature_rows", { p_college_ids: [college], p_keys: Array.from({ length: 101 }, (_, i) => `k${i}`) });
+  check("...and refuses more than 100 keys", tooMany.status === 400, `${tooMany.status}`);
+  await sql(`delete from public.college_feature_values where college_id = '${college}' and feature_key in ('lv2_probe_a', 'lv2_probe_b')`);
+}
+
 // v1 for a counselor without the flag: no v2 keys anywhere.
 {
   const r = await call(owner.token, "POST", "/colleges/list-builder", { studentId: kid.id, criteria: CRITERIA });

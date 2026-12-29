@@ -3,7 +3,8 @@ import { beforeEach, test } from "node:test";
 import type { ListCriteria, ListSchool } from "../../src/lib/collegesV10.js";
 import { interestParagraph, opportunityRaw, opportunityRawWeighted, type OpportunityHit } from "../../src/lib/listMatch.js";
 import { resetListMatchForTest, V2_OPPORTUNITY_CANDIDATES, type MatchLoadDeps } from "../../src/lib/listMatchLoad.js";
-import { loadListV2 } from "../../src/lib/listV2Load.js";
+import { CORE_FEATURE_KEYS } from "../../src/lib/listContract.js";
+import { loadListV2, V2_ATTRIBUTE_KEYS } from "../../src/lib/listV2Load.js";
 
 // List builder v2's loader with the form (lib/listV2Load.ts) on a fake database, and the v2 opportunity pick.
 
@@ -57,7 +58,22 @@ const criteria = (over: Partial<ListCriteria> = {}): ListCriteria => ({
   majors: [], sizes: [], settings: [], testOptional: null, miles: 3000, origin: null, aid: "No preference", diversity: "No preference", ...over,
 });
 
-function world(opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[] } = {}) {
+type FeatureRowIn = { college_id: string; feature_key: string; source_type: string; source_year: number | null; value: number | null; extracted_at: string };
+const FEATURE_ROWS: FeatureRowIn[] = [
+  { college_id: A, feature_key: "residential", source_type: "scraped", source_year: null, value: 0.2, extracted_at: "2026-12-01T00:00:00Z" },
+  { college_id: A, feature_key: "residential", source_type: "cds", source_year: 2025, value: 0.9, extracted_at: "2026-12-01T00:00:00Z" },
+  { college_id: A, feature_key: "greek_life", source_type: "scraped", source_year: null, value: 0.6, extracted_at: "2026-12-01T00:00:00Z" },
+  { college_id: B, feature_key: "pct_need_met", source_type: "cds", source_year: 2025, value: 1, extracted_at: "2026-12-01T00:00:00Z" },
+];
+/** list_v2_feature_rows' shape (20261229600002): per school, [key, source, year, value, extracted_at] rows. */
+const asRpc = (rows: FeatureRowIn[]) =>
+  [...new Set(rows.map((r) => r.college_id))].map((c) => ({
+    c,
+    r: rows.filter((r) => r.college_id === c).map((r) => [r.feature_key, r.source_type, r.source_year, r.value, r.extracted_at]),
+  }));
+
+function world(opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[]; featureRows?: FeatureRowIn[]; noFeatureRpc?: boolean } = {}) {
+  const featureRows = opts.featureRows ?? FEATURE_ROWS;
   return fakeDb(
     (q) => {
       switch (q.table) {
@@ -68,15 +84,7 @@ function world(opts: { answers?: unknown; support?: unknown; notes?: Record<stri
         case "college_stats":
           return { data: [{ college_id: A, control: "private", avg_net_price: 20000, net_price_by_income: {}, grad_rate: 0.8, retention_rate: 0.9, student_faculty_ratio: 9 }], error: null };
         case "college_feature_values":
-          return {
-            data: [
-              { college_id: A, feature_key: "residential", source_type: "scraped", source_year: null, value: 0.2, extracted_at: "2026-12-01T00:00:00Z" },
-              { college_id: A, feature_key: "residential", source_type: "cds", source_year: 2025, value: 0.9, extracted_at: "2026-12-01T00:00:00Z" },
-              { college_id: A, feature_key: "greek_life", source_type: "scraped", source_year: null, value: 0.6, extracted_at: "2026-12-01T00:00:00Z" },
-              { college_id: B, feature_key: "pct_need_met", source_type: "cds", source_year: 2025, value: 1, extracted_at: "2026-12-01T00:00:00Z" },
-            ],
-            error: null,
-          };
+          return { data: featureRows, error: null };
         case "college_counselor_notes":
           return { data: opts.notes ?? [], error: null };
         case "student_preference_cards":
@@ -92,6 +100,8 @@ function world(opts: { answers?: unknown; support?: unknown; notes?: Record<stri
       }
     },
     (name) => {
+      if (name === "list_v2_feature_rows")
+        return opts.noFeatureRpc ? { data: null, error: { code: "PGRST202" } } : { data: asRpc(featureRows), error: null };
       if (name === "list_v2_programs")
         return { data: [{ college_id: A, total_awards: 500, programs: [{ cip: "1409", awards: 40, earnings: 90000 }], families: ["14", "52", "x"] }, { college_id: B, total_awards: 300, programs: [] }], error: null };
       return { data: [], error: null };
@@ -127,9 +137,44 @@ test("no usable form: no preferences (the card-sort path); attributes through pr
   assert.ok(!db.seen.some((q) => q.table === "college_core_features"));
   const opp = db.rpcs.filter((r) => r.name === "match_college_opportunities");
   for (const r of opp) assert.equal(r.args.p_top_k, V2_OPPORTUNITY_CANDIDATES);
-  const values = db.seen.filter((q) => q.table === "college_feature_values");
-  const keys = values[0]!.filters.find((f) => f[1] === "feature_key")![2] as string[];
+  // One list_v2_feature_rows call for every candidate, no plain selects.
+  assert.ok(!db.seen.some((q) => q.table === "college_feature_values"));
+  const calls = db.rpcs.filter((r) => r.name === "list_v2_feature_rows");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.args.p_college_ids, [A, B]);
+  const keys = calls[0]!.args.p_keys as string[];
   assert.ok(keys.includes("pct_need_met") && keys.includes("airport_access") && keys.includes("residential"));
+});
+
+test("every core (card-sort) feature key is read and reaches school.core (review of #278: preprofessional was dropped)", async () => {
+  assert.ok(CORE_FEATURE_KEYS.every((k) => V2_ATTRIBUTE_KEYS.includes(k)));
+  const rows = CORE_FEATURE_KEYS.map((k, i) => ({ college_id: A, feature_key: k, source_type: "scraped", source_year: null, value: (i + 1) / 100, extracted_at: "2026-12-01T00:00:00Z" }));
+  for (const noFeatureRpc of [false, true]) {
+    const db = world({ featureRows: rows, noFeatureRpc });
+    const load = await loadListV2(deps(db), STUDENT, criteria(), [listSchool(A)]);
+    const core = load.schools.get(A)!.core;
+    CORE_FEATURE_KEYS.forEach((k, i) => assert.equal(core[k], (i + 1) / 100, `${k} reaches school.core (rpc ${!noFeatureRpc})`));
+  }
+});
+
+test("before list_v2_feature_rows exists (PGRST202): the plain selects, same answer", async () => {
+  const db = world({ noFeatureRpc: true });
+  const load = await loadListV2(deps(db), STUDENT, criteria(), [listSchool(A), listSchool(B)]);
+  assert.equal(load.schools.get(A)!.features?.residential, 0.9);
+  assert.equal(load.schools.get(B)!.features?.pct_need_met, 1);
+  const values = db.seen.filter((q) => q.table === "college_feature_values");
+  assert.ok(values.length >= 1);
+  const keys = values[0]!.filters.find((f) => f[1] === "feature_key")![2] as string[];
+  assert.ok(keys.includes("preprofessional"));
+});
+
+test("a feature read that fails for another reason leaves attributes unknown, never throws", async () => {
+  const db = world();
+  const rpc = db.client as unknown as { rpc: (n: string, a: Record<string, unknown>) => Promise<unknown> };
+  const orig = rpc.rpc;
+  rpc.rpc = (n, a) => (n === "list_v2_feature_rows" ? Promise.resolve({ data: null, error: { code: "57014" } }) : orig(n, a));
+  const load = await loadListV2(deps(db), STUDENT, criteria(), [listSchool(A)]);
+  assert.deepEqual(load.schools.get(A)!.features, {});
 });
 
 test("a counselor note's value sits between official data and scrapes; the newest note wins", async () => {
