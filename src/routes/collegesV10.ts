@@ -52,6 +52,7 @@ import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, t
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { hideLabels, studentHidesFit, studentsSeeLabels } from "../lib/listV2Labels.js";
 import { loadListV2 } from "../lib/listV2Load.js";
+import { loadLearnedWeights } from "../lib/listLearnedWeights.js";
 import { planV2Scoring } from "../lib/listV2Plan.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
@@ -1538,9 +1539,21 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       const deps = await defaultMatchDeps(request.db, request.log);
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
+      // Learned weights (lib/listLearnedWeights.ts; LIST_LEARNED_WEIGHTS on AND a stored row, else null): applied in
+      // planV2Scoring, only to parameters the student didn't state (student first).
+      const learned = await loadLearnedWeights(serviceClient(), b.studentId, request.log);
       // The scoring wiring is lib/listV2Plan.ts (shared with the evals): the 17 parameters when the student has form
-      // answers, else the card-sort path; what is logged leaves the private parameters out (review of #269).
-      const plan = planV2Scoring({ student: load.student, schools: load.schools, cardWeights: load.match?.weights ?? studentWeights([]), prefs: load.prefs, opportunities: opps });
+      // answers, else the card-sort path; what is logged leaves the private parameters out (review of #269). The shown
+      // schools and their order still follow the full score, net cost included.
+      const plan = planV2Scoring({
+        student: load.student,
+        schools: load.schools,
+        cardWeights: load.match?.weights ?? studentWeights([]),
+        cardStated: load.match?.stated ?? null,
+        prefs: load.prefs,
+        opportunities: opps,
+        learned,
+      });
       usedCriteria = load.criteria;
       const built = buildListV2(student.numbers, candidates, load.criteria, load.ctx, plan.score);
       loggedMatch = plan.loggedMatch();

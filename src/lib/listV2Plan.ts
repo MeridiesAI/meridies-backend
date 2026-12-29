@@ -10,19 +10,26 @@
  * logged weights and the logged attributes can't be solved for the income range or the services picked (review of
  * #269). The shown list still follows the full score; when a private answer shaped it, the version ends "+private" and
  * learning skips the run.
+ *
+ * Learned weights (lib/listLearnedWeights.ts; env LIST_LEARNED_WEIGHTS and a stored row, else `learned` is null) are
+ * applied HERE, on both paths, student first: applyLearned replaces only a parameter the student did not state, which
+ * on the card path is every core feature a rated card maps to (statedFeatures; `cardStated` null = not readable, so no
+ * learning), and on the form path every parameter the form answered (ListPreferences.stated: any importance, "Don't
+ * care" included, plus Don't-care follow-ups and top priorities). They reach the full score, the logged score and the
+ * logged weights; the version gains "+learned" only when one actually changed a weight ("+private" stays last).
+ * Learning itself reads only card-path runs ("v2-cards-", LEARNING_CONFIG.learnableVersionPrefixes): a form run's
+ * weights mean something else, so form-run learning is a later step.
  */
 
-import type { FeatureWeights } from "./listMatch.js";
-import type { ListPreferences } from "./listV2Form.js";
+import { applyLearned, type Learned } from "./listLearnedWeights.js";
+import { studentWeights, type FeatureWeights } from "./listMatch.js";
+import { formDefaultWeights, type ListPreferences } from "./listV2Form.js";
 import {
   loggedAttributes,
   netPriceFor,
   percentileRank,
   scoreV2,
-  SCORING_VERSION_V2,
-  SCORING_VERSION_V2_FORM,
-  SCORING_VERSION_V2_FORM_PRIVATE,
-  SCORING_VERSION_V2_PRIVATE,
+  scoringVersionV2,
   UNLOGGED_ATTRIBUTES,
   usesPrivateIncome,
   v2FormValues,
@@ -48,6 +55,13 @@ export type V2PlanInput = {
   cardWeights: FeatureWeights;
   prefs: ListPreferences | null;
   opportunities: ReadonlyMap<string, V2Opportunity>;
+  /**
+   * Card path: the core features a rated card maps to (MatchRun.stated, statedFeatures), never replaced by a learned
+   * weight. Null or absent = what the student stated is unknown (nothing could be read), so no learned weight is used.
+   */
+  cardStated?: ReadonlySet<string> | null;
+  /** Stored learned weights (loadLearnedWeights); null or absent = none (flag off, no row, or a read error). */
+  learned?: Learned | null;
 };
 
 export type V2Plan = {
@@ -55,6 +69,8 @@ export type V2Plan = {
   weights: Record<string, number>;
   loggedWeights: Record<string, number>;
   version: string;
+  /** The parameters a learned weight replaced (empty when none did, or there were none). */
+  applied: string[];
   /** Scores `ids` (the list's schools, so percentiles are this list's); remembers the values for `values` / `logged`. */
   score: (ids: string[]) => ReadonlyMap<string, MatchScore>;
   /** The last scored list's parameter values per school (oriented 0-1; unknown absent). */
@@ -68,10 +84,21 @@ export type V2Plan = {
 export function planV2Scoring(input: V2PlanInput): V2Plan {
   const { student, schools, prefs, opportunities } = input;
   const path = prefs ? "form" : "cards";
-  const weights: Record<string, number> = prefs ? v2FormWeights(prefs) : v2Weights(input.cardWeights, student);
+  const hasMajor = student.majors.some((m) => m.length > 0);
+  const own: Record<string, number> = prefs ? v2FormWeights(prefs) : v2Weights(input.cardWeights, student);
+  // Student first: learned weights only for what the student didn't state, against what the same student would get
+  // with no answers at all (applyLearned also leaves any value off its default alone).
+  const withLearned = !input.learned
+    ? null
+    : prefs
+      ? applyLearned(own, formDefaultWeights({ hasMajor }), input.learned.weights, prefs.stated)
+      : input.cardStated
+        ? applyLearned(own, v2Weights(studentWeights([]), student), input.learned.weights, input.cardStated)
+        : null;
+  const weights = withLearned?.weights ?? own;
+  const applied = withLearned?.applied ?? [];
   const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));
-  const isPrivate = usesPrivateIncome(student) || (prefs?.usesPrivateSupport ?? false);
-  const version = prefs ? (isPrivate ? SCORING_VERSION_V2_FORM_PRIVATE : SCORING_VERSION_V2_FORM) : isPrivate ? SCORING_VERSION_V2_PRIVATE : SCORING_VERSION_V2;
+  const version = scoringVersionV2({ path, learned: applied.length > 0, privateIncome: usesPrivateIncome(student), privateSupport: prefs?.usesPrivateSupport ?? false });
   let values = new Map<string, Record<string, number | undefined>>();
   let attributes = new Map<string, Record<string, number>>();
   let logged: ReadonlyMap<string, MatchScore> = new Map();
@@ -92,5 +119,5 @@ export function planV2Scoring(input: V2PlanInput): V2Plan {
     logged = scoreV2(loggedWeights, values, opportunities, ids);
     return scoreV2(weights, values, opportunities, ids);
   };
-  return { path, weights, loggedWeights, version, score, values: () => values, loggedMatch: () => logged, loggedAttributes: () => attributes };
+  return { path, weights, loggedWeights, version, applied, score, values: () => values, loggedMatch: () => logged, loggedAttributes: () => attributes };
 }
