@@ -7,7 +7,8 @@
  *   cip6InGroup("1107")      -> every 6-digit program in that group
  *   searchCip6("marine bio") -> programs whose title has every typed word as a word start, best first
  *
- * Not wired into v2 matching yet (that reads 4-digit groups); a later PR moves majors to 6 digits.
+ * v2 matching reads 6-digit codes through lib/cipMatch.ts majorToCip6s (exact program titles); the 4-digit groups still
+ * decide the Majors dealbreaker.
  */
 
 import { CIP6_TITLES } from "./cip6Titles.js";

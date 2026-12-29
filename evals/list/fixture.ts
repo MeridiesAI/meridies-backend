@@ -1,5 +1,5 @@
 /**
- * The eval's synthetic college catalog: 60 generated schools plus 12 hand-written edge cases (72 in all). Nothing here
+ * The eval's synthetic college catalog: 60 generated schools plus 14 hand-written edge cases (74 in all). Nothing here
  * is a real college or a real student; the names are made up. Fully deterministic: a fixed-seed generator, so every run
  * (and CI) sees the same numbers.
  *

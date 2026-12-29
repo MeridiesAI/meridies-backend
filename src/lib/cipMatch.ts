@@ -5,6 +5,8 @@
  *   majorToCips("CS") -> ["1107"]; ("Marine Biology") -> ["2613"]; ("pre-med") -> a track: related majors;
  *   ("Engineering") -> ["14"], a broad major: the whole 2-digit family
  *   majorCredit(["1107"], schoolCodes): same 4-digit group 1.0, same 2-digit family 0.4, else 0
+ *   majorToCip6s("Marine Biology") -> ["261302"]: the 6-digit program a major names, for the 6-digit tiers (none for
+ *   "Biology", "Engineering", "pre-med": those stay at 4 digits)
  *
  * Order: nicknames (synonyms the form search needs: CS, bio, poli sci...), tracks (pre-med, pre-law: not majors; they
  * map to the majors students take for them), broad majors (a family's name: the 2-digit family), then a code, an exact
