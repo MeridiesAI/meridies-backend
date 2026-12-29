@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "rootDir": "../..", "noEmit": true },
+  "include": ["./**/*.ts", "../../src/**/*.ts", "../../test/unit/list-v2-evals.test.ts"]
+}

@@ -30,6 +30,8 @@ export const COUNSELOR_STEPS: SetupStep[] = [
   { key: "activities", title: "Review activities & honors", link: "application" },
   { key: "guardian", title: "Add a parent or guardian", link: "overview" },
   { key: "meeting", title: "Book a first meeting", link: "calendar" },
+  // Only open for a student who skipped the wizard's Profile step and hasn't answered the core questions.
+  { key: "profile", title: "Ask the student to finish their profile questions", link: "overview" },
 ];
 
 export const STUDENT_STEPS: SetupStep[] = [
@@ -58,6 +60,39 @@ export type SetupFacts = {
 /** Whether `profile.intakeAnswers` holds any answer. */
 export function hasAnswers(answers: unknown): boolean {
   return typeof answers === "object" && answers !== null && Object.keys(answers).length > 0;
+}
+
+/**
+ * The questionnaire's core questions: what a counselor needs to start (GPA, rigor, tests, how many
+ * activities, the major, a first look at the list, aid, early plans). Ids are `lib/aggregator.ts`'s in
+ * meridies-app; keep the two lists the same. The GPA band and the major's names branch off these
+ * (gpaType, majorCertainty), so they are not listed.
+ */
+export const PROFILE_CORE_KEYS = [
+  "gpaType",
+  "rigorCount",
+  "testStatus",
+  "activityCount",
+  "majorCertainty",
+  "dreamSchools",
+  "aidNeed",
+  "earlyPlans",
+] as const;
+
+/** How many core answers close "Fill out your profile". Two core questions are optional, so 5 of 8 is "done". */
+export const PROFILE_CORE_MIN = 5;
+
+function isAnswered(v: unknown): boolean {
+  if (typeof v === "string") return v.trim() !== "";
+  if (Array.isArray(v)) return v.length > 0;
+  return v !== null && v !== undefined;
+}
+
+/** Whether enough of the core questions are answered. One stray answer is not a profile. */
+export function coreAnswered(answers: unknown): boolean {
+  if (typeof answers !== "object" || answers === null) return false;
+  const a = answers as Record<string, unknown>;
+  return PROFILE_CORE_KEYS.filter((k) => isAnswered(a[k])).length >= PROFILE_CORE_MIN;
 }
 
 /** The steps still open, in order. Pure, so it is tested without a database. */
@@ -125,7 +160,7 @@ export async function setupFacts(request: FastifyRequest, studentIds: string[]):
 
   const skippedProfile = new Set(
     (profiles.data ?? [])
-      .filter((p) => (p as Record<string, unknown>).skipped === true && !hasAnswers((p as Record<string, unknown>).answers))
+      .filter((p) => (p as Record<string, unknown>).skipped === true && !coreAnswered((p as Record<string, unknown>).answers))
       .map((p) => String(p.id))
   );
 
@@ -181,7 +216,7 @@ export function setupFactsFromRow(row: Record<string, unknown>): SetupFacts {
     meeting: any("meetings"),
     colleges: any("colleges"),
     details: String(row.high_school ?? "").trim() !== "" && Array.isArray(majors) && majors.length > 0,
-    profile: !(row.skipped === true && !hasAnswers(row.answers)),
+    profile: !(row.skipped === true && !coreAnswered(row.answers)),
   };
 }
 
