@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cip6Title } from "../../src/lib/cip6.js";
+import { CIP_GROUPS } from "../../src/lib/cipCodes.js";
+import { CIP6_TITLES } from "../../src/lib/cip6Titles.js";
 import { majorToCip6s, majorToCips } from "../../src/lib/cipMatch.js";
 import { completionCodesFor, completionsOf } from "../../src/lib/listV2Load.js";
 import { majorMatchOf, v2Values, type V2School, type V2Student } from "../../src/lib/listV2Score.js";
@@ -42,6 +44,29 @@ test("majorToCip6s: a named program, a code or a nickname gives 6 digits; a grou
   for (const m of ["Biology", "Economics", "Psychology", "Engineering", "Business", "pre-med", "Pre-law", "zzzz", "", "99.1234"]) assert.deepEqual(majorToCip6s(m), [], m);
   // "A/B" with a group-level part stays at 4 digits, or Psychology would drop to 0.7.
   assert.deepEqual(majorToCip6s("Psychology/Neuroscience"), []);
+});
+
+test("majorToCip6s: a group's own title stays at 4 digits when the group holds several programs (review fix)", () => {
+  // Each of these is word-for-word a 4-digit group's title AND one of its programs' titles; picked as the group from
+  // search, the student means the whole group, so a school offering only the group's other programs must keep 1.0.
+  const groupTitles = ["Journalism", "Philosophy", "Religion/Religious Studies", "Public Relations, Advertising, and Applied Communication",
+    "Social Work", "Architecture", "Chemical Engineering", "Botany/Plant Biology", "Zoology/Animal Biology", "Public Administration",
+    "Homeland Security", "Pharmacology and Toxicology", "Medicine", "Computer and Information Sciences, General", "Computer and Information Sciences",
+    "Engineering, General", "Social Sciences", "Journalism/Philosophy"];
+  for (const m of groupTitles) assert.deepEqual(majorToCip6s(m), [], m);
+  // Every multi-program group title, measured: none may give a 6-digit code.
+  const programs = new Map<string, number>();
+  for (const [c] of CIP6_TITLES) programs.set(c.slice(0, 4), (programs.get(c.slice(0, 4)) ?? 0) + 1);
+  for (const [g, t] of CIP_GROUPS) {
+    if ((programs.get(g) ?? 0) < 2) continue;
+    for (const lab of [t, t.replace(/,\s*General$/i, "")]) assert.deepEqual(majorToCip6s(lab), [], `${g} ${lab}`);
+  }
+  // A one-program group may still carry its code (same credit either way): "Computer Science" is 11.07's only program.
+  assert.deepEqual(majorToCip6s("Computer Science"), ["110701"]);
+  // A PR school offering only Advertising keeps full credit for the group pick, with or without completions.
+  const st = student(["Public Relations, Advertising, and Applied Communication"]);
+  assert.equal(majorMatchOf(st, school(["0909"], ["090903"])), 1);
+  assert.equal(majorMatchOf(st, school(["0909"])), 1);
 });
 
 test("majorToCip6s only refines: every code is a real program inside one of the major's own groups, and covers each group", () => {
@@ -124,8 +149,9 @@ test("major search: specific 6-digit programs come after the groups, carry cip6,
   assert.deepEqual(prog!.cips, ["2613"]);
   const firstProgram = r.findIndex((x) => x.cip6 && !majorToCips(x.label).length);
   assert.equal(firstProgram, -1);
-  for (const q of ["marine", "neuro", "comp", "ecology", "econ"]) {
+  for (const q of ["marine", "neuro", "comp", "ecology", "econ", "forensic", "viticulture", "rural soc", "talmud", "work and family", "journalism"]) {
     for (const x of searchMajors(q)) {
+      assert.ok(x.cips.length > 0, `${q}: ${x.label} must map to a code (review fix)`);
       assert.deepEqual(majorToCips(x.label), x.cips, `${q}: ${x.label}`);
       if (x.cip6) assert.deepEqual(majorToCip6s(x.label), [x.cip6], `${q}: ${x.label} reads back as ${x.cip6}`);
       else if (x.kind === "major") assert.ok(majorToCip6s(x.label).length !== 1, `${q}: ${x.label} should carry its cip6`);
@@ -134,4 +160,8 @@ test("major search: specific 6-digit programs come after the groups, carry cip6,
   assert.equal(searchMajors("cs")[0]?.cip6, "110701");
   assert.equal(searchMajors("engineering")[0]?.cip6, undefined, "a family has no 6-digit code");
   assert.ok(!searchMajors("ecology").some((x) => /, other$/i.test(x.label)), "no catch-all 'Other' programs");
+  // A 6-digit title the list builder can't read back is not offered (it would be stored as no major at all).
+  assert.deepEqual(searchMajors("forensic science"), []);
+  const j = searchMajors("journalism").find((x) => x.label === "Journalism");
+  assert.ok(j && j.cip6 === undefined, "the Journalism group is offered whole, without a 6-digit code");
 });

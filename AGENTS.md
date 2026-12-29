@@ -4020,7 +4020,11 @@ program, every run is exactly what it was** (the evals prove it per persona, `ma
   (`26.1302`), a program's exact CIP 2020 title (`cip6Titles.ts`: "Marine Biology and Biological Oceanography",
   "Computer Science", "Ecology"), or a short nickname in `NICKNAMES6` (CS, marine biology, SWE, Mech E, EE, BME,
   neuroscience). Group-level names ("Biology", "Economics": their 6-digit titles end ", General"), broad majors and
-  tracks give none. Every code must sit inside one of `majorToCips(text)`'s groups, **and every one of those groups needs
+  tracks give none, and so does **a several-program group's own title even when one program shares it word for word**
+  (21 groups: "Journalism" 09.04/09.0401, "Philosophy", "Religion/Religious Studies", "Public Relations, Advertising,
+  and Applied Communication", "Social Work", "Architecture", "Chemical Engineering"... `multiProgramGroupTitles`):
+  search offers that name for the whole group, so it stays 4-digit. A one-program group ("Computer Science" = 11.07,
+  only 11.0701) may carry its code (same credit either way). Every code must sit inside one of `majorToCips(text)`'s groups, **and every one of those groups needs
   a named program** (else none: "Psychology/Neuroscience" stays 4-digit, so Psychology never drops to 0.7). A new
   nickname must name a program in each group its 4-digit entry covers (unit test).
 - **`V2Student.majors6`** (parallel to `majors`, per ranked major; absent when no major names a program) and
@@ -4039,7 +4043,9 @@ program, every run is exactly what it was** (the evals prove it per persona, `ma
   `program_availability` / `major_match` values carry the tier).
 - **Major search** (`GET /colleges/majors/search`): each `major` result whose label names one program carries `cip6`;
   specific 6-digit programs (their own title, `cips` = their group, `cip6`) follow every group result, catch-all
-  "..., Other" programs left out. The form stores the label; the loader reads it back through the same functions.
+  "..., Other" programs left out, and so are programs whose title `majorToCips` can't read back into their own group
+  (23 titles, e.g. "Forensic Science and Technology", "Viticulture and Enology": they would be stored as no major).
+  Every result has `cips.length > 0` (unit test). The form stores the label; the loader reads it back through the same functions.
 - **Evals:** fixture schools may carry `completions` (6-digit code -> awards); edge schools Timberline (26.1302),
   Saltmarsh (ecology only: 0.7), Kelpshore (biology family only: 0.4); persona `marine-bio-6digit`; checks
   `majors-6digit-tiers` and `majors-6digit-absent-no-change`. The pipeline mirrors the loader (`toV2School(s, cips,

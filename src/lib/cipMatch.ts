@@ -362,6 +362,26 @@ function cip6Titles(): Map<string, string[]> {
   return cip6ByTitle;
 }
 
+let multiGroupTitles: Set<string> | null = null;
+/**
+ * Normalized titles of 4-digit groups holding more than one 6-digit program, with and without CIP's ", General". In 21
+ * such groups the group's title is word-for-word one program's title too ("Journalism" is 09.04 and 09.0401): that name
+ * is what search offers for the whole group, so it must stay at 4 digits or the group's other programs drop to 0.7.
+ */
+function multiProgramGroupTitles(): Set<string> {
+  if (!multiGroupTitles) {
+    const programs = new Map<string, number>();
+    for (const [code] of CIP6_TITLES) programs.set(code.slice(0, 4), (programs.get(code.slice(0, 4)) ?? 0) + 1);
+    multiGroupTitles = new Set();
+    for (const [code, title] of CIP_GROUPS) {
+      if ((programs.get(code) ?? 0) < 2) continue;
+      multiGroupTitles.add(norm(title));
+      multiGroupTitles.add(norm(title.replace(/,\s*General$/i, "")));
+    }
+  }
+  return multiGroupTitles;
+}
+
 function oneMajorToCip6s(text: string): string[] {
   const n = norm(text);
   if (!n) return [];
@@ -369,20 +389,22 @@ function oneMajorToCip6s(text: string): string[] {
   if (nick) return [...nick];
   const code = normalizeCip6(text);
   if (code) return isKnownCip6(code) ? [code] : [];
+  if (multiProgramGroupTitles().has(n)) return [];
   return [...(cip6Titles().get(n) ?? [])];
 }
 
 /**
  * The 6-digit programs a typed major names, when it names a specific one: a 6-digit code ("26.1302"), a program's exact
  * CIP 2020 title ("Marine Biology and Biological Oceanography", "Computer Science"), or a nickname above. Empty for a
- * group-level or broad name ("Biology", "Economics", "Engineering"), a track or unknown text: those keep the 4-digit
+ * group-level or broad name ("Biology", "Economics", "Engineering"), including a several-program group's own title even
+ * when a program shares it ("Journalism", "Philosophy"), a track or unknown text: those keep the 4-digit
  * match exactly as before. Only codes inside one of `majorToCips(text)`'s groups are kept, so the 6-digit level only
  * ever refines the 4-digit one (spec "Majors": same 6-digit 1.0, same group 0.7, same family 0.4), and only when every
  * one of those groups has a named program (else [] : a group meant whole must not drop to 0.7).
  */
 export function majorToCip6s(text: string): string[] {
   const groups = majorToCips(text);
-  if (!groups.length || groups.some(isFamily) || trackOf(text)) return [];
+  if (!groups.length || groups.some(isFamily) || trackOf(text) || multiProgramGroupTitles().has(norm(text))) return [];
   let codes = oneMajorToCip6s(text);
   if (!codes.length && text.includes("/") && !oneMajorToCips(text).length) {
     // "A/B": 6-digit only when EVERY part names a program; a group-level part ("Psychology") keeps the whole major at 4

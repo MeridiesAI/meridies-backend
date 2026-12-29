@@ -112,7 +112,11 @@ export function searchMajors(query: string, limit = MAJOR_SEARCH_LIMIT): MajorRe
   const labels = new Set(out.map((r) => norm(r.label)));
   for (const c of searchCip6(q, limit)) {
     if (labels.has(norm(c.title)) || /, other$/i.test(c.title)) continue;
-    push({ label: c.title, kind: "major", cips: majorToCips(c.title), cip6: c.code });
+    // Only titles the list builder reads back into the program's own group: a title majorToCips can't read ("Forensic
+    // Science and Technology") would be stored as no major at all.
+    const cips = majorToCips(c.title);
+    if (!cips.includes(c.code.slice(0, 4))) continue;
+    push({ label: c.title, kind: "major", cips, cip6: c.code });
   }
 
   // Keep only results whose label maps back to the same codes (what the list builder will read from the stored label).
