@@ -70,9 +70,11 @@ do $$ begin
 end $$;
 
 -- Passwordless accounts (they can't sign in); the signup trigger makes their profiles.
-insert into auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_user_meta_data, created_at, updated_at)
+-- The four token columns are '' (not NULL): Supabase Auth can fail to read a user row where they are NULL.
+insert into auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_user_meta_data, created_at, updated_at,
+  confirmation_token, recovery_token, email_change_token_new, email_change)
 select gen_random_uuid(), '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', s.email, '', now(),
-  jsonb_build_object('full_name', s.full_name, 'role', 'student'), now(), now()
+  jsonb_build_object('full_name', s.full_name, 'role', 'student'), now(), now(), '', '', '', ''
 from list_v2_seed s;
 
 update public.profiles p set counselor_id = '${counselorId}', role = 'student', role_confirmed = true, onboarding_complete = true,

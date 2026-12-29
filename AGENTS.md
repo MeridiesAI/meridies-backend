@@ -3833,7 +3833,10 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   approved counselor with `list_match_v2`, a firm, and 8 fake students (academics, majors, home state, ordinary and
   private list answers). For production a PERSON runs `node scripts/seed/list-v2-students.mjs --print-sql
   --counselor-id <test counselor id>`, reviews the one-transaction SQL and runs it in the SQL editor (passwordless
-  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production.
+  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production. The raw
+  `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
+  Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
+- The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
 
 ## Anthropic / AI rules
 
