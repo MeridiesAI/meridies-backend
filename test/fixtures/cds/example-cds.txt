@@ -1,0 +1,24 @@
+Common Data Set 2024-2025
+EXAMPLE COLLEGE (a made-up school for tests)
+C. FIRST-TIME, FIRST-YEAR ADMISSION
+C1 Total first-time, first-year (degree-seeking) who applied 12,480
+C1 Total first-time, first-year (degree-seeking) who were admitted 1,872
+C9 Percent Submitting SAT Scores 61%
+C9 Percent Submitting ACT Scores 22%
+C9 Assessment 25th Percentile 50th Percentile 75th Percentile
+C9 SAT Composite 1410 1480 1540
+C9 SAT Evidence-Based Reading and Writing 690 730 760
+C9 SAT Math 710 750 790
+C9 ACT Composite 31 33 35
+C12 Average high school GPA of all degree-seeking, first-time, first-year students who submitted GPA: 3.91
+C21 Does your institution offer an early decision plan? Yes
+C21 Number of early decision applications received by your institution 2,105
+C21 Number of applicants admitted under early decision plan 512
+F1 Percent of men who join fraternities 18% 21%
+F1 Percent of women who join sororities 24% 27%
+F1 Percent who live in college-owned, -operated, or -affiliated housing 100% 92%
+H2 A. Number of degree-seeking undergraduate students 1,205 4,890 120
+H2 I. On average, the percentage of need that was met of students who were awarded any need-based aid 100% 99.5%
+H2A N. Number of students in line a who had no financial need and who were awarded institutional non-need-based scholarship or grant aid 40 160
+H2A O. Average dollar amount of institutional non-need-based scholarship and grant aid awarded to students in line n $9,850 $10,200
+I-3 CLASS SECTIONS 410 820 300 110 40 60 25 1765

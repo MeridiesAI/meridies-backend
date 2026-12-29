@@ -113,6 +113,24 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | What learning logs (phase 3) | v2 rows log `perBand` (the real 4/5/4 counts, `perTier` null); the published-average net cost as attribute `net_price_avg` (percentile across the list, the same with or without the private range) (proposed by builder 2026-12-29, awaiting Elvin) |
 | Paging with quotas | In v2 quota mode an `offset` counts pages of 4 (offset 4 = page 2 of each band at its quota) (proposed by builder 2026-12-29, awaiting Elvin) |
 | Free text | "Programs you'd love" and "ideal college" go only into the embedded interest paragraph (gte-small, in process), never a log row (proposed by builder 2026-12-29, awaiting Elvin) |
+| CDS: anchors for 0-1 values | Fixed anchors, not percentiles across colleges: Greek life = mean of fraternity and sorority % / 40 (capped at 1), merit award / $40,000, class size = share of I-3 sections under 20, housing = undergrads in college housing / 100 (phase 4, `CDS_ANCHORS`) |
+| CDS: `financial_aid` | Equal-weight mean of whichever of % need met, merit share and merit award / anchor are printed |
+| CDS: GPA mid | C12 average GPA (a CDS has no GPA 25th/75th); value = GPA / 5 for the feature row, raw GPA for odds |
+| CDS: when it feeds the odds | Admit rate, SAT mid and GPA mid from the CDS replace the official ones only when the CDS fall is newer than the official row's year (2023 when the row has none, `OFFICIAL_ODDS_FALL`), or when the official value is missing |
+| CDS: which year derives features | Only each college's newest imported year; an older import never replaces a newer year's `cds` rows |
+| CDS: AI budget | The PDF read reuses the existing "college-features" job/module and budget (Haiku), so no ai_runs constraint change |
+| CDS: review | Every field of every college is a review row (pending / ok / drop / missing); the import refuses a file with any pending row. Ambiguous two-column Excel rows are left for the reviewer, never guessed |
+| CDS: effect on v1 | Accepted (review of #277): the import's `cds` rows for `small_classes`, `greek_life` and `residential` outrank scraped values and counselor notes in v1's own read too, so v1 match scores change for the imported colleges once the import runs. Elvin is told before the first production import |
+| Crawl v2: pages extracted per college | 60 by default (`--max-pages`, up to 200) |
+| Crawl v2: relevance floor | gte-small cosine >= 0.8 to "an academic program or opportunity students can join" (unfitted; tune on dry runs) |
+| Crawl v2: pages fetched per college | 300 (`--max-fetches`), links up to 3 steps from the home page |
+| Crawl v2: headless tier | Not built (no browser in the repo); thin pages are counted and a `render` hook is left |
+| Crawl v2: refresh | By-hand workflow; weekly (Mar-Aug) / monthly cron written but commented out until a person turns it on; a college is due after 6 days (Mar-Aug) or 27 |
+| Crawl v2: queue for counselor-added colleges | Computed at run time: listed colleges never crawled go first (no database trigger) |
+| Crawl v2: major-name corrections | Any approved counselor, applied at once and kept; history in `college_major_alias_corrections`; a catalog editor can undo the latest correction (`revert_major_alias`); no review step before it applies (Elvin may switch to the proposal-and-approval flow) |
+| Crawl v2 and v1 crawl rows | Separate: v2 has its own page log (`college_crawl_pages`), feature source (`scraped_v2`, ranked just above v1's `scraped`) and program tag (`crawler = 'v2'`); neither crawler touches the other's rows |
+| Who sees crawl v2 data | Only counselors with list builder v2 (`profiles.list_match_v2`); v1 lists read exactly what they read before (Elvin may later let v2 data improve v1 lists) |
+| Crawl v2: when a program counts a miss | Only when its page was re-read and the model didn't find it, or the page answered 404/410; not reached, 304 or past the cap is "still there" |
 
 ### Build order (replaces the original order)
 

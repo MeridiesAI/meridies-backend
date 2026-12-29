@@ -502,7 +502,7 @@ const MAX_CHILD_SITEMAPS = 3;
 /** Pages tried past the ones wanted, to stand in for a page that 404s or that robots.txt keeps out. */
 const SPARE_PAGES = 6;
 
-const codeOf = (err: unknown) => (err instanceof HttpError ? err.code : undefined);
+export const codeOf = (err: unknown) => (err instanceof HttpError ? err.code : undefined);
 
 function siteBase(website: string): URL | null {
   try {
@@ -514,21 +514,19 @@ function siteBase(website: string): URL | null {
   }
 }
 
-/**
- * Read up to `maxPages` topic pages of a college's own site. Never throws for a site's failures: what couldn't be
- * read is counted in `skipped` or named in `stop`.
- */
-export async function crawlCollege(
-  website: string | null,
-  deps: CrawlFetchers & { throttle: HostThrottle },
-  opts: { maxPages: number; seeds?: string[] }
-): Promise<CrawlResult> {
-  const domain = schoolDomain(website);
-  const base = website ? siteBase(website) : null;
-  const result: CrawlResult = { domain: domain ?? "", robots: "missing", sitemapUrls: 0, homeLinks: null, candidates: 0, pages: [], skipped: {}, stop: null };
-  if (!domain || !base) return { ...result, stop: "no-website" };
 
-  type RobotsState = { robots: Robots; state: CrawlResult["robots"]; tooSlow?: boolean };
+export type RobotsState = { robots: Robots; state: CrawlResult["robots"]; tooSlow?: boolean };
+
+/**
+ * One site's manners, shared by the v1 crawl (`crawlCollege`) and crawl v2 (lib/ingest/crawlV2Wide.ts): robots.txt
+ * per origin (read once, RFC 9309 as described above), and `guard`, the BeforeRequest every request and redirect hop
+ * goes through: on the school's domain, allowed by robots.txt, Crawl-delay at most MAX_CRAWL_DELAY_SECONDS, then its
+ * turn in the per-host throttle.
+ */
+export function siteAccess(
+  domain: string,
+  deps: Pick<CrawlFetchers, "fetchFile"> & { throttle: HostThrottle }
+): { robotsFor: (url: URL) => Promise<RobotsState>; guard: BeforeRequest } {
   const robotsByOrigin = new Map<string, Promise<RobotsState>>();
   const onSite = (url: URL) => {
     if (!onSchoolDomain(url.toString(), domain)) throw new CrawlRefusal("off-domain");
@@ -573,6 +571,24 @@ export async function crawlCollege(
     if (!robotsAllows(robots, url)) throw new CrawlRefusal("robots");
     await deps.throttle.wait(url.hostname);
   };
+  return { robotsFor, guard };
+}
+
+/**
+ * Read up to `maxPages` topic pages of a college's own site. Never throws for a site's failures: what couldn't be
+ * read is counted in `skipped` or named in `stop`.
+ */
+export async function crawlCollege(
+  website: string | null,
+  deps: CrawlFetchers & { throttle: HostThrottle },
+  opts: { maxPages: number; seeds?: string[] }
+): Promise<CrawlResult> {
+  const domain = schoolDomain(website);
+  const base = website ? siteBase(website) : null;
+  const result: CrawlResult = { domain: domain ?? "", robots: "missing", sitemapUrls: 0, homeLinks: null, candidates: 0, pages: [], skipped: {}, stop: null };
+  if (!domain || !base) return { ...result, stop: "no-website" };
+
+  const { robotsFor, guard } = siteAccess(domain, deps);
   const skip = (reason: string) => {
     result.skipped[reason] = (result.skipped[reason] ?? 0) + 1;
   };

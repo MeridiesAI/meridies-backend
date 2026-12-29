@@ -594,7 +594,20 @@ export async function fetchReadablePage(rawUrl: string): Promise<FetchedPage> {
 
 // ---- Page metadata and one image (college lookup) ------------------------------------------
 
-type FetchedBytes = { finalUrl: URL; contentType: string; bytes: Buffer };
+type FetchedBytes = {
+  finalUrl: URL;
+  contentType: string;
+  bytes: Buffer;
+  /** The response's validators, for a later conditional request (crawl v2's refresh). */
+  etag?: string | null;
+  lastModified?: string | null;
+  /** True only when the caller sent validators and the server answered 304: `bytes` is empty. */
+  notModified?: boolean;
+};
+
+/** Validators from an earlier response: sent as If-None-Match / If-Modified-Since on every hop. */
+export type Conditional = { etag?: string | null; lastModified?: string | null };
+const MAX_VALIDATOR_CHARS = 300;
 
 /**
  * Called with each request's URL (the first and every redirect hop) after it passed validation and
@@ -609,9 +622,16 @@ export type BeforeRequest = (url: URL) => Promise<void>;
  */
 async function fetchBytes(
   rawUrl: string,
-  o: { accept: string; types: string[]; maxBytes: number; truncate: boolean; beforeRequest?: BeforeRequest }
+  o: { accept: string; types: string[]; maxBytes: number; truncate: boolean; beforeRequest?: BeforeRequest; conditional?: Conditional }
 ): Promise<FetchedBytes> {
   let current = await validateUrl(rawUrl);
+  // A validator is sent only when it is short and printable: it came from a site's own header last time.
+  const okValidator = (v: string | null | undefined): v is string => !!v && v.length <= MAX_VALIDATOR_CHARS && /^[\x20-\x7e]+$/.test(v);
+  const conditionalHeaders: Record<string, string> = {};
+  const sentEtag = o.conditional?.etag;
+  const sentModified = o.conditional?.lastModified;
+  if (okValidator(sentEtag)) conditionalHeaders["If-None-Match"] = sentEtag;
+  if (okValidator(sentModified)) conditionalHeaders["If-Modified-Since"] = sentModified;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     // The caller's say over every request, redirects included: it may wait (a per-host rate) or
@@ -623,12 +643,16 @@ async function fetchBytes(
       res = await open(current, {
         method: "GET",
         signal,
-        headers: { "User-Agent": "Meridies-LinkReader/1.0 (+https://meridiesai.com)", Accept: o.accept },
+        headers: { "User-Agent": "Meridies-LinkReader/1.0 (+https://meridiesai.com)", Accept: o.accept, ...conditionalHeaders },
       });
     } catch (err) {
       throw linkError(isAbort(err) ? "link_timeout" : "link_unreachable");
     }
 
+    if (res.status === 304 && Object.keys(conditionalHeaders).length) {
+      res.body.destroy();
+      return { finalUrl: current.url, contentType: "", bytes: Buffer.alloc(0), notModified: true, etag: o.conditional?.etag ?? null, lastModified: o.conditional?.lastModified ?? null };
+    }
     if (res.status >= 300 && res.status < 400) {
       res.body.destroy();
       const location = header(res.headers, "location");
@@ -672,7 +696,11 @@ async function fetchBytes(
       throw linkError(isAbort(err) ? "link_timeout" : "link_unreachable");
     }
     res.body.destroy();
-    return { finalUrl: current.url, contentType, bytes: Buffer.concat(chunks) };
+    const validator = (name: string) => {
+      const v = header(res.headers, name);
+      return okValidator(v) ? v : null;
+    };
+    return { finalUrl: current.url, contentType, bytes: Buffer.concat(chunks), etag: validator("etag"), lastModified: validator("last-modified") };
   }
   throw linkError("link_redirects");
 }
@@ -924,6 +952,44 @@ export async function fetchSitePage(
     text: (opts.mainContent ? extractMainText(html) : text).slice(0, MAX_TEXT_CHARS),
     meta: parsePageMeta(html, page.finalUrl),
     links: extractLinks(html, page.finalUrl),
+  };
+}
+
+/** One page fetched with the validators from last time: 304 is `notModified`, anything else the page and its new validators. */
+export type ConditionalSitePage =
+  | { notModified: true; finalUrl: string }
+  | { notModified: false; page: SitePage; etag: string | null; lastModified: string | null };
+
+/**
+ * `fetchSitePage` with If-None-Match / If-Modified-Since (crawl v2's refresh, lib/ingest/crawlV2.ts): a 304 costs
+ * no body and says the page didn't change. Without validators it is a plain fetch that also reports them.
+ */
+export async function fetchSitePageConditional(
+  rawUrl: string,
+  opts: { beforeRequest?: BeforeRequest; mainContent?: boolean; conditional?: Conditional } = {}
+): Promise<ConditionalSitePage> {
+  const page = await fetchBytes(rawUrl, {
+    accept: "text/html,application/xhtml+xml;q=0.9",
+    types: ["text/html", "application/xhtml+xml"],
+    maxBytes: MAX_SITE_PAGE_BYTES,
+    truncate: true,
+    beforeRequest: opts.beforeRequest,
+    conditional: opts.conditional,
+  });
+  if (page.notModified) return { notModified: true, finalUrl: page.finalUrl.toString() };
+  const html = page.bytes.toString("utf8");
+  const { title, text } = extractText(html);
+  return {
+    notModified: false,
+    page: {
+      finalUrl: page.finalUrl.toString(),
+      title,
+      text: (opts.mainContent ? extractMainText(html) : text).slice(0, MAX_TEXT_CHARS),
+      meta: parsePageMeta(html, page.finalUrl),
+      links: extractLinks(html, page.finalUrl),
+    },
+    etag: page.etag ?? null,
+    lastModified: page.lastModified ?? null,
   };
 }
 

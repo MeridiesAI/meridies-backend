@@ -27,6 +27,7 @@
     "seed:e2e": "node scripts/seed/e2e-stack.mjs",
     "seed:list-v2": "node scripts/seed/list-v2-students.mjs",
     "ingest:features": "tsx scripts/ingest/college-features.ts",
+    "ingest:crawl-v2": "tsx scripts/ingest/crawl-v2.ts",
     "learn:list-weights": "tsx scripts/learn/list-weights.ts",
     "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts",
     "ingest:completions": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-completions.ts",
