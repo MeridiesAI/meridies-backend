@@ -69,7 +69,8 @@ test("a major that maps to no group keeps the v1 field test", () => {
 });
 
 test("region is relaxed after majors, and only when nothing else is left", () => {
-  assert.deepEqual(RELAX_ORDER_V2.slice(-2), ["Majors", "Region"]);
+  // The review's order: Majors, then Region just before Budget, Budget last.
+  assert.deepEqual(RELAX_ORDER_V2.slice(-3), ["Majors", "Region", "Budget"]);
   const far = school("far", { lat: 34.05, lng: -118.24 });
   const near = { lat: 42.36, lng: -71.06, label: "Boston" };
   const r1 = buildListV2(student, [far], criteria({ origin: near, miles: 100 }), ctx(), noScores);
@@ -127,4 +128,44 @@ test("a school with program data but none of the student's groups fails Majors (
   const { picks } = buildListV2(student, schools, criteria({ majors: ["Computer Science"] }), ctx(["1107"], { cs: ["1107"], other: [] }), noScores);
   assert.deepEqual(ids(picks), ["cs", "none"], "other has data (an empty set) and fails; none has no data and is kept");
   assert.deepEqual(picks.find((p) => p.school.collegeId === "none")!.notVerified, ["Majors"]);
+});
+
+test("the form's Budget dealbreaker: over the ceiling fails, unknown price is not verified, relaxed last", () => {
+  const prices: Record<string, number | null> = { cheap: 12000, dear: 30000, unknown: null };
+  const budget = { max: 15000, priceOf: (id: string) => prices[id] ?? null };
+  const r = buildListV2(student, [school("cheap"), school("dear"), school("unknown")], criteria(), { ...ctx(), budget }, noScores);
+  assert.deepEqual(ids(r.picks).sort(), ["cheap", "unknown"]);
+  assert.deepEqual(r.picks.find((p) => p.school.collegeId === "unknown")!.notVerified, ["Budget"]);
+  // Nothing under the ceiling: Budget is relaxed, and only after Region.
+  const far = school("dear", { lat: 34.05, lng: -118.24 });
+  const r2 = buildListV2(student, [far], criteria({ origin: { lat: 42.36, lng: -71.06, label: "Boston" }, miles: 100 }), { ...ctx(), budget }, noScores);
+  assert.deepEqual(r2.relaxed, ["Region", "Budget"]);
+});
+
+test("the form's Location dealbreaker joins Region: a school outside the places fails, unknown state is not verified", () => {
+  const r = buildListV2(student, [school("ma", { state: "MA" }), school("ca", { state: "CA" }), school("nostate", { state: null })], criteria(), { ...ctx(), places: ["northeast"] }, noScores);
+  assert.deepEqual(ids(r.picks).sort(), ["ma", "nostate"]);
+  assert.deepEqual(r.picks.find((p) => p.school.collegeId === "nostate")!.notVerified, ["Region"]);
+});
+
+test("applyFormDealbreakers fills only what the request leaves open", async () => {
+  const { applyFormDealbreakers } = await import("../../src/lib/listV2.js");
+  const params = (on: string[]) => Object.fromEntries(["program_availability", "setting", "location", "net_cost"].map((k) => [k, { dealbreaker: on.includes(k) }]));
+  const form = { majors: ["Nursing"], settings: ["rural", "college_town"], testOptional: true, diversity: true };
+  const prefs = { params: params(["program_availability", "setting", "location", "net_cost"]), budgetMax: 20000, places: ["west"] };
+  const a = applyFormDealbreakers(criteria(), form, prefs);
+  assert.deepEqual(a.criteria.majors, ["Nursing"]);
+  assert.deepEqual(a.criteria.settings, ["Rural", "College town"]);
+  assert.equal(a.criteria.testOptional, "Yes");
+  assert.equal(a.criteria.diversity, "Yes");
+  assert.equal(a.budgetMax, 20000);
+  assert.deepEqual(a.places, ["west"]);
+  // The request's own answers win; a form without dealbreakers adds nothing.
+  const b = applyFormDealbreakers(criteria({ majors: ["History"], settings: ["Suburban"] }), form, prefs);
+  assert.deepEqual(b.criteria.majors, ["History"]);
+  assert.deepEqual(b.criteria.settings, ["Suburban"]);
+  const c = applyFormDealbreakers(criteria(), { majors: ["Nursing"] }, { params: params([]), budgetMax: null, places: ["west"] });
+  assert.deepEqual(c.criteria.majors, []);
+  assert.deepEqual(c.places, []);
+  assert.equal(applyFormDealbreakers(criteria(), null, null).budgetMax, null);
 });

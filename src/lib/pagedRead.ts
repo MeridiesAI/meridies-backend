@@ -33,6 +33,8 @@ export const ORDER_KEYS: Record<string, readonly string[]> = {
   student_academics: ["student_id"],
   student_aid_profiles: ["student_id"],
   student_alert_prefs: ["student_id"],
+  student_list_preferences: ["student_id"],
+  student_list_private_answers: ["student_id"],
   student_personal_details: ["student_id"],
   student_private_notes: ["student_id"],
   student_resumes: ["student_id"],

@@ -224,7 +224,8 @@ test("Getting started's facts from one row", () => {
   assert.equal(setupFactsFromRow({ ...none, high_school: "Ridge", personal: { intended_majors: [] } }).details, false);
   assert.equal(setupFactsFromRow({ ...none, high_school: "Ridge", personal: { intended_majors: ["CS"] } }).details, true);
   assert.equal(setupFactsFromRow({ ...none, skipped: true }).profile, false);
-  assert.equal(setupFactsFromRow({ ...none, skipped: true, answers: { a: 1 } }).profile, true);
+  assert.equal(setupFactsFromRow({ ...none, skipped: true, answers: { a: 1 } }).profile, false, "one stray answer is not the core");
+  assert.equal(setupFactsFromRow({ ...none, skipped: true, answers: { gpaType: "x", rigorCount: "1", testStatus: "y", activityCount: "2", majorCertainty: "z" } }).profile, true);
 });
 
 test("a student's practice switches are one query, and every doubt is no answer", async () => {

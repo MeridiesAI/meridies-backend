@@ -2,15 +2,27 @@
  * A typed major to CIP codes, and how well a school's programs cover a student's majors (list builder v2, spec
  * "Majors": match levels, and the review's 4-digit start). Pure.
  *
- *   majorToCips("CS") -> ["1107"]; ("Marine Biology") -> ["2613"]; ("pre-med") -> a track: related majors
+ *   majorToCips("CS") -> ["1107"]; ("Marine Biology") -> ["2613"]; ("pre-med") -> a track: related majors;
+ *   ("Engineering") -> ["14"], a broad major: the whole 2-digit family
  *   majorCredit(["1107"], schoolCodes): same 4-digit group 1.0, same 2-digit family 0.4, else 0
  *
- * Order: nicknames (synonyms the form search needs: CS, bio, poli sci...; pre-med and pre-law are tracks, not majors,
- * and map to the majors students take for them), then an exact group or program title, then the best word overlap with
+ * Order: nicknames (synonyms the form search needs: CS, bio, poli sci...), tracks (pre-med, pre-law: not majors; they
+ * map to the majors students take for them), broad majors (a family's name: the 2-digit family), then a code, an exact
+ * group or program title, then the best word overlap with
  * a group's title or program titles, above a floor. Unknown text maps to nothing (never a guess at random).
  */
 
 import { CIP_GROUPS } from "./cipCodes.js";
+
+export const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
 
 /** Nicknames and tracks, normalized (see `norm`). Values are 4-digit groups, most typical first. */
 const NICKNAMES: Readonly<Record<string, readonly string[]>> = {
@@ -39,13 +51,6 @@ const NICKNAMES: Readonly<Record<string, readonly string[]>> = {
   psychology: ["4201"],
   neuro: ["2615", "4227"],
   neuroscience: ["2615", "4227"],
-  "pre med": ["2601", "2602", "4005"],
-  premed: ["2601", "2602", "4005"],
-  "pre medicine": ["2601", "2602", "4005"],
-  "pre law": ["4510", "3801", "5401"],
-  prelaw: ["4510", "3801", "5401"],
-  "pre vet": ["0109", "2601"],
-  "pre dental": ["2601", "2602"],
   nursing: ["5138"],
   business: ["5202"],
   finance: ["5208"],
@@ -119,17 +124,115 @@ const NICKNAMES: Readonly<Record<string, readonly string[]>> = {
   "media studies": ["0901"],
 };
 
-const STOP = new Set(["and", "of", "the", "in", "for", "general", "studies", "science", "sciences", "a", "an", "to", "or", "other", "related", "major", "majors", "program", "programs", "degree", "ba", "bs"]);
+/**
+ * Pre-professional tracks: not majors (spec "Majors": the UI says so). Each maps to the majors students usually take
+ * for it (4-digit groups, most typical first) and to text added to the student's interest vector, so the opportunity
+ * catalog (advising programs, shadowing, pre-law societies) is searched for it.
+ */
+export type Track = { key: string; label: string; cips: readonly string[]; opportunityText: string };
+export const TRACKS: readonly Track[] = [
+  {
+    key: "pre_med",
+    label: "Pre-med",
+    cips: ["2601", "2602", "4005"],
+    opportunityText: "Pre-medical and pre-health advising, clinical volunteering, physician shadowing, health professions preparation",
+  },
+  {
+    key: "pre_law",
+    label: "Pre-law",
+    cips: ["4510", "3801", "5401"],
+    opportunityText: "Pre-law advising, mock trial, moot court, law school preparation",
+  },
+  {
+    key: "pre_vet",
+    label: "Pre-vet",
+    cips: ["0109", "2601"],
+    opportunityText: "Pre-veterinary advising, animal science research, veterinary clinic experience",
+  },
+  {
+    key: "pre_dental",
+    label: "Pre-dental",
+    cips: ["2601", "2602"],
+    opportunityText: "Pre-dental and pre-health advising, dental shadowing, health professions preparation",
+  },
+];
+/** Normalized spellings of each track (see `norm`). */
+const TRACK_NAMES: Readonly<Record<string, Track>> = Object.fromEntries(
+  TRACKS.flatMap((t) => {
+    const stem = t.key.replace("pre_", "");
+    const long = stem === "med" ? ["medicine", "medical"] : stem === "vet" ? ["veterinary"] : stem === "dental" ? ["dentistry"] : [];
+    return [stem, ...long].flatMap((w) => [`pre ${w}`, `pre${w}`]).map((n) => [n, t]);
+  })
+);
 
-export const norm = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/&/g, " and ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .replace(/\s+/g, " ");
+/** The track a typed major names ("pre-med", "Pre Law"), else null. */
+export const trackOf = (text: string): Track | null => TRACK_NAMES[norm(text)] ?? null;
+
+/**
+ * The 2-digit CIP 2020 families, short names. A broad major ("Engineering", "Social Sciences") maps to its whole family
+ * (the 2-digit code), not to one group: a school passes the Majors dealbreaker with any program in it (review
+ * follow-up, 2026-12-28).
+ */
+export const CIP_FAMILIES: Readonly<Record<string, string>> = {
+  "01": "Agriculture",
+  "03": "Natural Resources and Conservation",
+  "04": "Architecture",
+  "05": "Area, Ethnic, Cultural and Gender Studies",
+  "09": "Communication and Journalism",
+  "11": "Computer and Information Sciences",
+  "13": "Education",
+  "14": "Engineering",
+  "15": "Engineering Technologies",
+  "16": "Foreign Languages and Linguistics",
+  "19": "Family and Consumer Sciences",
+  "22": "Legal Studies",
+  "23": "English Language and Literature",
+  "24": "Liberal Arts and Humanities",
+  "26": "Biological and Biomedical Sciences",
+  "27": "Mathematics and Statistics",
+  "30": "Interdisciplinary Studies",
+  "31": "Parks, Recreation and Kinesiology",
+  "38": "Philosophy and Religious Studies",
+  "40": "Physical Sciences",
+  "42": "Psychology",
+  "43": "Homeland Security, Law Enforcement and Firefighting",
+  "44": "Public Administration and Social Service",
+  "45": "Social Sciences",
+  "50": "Visual and Performing Arts",
+  "51": "Health Professions",
+  "52": "Business, Management and Marketing",
+  "54": "History",
+};
+
+/** Broad words for a family, normalized, beside each family's own short name. */
+const BROAD: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Object.entries(CIP_FAMILIES).map(([code, name]) => [norm(name), code])),
+  engineering: "14",
+  "engineering technology": "15",
+  "social science": "45",
+  "physical science": "40",
+  "health professions": "51",
+  "health care": "51",
+  healthcare: "51",
+  "fine arts": "50",
+  "performing arts": "50",
+  arts: "50",
+  "foreign languages": "16",
+  languages: "16",
+  linguistics: "16",
+  humanities: "24",
+  "liberal arts": "24",
+  agriculture: "01",
+  "natural resources": "03",
+  interdisciplinary: "30",
+  "interdisciplinary studies": "30",
+  "legal studies": "22",
+};
+
+/** True for a 2-digit family code (a broad major), false for a 4-digit group. */
+export const isFamily = (cip: string) => cip.length === 2;
+
+const STOP = new Set(["and", "of", "the", "in", "for", "general", "studies", "science", "sciences", "a", "an", "to", "or", "other", "related", "major", "majors", "program", "programs", "degree", "ba", "bs"]);
 
 const words = (s: string) => new Set(norm(s).split(" ").filter((w) => w.length > 1 && !STOP.has(w)));
 
@@ -155,6 +258,11 @@ function oneMajorToCips(text: string): string[] {
   if (!n) return [];
   const nick = NICKNAMES[n];
   if (nick) return [...nick];
+  const track = TRACK_NAMES[n];
+  if (track) return [...track.cips];
+  const family = BROAD[n];
+  if (family) return [family];
+  if (/^\d{2}$/.test(n) && CIP_FAMILIES[n]) return [n];
   if (/^\d{2}\.?\d{2}(\d{2})?$/.test(n.replace(/\s/g, ""))) {
     const code = n.replace(/\D/g, "").slice(0, 4);
     return INDEX.some((g) => g.code === code) ? [code] : [];
@@ -181,15 +289,32 @@ function oneMajorToCips(text: string): string[] {
 
 export const MAJOR_CREDIT = { group: 1.0, family: 0.4 } as const;
 
-/** The best credit any of the student's codes earns against the school's codes: 1.0 group, 0.4 family, else 0. */
+/**
+ * Whether a school's codes cover one student code: a 4-digit group needs that group; a 2-digit family (a broad major)
+ * is covered by the family itself or any group in it.
+ */
+export function covers(schoolCips: ReadonlySet<string>, cip: string): boolean {
+  if (schoolCips.has(cip)) return true;
+  if (!isFamily(cip)) return false;
+  for (const s of schoolCips) if (s.startsWith(cip)) return true;
+  return false;
+}
+
+/**
+ * The best credit any of the student's codes earns against the school's codes: 1.0 for the same group (or, for a broad
+ * major, anything in its family), 0.4 for the same 2-digit family only, else 0.
+ */
 export function majorCredit(studentCips: readonly string[], schoolCips: ReadonlySet<string>): number {
   let best = 0;
   for (const c of studentCips) {
-    if (schoolCips.has(c)) return MAJOR_CREDIT.group;
+    if (covers(schoolCips, c)) return MAJOR_CREDIT.group;
     for (const s of schoolCips) if (s.slice(0, 2) === c.slice(0, 2)) best = MAJOR_CREDIT.family;
   }
   return best;
 }
 
-/** True when the school offers the same 4-digit group as one of the student's codes (a dealbreaker passes only then). */
-export const offersGroup = (studentCips: readonly string[], schoolCips: ReadonlySet<string>) => studentCips.some((c) => schoolCips.has(c));
+/**
+ * True when the school offers the same 4-digit group as one of the student's codes, or for a broad major any group of
+ * its family (a dealbreaker passes only then).
+ */
+export const offersGroup = (studentCips: readonly string[], schoolCips: ReadonlySet<string>) => studentCips.some((c) => covers(schoolCips, c));

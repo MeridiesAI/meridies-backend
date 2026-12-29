@@ -46,10 +46,16 @@ const envSchema = z.object({
   // 404 agreements_off unless "true". Stays off in production until the consent
   // wording in lib/agreementConsent.ts has been reviewed. Not a certified e-signature.
   AGREEMENTS_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
+  // The student/consultant link to Meridies Match (routes/matchLinks.ts). Off unless "true".
+  MATCH_LINK_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
   // List-match scoring (lib/listMatch.ts, lib/listMatchLoad.ts): Build College Lists ranks each band by match score
   // instead of odds alone, and the server loads the embedding model at boot. Off unless "true"; off, the list
   // builder's answer is byte for byte what it was.
   LIST_MATCH_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
+  // List builder v2 learned weights (lib/listLearnedWeights.ts): a v2 list reads the weights the offline job stored
+  // (scripts/learn/list-weights.ts) and uses them for the parameters the student left at the default. Off unless "true";
+  // on with nothing stored (the learning gate unmet) changes nothing either.
+  LIST_LEARNED_WEIGHTS: blankIsUnset(z.enum(["true", "false"]).default("false")),
   // Invoice composer: pass the card processing fee to the family (lib/invoiceCardFee.ts). Off unless "true"
   // (surcharge rules vary by state), and then only for an invoice the counselor marked "Pass card fee".
   INVOICE_CARD_FEE_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
