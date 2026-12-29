@@ -70,3 +70,9 @@ It exits 1 only when a check fails that isn't marked "expected fail".
 `scripts/seed/list-v2-students.mjs` (`npm run seed:list-v2`) puts a test firm with 8 fake students into a LOCAL stack;
 its header says how a person would load the same students for a test counselor in production (printed SQL, run by
 hand; Claude never does).
+
+## Blind comparison sheet
+
+`npm run compare:lists -- --offline` writes a counselor-facing "List A / List B" sheet (HTML + CSV) for these personas
+plus a separate answer key; with `--student` / `--counselor` it does the same for real students on a LOCAL database
+(production is a person's step). See `scripts/compare/list-v1-v2.ts` and AGENTS.md, "blind old-vs-new comparison sheet".

@@ -3976,6 +3976,60 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
 - The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
 
+## List builder v2: blind old-vs-new comparison sheet (`scripts/compare/`, `npm run compare:lists`)
+
+A counselor judges v2 against v1 without knowing which is which. No migration, no route change, nothing written to the
+database (no impression or learning row), no HTTP and no model call.
+
+- **What it writes.** `<out>/sheet/sheet.html` + `sheet.csv` (share these) and `<out>/answer-key/answer-key.json` +
+  `.csv` (keep these). The sheet has, per student, a code (`S01`...), the first name and last initial
+  (`displayName`), and the two lists side by side lined up by band (Reach / Target / Safety), school name only, with
+  blank "Which is better (A / B / Same)" and "Why" columns (CSV: fill them on the student's first row) or tick boxes
+  and lines (HTML, printable, no script, CSP `default-src 'none'`). The key maps each code to `List A is v1|v2`, with
+  the run's salt, settings and the student keys (profile ids). Default `<out>` is `list-compare/<UTC time>`
+  (git-ignored: it holds student first names). CSV cells go through `lib/csv.ts` (formula-safe).
+- **Blinding** (`sheet.ts`): A/B per student = low bit of sha256(salt, student key). `--seed <text>` sets the salt; without
+  it a random one is made and written into the key, so `--seed <that salt>` reproduces the labels exactly.
+  **Sizes:** by default (`--sizes matched`) v1 shows as many schools per band as v2 does (its own first ones in that
+  band), because v1's 4/4/4 against v2's 4/5/4 would give the answer away; `--sizes as-shown` is exactly what the route
+  shows. Nothing else that differs between the versions (relax notes, "not verified", odds, reasons) is on the sheet.
+- **Private data:** the writers copy two fields per school (name, band) whatever the objects carry; the income range and
+  support picks are read only inside `loadListV2` / `planV2Scoring`, as in the route, and never leave them. Tests:
+  `test/unit/list-compare.test.ts` (blinding and key, leaky objects, every offline persona's income range and support
+  picks absent from all four files, escaping, the target guard, arguments).
+- **Offline** (`--offline`, `offline.ts`): the 20 eval personas over the 72 synthetic schools through
+  `evals/list/pipeline.ts` (the evals' own v1/v2 runs). No database, no `.env` read (placeholders are set before any
+  import). For demos and the unit tests.
+- **Database** (`--student <id>` repeated, or `--counselor <id> [--max 60]` for `profiles.counselor_id` students;
+  `live.ts`): **keep it in step with `POST /colleges/list-builder`**. It calls the route's exported helpers
+  (`studentNumbers`, `loadListSchools`, `catalogListCandidates` / `catalogListCandidatesV2`) on a stand-in request whose
+  `db` is the service client, then the v1 branch (`buildList`) and the v2 branch (`loadListV2` -> `loadLearnedWeights`
+  -> `planV2Scoring` -> `applyCdsOdds` -> `buildListV2` -> `bandCounts`) as the handler does. Differences on purpose:
+  both lists are built whatever the counselor's `list_match_v2` switch; the criteria are the form's starting answers
+  (`GET /colleges/list-builder/defaults`: the student's majors, nothing else; v2's form dealbreakers are then added by
+  `loadListV2`); counselor notes are not applied (no signed-in caller, so `crm_my_workspace` answers nothing); no
+  embedding by default (no opportunity scores either side; `--embeddings` runs gte-small in process, never the vector
+  cache); v1 is plain (`LIST_MATCH_ENABLED` off) unless `--v1-match`. A student that fails is skipped and counted, never
+  named; logs carry a part and an error code only.
+- **Target guard** (`target.ts`): a database run prints `Target database: <host>` first and refuses anything but
+  localhost / 127.0.0.1 / ::1 unless `--i-know-target=<that exact host>` (or `COMPARE_TARGET_HOST`). It loads `.env`
+  from the current folder like every script (`src/env.ts`), and in the main checkout that is PRODUCTION.
+- **Running it on production is a PERSON's step, never Claude's.** Steps for Elvin (or whoever runs it):
+  1. In a plain Terminal, `cd` into an up-to-date backend checkout on `main` and run `npm ci`.
+  2. Pick the students: a test counselor's caseload (`--counselor <counselor profile id>`) or named students
+     (`--student <id>`, repeat). Up to 60 by default (`--max`).
+  3. Run `npm run compare:lists -- --counselor <id> --i-know-target=<the production host>` (the `.env` there points at
+     production; add `--seed <text>` if you want to be able to reproduce the labels later). It reads only, writes no
+     row, and calls no AI model.
+  4. Check the first line it prints: `Target database: <host>` must be the database you meant.
+  5. Send the counselor the `sheet/` folder only (the HTML prints well; the CSV opens in Sheets/Excel). Keep
+     `answer-key/` to yourself until their answers are back, then paste `answer-key.csv` next to their CSV by
+     `Student code`.
+  6. Delete the output folder when done: it holds student first names and, in the key, profile ids.
+- Local smoke test (Claude may): against the local stack with `DOTENV_CONFIG_PATH=/nonexistent/.env` and the local
+  `SUPABASE_URL` / keys from `supabase status`. On a local database without the v2 migrations `loadListV2` degrades as
+  in the route (one warning per student, e.g. `list_v2_programs` PGRST202).
+
 ## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
 
 Data and a reader only: **nothing in the v2 build reads it yet** (v2 still matches 4-digit groups from
