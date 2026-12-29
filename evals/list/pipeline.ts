@@ -10,15 +10,19 @@
 import { buildList, type Fit, type ListCriteria, type ListPick, type ListSchool } from "../../src/lib/collegesV10.js";
 import { majorToCips } from "../../src/lib/cipMatch.js";
 import { studentWeights, type MatchScore } from "../../src/lib/listMatch.js";
-import { bandCounts, buildListV2, type V2Constraint, type V2Context } from "../../src/lib/listV2.js";
+import { applyFormDealbreakers, bandCounts, buildListV2, type V2Constraint, type V2Context } from "../../src/lib/listV2.js";
 import { formAnswersToPreferences, type ListPreferences } from "../../src/lib/listV2Form.js";
 import { MAX_RANKED_MAJORS } from "../../src/lib/listV2Load.js";
 import { planV2Scoring } from "../../src/lib/listV2Plan.js";
-import { loggedAttributes, type V2School, type V2Student } from "../../src/lib/listV2Score.js";
+import { loggedAttributes, netPriceFor, type V2School, type V2Student } from "../../src/lib/listV2Score.js";
 import type { FixtureSchool } from "./fixture.js";
 import type { Persona } from "./personas.js";
 
 export const FITS: readonly Fit[] = ["reach", "target", "likely"];
+
+/** The fixture school offers a student code: the 4-digit group, or for a broad major any group of its 2-digit family. */
+export const offersCip = (s: FixtureSchool, cip: string): boolean =>
+  !!s.programs && (cip.length === 2 ? Object.keys(s.programs).some((g) => g.startsWith(cip)) : !!s.programs[cip]);
 
 /** What one impression row would hold for a shown school (lib/listLearning.ts logImpressions, v2 fields). */
 export type ImpressionRow = {
@@ -60,7 +64,8 @@ export function toV2School(s: FixtureSchool, cips: readonly string[]): V2School 
   if (s.programs) {
     totalAwards = Object.values(s.programs).reduce((a, p) => a + p.awards, 0);
     // The loader reads only the student's own groups (list_v2_programs(p_cips)).
-    for (const c of cips) if (s.programs[c]) programs.set(c, { awards: s.programs[c]!.awards, earnings: s.programs[c]!.earnings });
+    // A broad major (a 2-digit family) gets every row of its family (20261229200003).
+    for (const [g, p] of Object.entries(s.programs)) if (cips.includes(g) || cips.includes(g.slice(0, 2))) programs.set(g, { awards: p.awards, earnings: p.earnings });
   }
   return {
     collegeId: s.list.collegeId,
@@ -100,7 +105,6 @@ export function runV2(persona: Persona, catalog: readonly FixtureSchool[], opts:
   // lib/listV2Load.ts loadListV2: the ranked majors to CIP groups, the private answers, the schools.
   const majorTexts = (criteria.majors.length ? criteria.majors : (persona.form?.majors ?? [])).slice(0, MAX_RANKED_MAJORS);
   const majors = majorTexts.map(majorToCips);
-  const dealCips = [...new Set(criteria.majors.slice(0, MAX_RANKED_MAJORS).map(majorToCips).flat())];
   const cips = [...new Set(majors.flat())];
   const student: V2Student = {
     majors,
@@ -109,19 +113,29 @@ export function runV2(persona: Persona, catalog: readonly FixtureSchool[], opts:
     origin: criteria.origin ? { lat: criteria.origin.lat, lng: criteria.origin.lng } : null,
   };
   const bySchool = new Map(schools.map((s) => [s.list.collegeId, toV2School(s, cips)]));
-  const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((m) => majorToCips(m).length === 0);
-  const schoolCips = new Map<string, ReadonlySet<string>>();
-  for (const s of schools) if (s.programs) schoolCips.set(s.list.collegeId, new Set(dealCips.filter((c) => s.programs![c])));
-  const ctx: V2Context = { cips: dealCips, unmapped, schoolCips };
   const support = opts.supportServices !== undefined ? opts.supportServices : (persona.supportServices ?? []);
   const prefs = persona.form
     ? formAnswersToPreferences(persona.form, { incomeBand: null, supportServices: [...support] }, { hasMajor: majors.some((m) => m.length > 0) })
     : null;
+  // lib/listV2Load.ts: the form's dealbreakers join the request's criteria where it leaves them open.
+  const applied = applyFormDealbreakers(criteria, persona.form ?? null, prefs);
+  const dealMajors = applied.criteria.majors.slice(0, MAX_RANKED_MAJORS);
+  const dealCips = [...new Set(dealMajors.map(majorToCips).flat())];
+  const unmapped = dealMajors.filter((m) => majorToCips(m).length === 0);
+  const schoolCips = new Map<string, ReadonlySet<string>>();
+  for (const s of schools) if (s.programs) schoolCips.set(s.list.collegeId, new Set(dealCips.filter((c) => offersCip(s, c))));
+  const ctx: V2Context = {
+    cips: dealCips,
+    unmapped,
+    schoolCips,
+    ...(applied.budgetMax != null ? { budget: { max: applied.budgetMax, priceOf: (id: string) => (bySchool.has(id) ? netPriceFor(student, bySchool.get(id)!) : null) } } : {}),
+    ...(applied.places.length ? { places: applied.places } : {}),
+  };
 
   // lib/listV2Plan.ts, exactly as the route. No opportunities: they need embeddings of the student's interests.
   const plan = planV2Scoring({ student, schools: bySchool, cardWeights: studentWeights(persona.cards ?? []), prefs, opportunities: new Map() });
   const listSchools: ListSchool[] = schools.map((s) => ({ ...s.list, fields: [...s.list.fields] }));
-  const built = buildListV2(persona.numbers, listSchools, criteria, ctx, plan.score);
+  const built = buildListV2(persona.numbers, listSchools, applied.criteria, ctx, plan.score);
   const values = plan.values();
   const loggedMatch = plan.loggedMatch();
   const loggedWeights = plan.loggedWeights;

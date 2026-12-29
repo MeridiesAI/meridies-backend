@@ -16,6 +16,8 @@ import type { FeatureWeights } from "./listMatch.js";
 import type { ListPreferences } from "./listV2Form.js";
 import {
   loggedAttributes,
+  netPriceFor,
+  percentileRank,
   scoreV2,
   SCORING_VERSION_V2,
   SCORING_VERSION_V2_FORM,
@@ -32,6 +34,12 @@ import {
   type V2Student,
 } from "./listV2Score.js";
 import type { MatchScore } from "./listMatch.js";
+
+/**
+ * The logged attribute holding the published-average net cost (percentile across the list, inverted). Not `net_price`
+ * (the student's own range, never logged): it is the same with or without a private income range.
+ */
+export const AVG_NET_PRICE_KEY = "net_price_avg";
 
 export type V2PlanInput = {
   student: V2Student;
@@ -77,6 +85,10 @@ export function planV2Scoring(input: V2PlanInput): V2Plan {
       values = v2Values(student, list) as Map<string, Record<string, number | undefined>>;
       attributes = new Map([...values].map(([id, v]) => [id, loggedAttributes(v)]));
     }
+    // The published-average net cost (review nit): the school's average net price, never the student's income range,
+    // as a percentile across this list, inverted (1 = cheapest), so learning has a cost signal without the range.
+    const avg = percentileRank(new Map(list.map((sc) => [sc.collegeId, netPriceFor({ ...student, incomeBand: null }, sc)])));
+    for (const [id, pct] of avg) attributes.set(id, { ...(attributes.get(id) ?? {}), [AVG_NET_PRICE_KEY]: Math.round((1 - pct) * 10_000) / 10_000 });
     logged = scoreV2(loggedWeights, values, opportunities, ids);
     return scoreV2(weights, values, opportunities, ids);
   };

@@ -187,3 +187,42 @@ test("interest paragraph: without the form's fields it is exactly v1's (same cac
     "Intended majors: Biology. Interested in: ecology. Would love: marine mammal research. Ideal college: near the ocean. Tide pools."
   );
 });
+
+test("a broad major: the family code is asked for, and a school with any program of the family covers it", async () => {
+  const db = world();
+  const load = await loadListV2(deps(db), STUDENT, criteria({ majors: ["Engineering"] }), [listSchool(A), listSchool(B)]);
+  assert.deepEqual(load.ctx.cips, ["14"]);
+  const call = db.rpcs.find((r) => r.name === "list_v2_programs")!;
+  assert.deepEqual(call.args.p_cips, ["14"]);
+  assert.deepEqual([...load.ctx.schoolCips.get(A)!], ["14"], "1409 is in family 14");
+  assert.deepEqual([...load.ctx.schoolCips.get(B)!], [], "program data, nothing in the family: fails Majors");
+});
+
+test("the form's dealbreakers: budget priced at the student's net price, places, and the form's majors when the request has none", async () => {
+  const answers = {
+    version: 1,
+    importance: { net_cost: "dealbreaker", location: "dealbreaker", program_availability: "dealbreaker" },
+    budgetMax: 15000,
+    places: ["northeast"],
+    majors: ["Software Engineering"],
+  };
+  const db = world({ answers });
+  const load = await loadListV2(deps(db), STUDENT, criteria(), [listSchool(A), listSchool(B)]);
+  assert.ok(load.prefs);
+  assert.equal(load.ctx.budget?.max, 15000);
+  // A: private, average net price $20,000 (no band for this range) -> over the ceiling; B: no stats -> unknown.
+  assert.equal(load.ctx.budget?.priceOf(A), 20000);
+  assert.equal(load.ctx.budget?.priceOf(B), null);
+  assert.deepEqual(load.ctx.places, ["northeast"]);
+  assert.deepEqual(load.criteria.majors, ["Software Engineering"]);
+  assert.deepEqual(load.ctx.cips, ["1409"]);
+});
+
+test("a track (pre-med) adds its opportunity text to the interest vector; free text stays in the embedded paragraph only", async () => {
+  const { interestWithTracks } = await import("../../src/lib/listV2Load.js");
+  const x = interestWithTracks({ version: 1, lovePrograms: "marine mammal research", idealCollege: "artsy, near the ocean" }, ["Pre-med", "Biology"]);
+  assert.equal(x.wouldLove, "marine mammal research");
+  assert.equal(x.idealCollege, "artsy, near the ocean");
+  assert.ok(x.interestAreas.some((t) => /pre-medical/i.test(t)));
+  assert.deepEqual(interestWithTracks(null, ["Biology"]).interestAreas, []);
+});

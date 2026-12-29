@@ -27,16 +27,16 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isSchemaMissing } from "./axis/failsafe.js";
-import { majorToCips } from "./cipMatch.js";
+import { majorToCips, trackOf } from "./cipMatch.js";
 import type { ListCriteria, ListSchool } from "./collegesV10.js";
 import { pickFeature, type FeatureRow } from "./featurePrecedence.js";
 import { CORE_FEATURE_KEYS } from "./listContract.js";
 import type { FeatureValues } from "./listMatch.js";
 import { loadListMatchRun, readFeatureRows, readFeatures, type MatchLoadDeps, type MatchRun } from "./listMatchLoad.js";
-import type { V2Context } from "./listV2.js";
-import { formAnswersToPreferences, formInterestText, parseFormAnswers, parsePrivateAnswers, type ListPreferences } from "./listV2Form.js";
+import { applyFormDealbreakers, type V2Context } from "./listV2.js";
+import { formAnswersToPreferences, formInterestText, parseFormAnswers, parsePrivateAnswers, type ListFormAnswers, type ListPreferences } from "./listV2Form.js";
 import { PARAM_FEATURE_KEYS } from "./listV2Params.js";
-import type { V2School, V2Student } from "./listV2Score.js";
+import { netPriceFor, type V2School, type V2Student } from "./listV2Score.js";
 
 type Row = Record<string, unknown>;
 type Db = Pick<SupabaseClient, "from" | "rpc">;
@@ -60,6 +60,8 @@ export type V2Load = {
   match: MatchRun | null;
   /** The form's preferences, or null without a usable form (the card-sort path). Holds the private support picks: never log it. */
   prefs: ListPreferences | null;
+  /** The request's criteria with the form's dealbreakers filled in where the request left them open (applyFormDealbreakers). */
+  criteria: ListCriteria;
 };
 
 async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; error: unknown }>, fallback: T): Promise<T | unknown> {
@@ -159,11 +161,22 @@ async function readAttributes(db: Db, log: Log, ids: string[]): Promise<Map<stri
   return out;
 }
 
+/**
+ * The form's free text for the interest vector, plus each ranked major that is a track (pre-med, pre-law): its text
+ * joins the interest areas so the opportunity catalog is searched for it (advising, shadowing, mock trial). Embedded in
+ * this process only; never logged, stored raw or sent to a model.
+ */
+export function interestWithTracks(form: ListFormAnswers | null, requestMajors: readonly string[]): ReturnType<typeof formInterestText> {
+  const base = formInterestText(form);
+  const ranked = (requestMajors.length ? requestMajors : (form?.majors ?? [])).slice(0, MAX_RANKED_MAJORS);
+  const tracks = [...new Set(ranked.map(trackOf).filter((t): t is NonNullable<typeof t> => t !== null).map((t) => t.opportunityText))];
+  return { ...base, interestAreas: [...base.interestAreas, ...tracks] };
+}
+
 export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteria: ListCriteria, candidates: readonly ListSchool[]): Promise<V2Load> {
   const { db, log } = deps;
   const ids = [...new Set(candidates.map((s) => s.collegeId))];
   const majors = criteria.majors.slice(0, MAX_RANKED_MAJORS).map(majorToCips);
-  const cips = [...new Set(majors.flat())];
 
   const prefsRead = soft(log, "preferences", db.from("student_list_preferences").select("home_state, answers").eq("student_id", studentId).maybeSingle(), null);
   const formRead = prefsRead.then((row) => parseFormAnswers((row as Row | null)?.answers));
@@ -187,7 +200,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
     ),
     ids.length ? rankedRead.then((r) => readPrograms(db, log, ids, [...new Set(r.flat())])) : Promise.resolve(new Map<string, SchoolPrograms>()),
     ids.length
-      ? formRead.then((form) => loadListMatchRun(deps, studentId, ids, { features: false, opportunityPick: "weighted", extraInterest: formInterestText(form) }))
+      ? formRead.then((form) => loadListMatchRun(deps, studentId, ids, { features: false, opportunityPick: "weighted", extraInterest: interestWithTracks(form, criteria.majors) }))
       : Promise.resolve(null),
     readAttributes(db, log, ids),
   ]);
@@ -234,8 +247,31 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
     });
   }
 
-  const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((_, i) => majors[i]!.length === 0);
-  // The Majors dealbreaker stays on the request's majors (criteria), exactly as in phase 2.
-  const ctx: V2Context = { cips, unmapped, schoolCips: new Map([...programsBy].map(([id, p]) => [id, new Set([...p.programs.keys()].filter((c) => cips.includes(c)))])) };
-  return { student, ctx, schools, match, prefs };
+  // The form's dealbreakers join the request's criteria where the request leaves them open (lib/listV2.ts).
+  const applied = applyFormDealbreakers(criteria, form, prefs);
+  const dealMajors = applied.criteria.majors.slice(0, MAX_RANKED_MAJORS);
+  const dealGroups = dealMajors.map(majorToCips);
+  const dealCips = [...new Set(dealGroups.flat())];
+  const unmapped = dealMajors.filter((_, i) => dealGroups[i]!.length === 0);
+  // A school's codes among the student's: its own groups, and a broad major's family (2-digit) when it has any program
+  // in it (the family list, 20261229500001, or a returned row of that family, 20261229200003).
+  const schoolCipsOf = (p: SchoolPrograms) => {
+    const own = new Set<string>();
+    for (const c of p.programs.keys()) {
+      if (dealCips.includes(c)) own.add(c);
+      if (dealCips.includes(c.slice(0, 2))) own.add(c.slice(0, 2));
+    }
+    for (const c of dealCips) if (c.length === 2 && p.families?.has(c)) own.add(c);
+    return own;
+  };
+  const ctx: V2Context = {
+    cips: dealCips,
+    unmapped,
+    schoolCips: new Map([...programsBy].map(([id, p]) => [id, schoolCipsOf(p)])),
+    ...(applied.budgetMax != null
+      ? { budget: { max: applied.budgetMax, priceOf: (id: string) => (schools.has(id) ? netPriceFor(student, schools.get(id)!) : null) } }
+      : {}),
+    ...(applied.places.length ? { places: applied.places } : {}),
+  };
+  return { student, ctx, schools, match, prefs, criteria: applied.criteria };
 }

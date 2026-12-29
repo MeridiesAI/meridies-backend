@@ -34,6 +34,8 @@ export type Persona = {
     budgetMax?: number;
     /** A major whose 4-digit group few schools have, but whose 2-digit family many do (family credit check). */
     familyMajor?: boolean;
+    /** A broad major that must map to this whole 2-digit family (e.g. "14" for "Engineering"). */
+    broadMajor?: string;
   };
 };
 
@@ -51,6 +53,15 @@ const base: ListCriteria = {
 const near = (region: keyof typeof REGIONS, miles: number) => ({ origin: { ...REGIONS[region].hub }, miles });
 
 export const PERSONAS: readonly Persona[] = [
+  {
+    id: "broad-engineering",
+    label: "Broad major: 1400 / 3.70, \"Engineering\" (the whole 14.xx family)",
+    numbers: { sat: 1400, gpaUnweighted: 3.7 },
+    criteria: { ...base, majors: ["Engineering"] },
+    incomeBand: null,
+    homeState: "PA",
+    expect: { broadMajor: "14" },
+  },
   {
     id: "strong-stem",
     label: "Strong STEM: 1550 / 3.97, computer science, no limits",
@@ -118,6 +129,8 @@ export const PERSONAS: readonly Persona[] = [
     criteria: { ...base, majors: ["Nursing"], aid: "Lenient" },
     incomeBand: "30-48k",
     homeState: "CA",
+    // The form's Net cost dealbreaker with a ceiling (phase 3): the budget dealbreaker.
+    form: { version: 1, importance: { net_cost: "dealbreaker" }, budgetMax: 15000 },
     expect: { budgetMax: 15000 },
   },
   {
