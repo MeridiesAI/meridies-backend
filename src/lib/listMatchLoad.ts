@@ -476,6 +476,14 @@ export function resetListMatchV2ForTest(): void {
  * not the caller's, and a collaborator's run follows the student's own counselor.
  */
 export async function listMatchV2For(svc: Pick<SupabaseClient, "from"> | null, studentId: string, log: Log, now: number = Date.now()): Promise<boolean> {
+  return (await listMatchV2State(svc, studentId, log, now)) === true;
+}
+
+/**
+ * listMatchV2For, telling "not v2" (false) from "couldn't be read" (null). For hiding labels (lib/listV2Labels.ts):
+ * the lists fall back to v1 on a failed read, but a label must not show because of one.
+ */
+export async function listMatchV2State(svc: Pick<SupabaseClient, "from"> | null, studentId: string, log: Log, now: number = Date.now()): Promise<boolean | null> {
   return v2Switch(svc, log, now, async (db) => {
     const student = await db.from("profiles").select("counselor_id").eq("id", studentId).maybeSingle();
     if (student.error) throw student.error;
@@ -496,17 +504,17 @@ export async function listMatchV2ForUser(
   now: number = Date.now()
 ): Promise<boolean> {
   if (user.role === "student") return listMatchV2For(svc, user.id, log, now);
-  if (user.role === "counselor") return v2Switch(svc, log, now, async () => user.id);
+  if (user.role === "counselor") return (await v2Switch(svc, log, now, async () => user.id)) === true;
   return false;
 }
 
-/** Reads one counselor's v2 switch (the counselor id from `counselorOf`); the shared rules of listMatchV2For. */
+/** Reads one counselor's v2 switch (the counselor id from `counselorOf`); the shared rules of listMatchV2For. Null: a read failed. */
 async function v2Switch(
   svc: Pick<SupabaseClient, "from"> | null,
   log: Log,
   now: number,
   counselorOf: (db: Pick<SupabaseClient, "from">) => Promise<string | null>
-): Promise<boolean> {
+): Promise<boolean | null> {
   if (!listMatchEnabled() || !svc || now < v2MissingUntil) return false;
   try {
     const counselorId = await counselorOf(svc);
@@ -519,9 +527,9 @@ async function v2Switch(
     if (codeOf(err) === "42703" || codeOf(err) === "PGRST204" || isSchemaMissing(err)) {
       v2MissingUntil = now + PAUSE_MS;
       log.warn({ migration: LIST_MATCH_V2_MIGRATION }, "List match v2 is off for everyone: its database update isn't applied. Trying again in 5 minutes.");
-    } else {
-      log.warn({ code: codeOf(err) }, "List match v2: the switch couldn't be read; using v1");
+      return false;
     }
-    return false;
+    log.warn({ code: codeOf(err) }, "List match v2: the switch couldn't be read; using v1");
+    return null;
   }
 }
