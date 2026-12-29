@@ -63,6 +63,12 @@ export type MeridiesUser = {
    * (the student themselves, or their primary counselor).
    */
   avatarEditable?: boolean;
+  /**
+   * GET /auth/me only: whether list builder v2 is on for this user (lib/listMatchLoad.ts listMatchV2ForUser: LIST_MATCH_ENABLED
+   * and the approved counselor's profiles.list_match_v2; a student reads their own counselor's), so the app can show
+   * v2-only screens. Absent elsewhere.
+   */
+  listMatchV2?: boolean;
   /** IANA time zone the user saved (PATCH /auth/me), or null when none is on file. */
   timezone: string | null;
   /** Counselors: "pending" until Meridies approves the account. null for students. */
@@ -79,7 +85,7 @@ const num = (v: unknown): number | undefined =>
 /** Base user, with `profile` carrying only the scalar fields. */
 export function toMeridiesUser(
   p: Profile,
-  opts: { counselorName?: string | null; extraProfile?: Row; avatarUrl?: string | null; avatarEditable?: boolean } = {}
+  opts: { counselorName?: string | null; extraProfile?: Row; avatarUrl?: string | null; avatarEditable?: boolean; listMatchV2?: boolean } = {}
 ): MeridiesUser {
   const blob = (p.profile ?? {}) as Row;
 
@@ -95,6 +101,7 @@ export function toMeridiesUser(
     // Never the raw column: a stored `storage:` reference is not a URL, and only a route that signed it may show it.
     avatarUrl: opts.avatarUrl !== undefined ? opts.avatarUrl : unsignedAvatarUrl(p.avatar_url),
     ...(opts.avatarEditable !== undefined ? { avatarEditable: opts.avatarEditable } : {}),
+    ...(opts.listMatchV2 !== undefined ? { listMatchV2: opts.listMatchV2 } : {}),
     timezone: p.timezone?.trim() ? p.timezone : null,
     accessStatus: accessStatusOf(p),
     profile: {

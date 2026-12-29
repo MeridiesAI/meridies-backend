@@ -11,6 +11,11 @@
  *                 candidate, list_v2_programs (20261227000001): each school's total bachelor's degrees and the rows for
  *                 the student's own CIP groups only (degrees awarded, earnings). A school with no bachelor's rows is
  *                 absent (unknown); before the migration every school's programs are unknown.
+ *   6-digit      when a ranked major names a specific 6-digit program (lib/cipMatch.ts majorToCip6s), ONE
+ *                 list_v2_completions call (20261229400002, lib/listV2Completions.ts) for those codes and the other
+ *                 programs of their groups: which of them each candidate reported (IPEDS completions, newest year). No
+ *                 6-digit major = no call; a school with no completions rows (or before the data is loaded) is
+ *                 unknown and keeps the 4-digit match exactly as before (lib/listV2Score.ts majorMatchOf).
  *   CDS odds      the 'cds' (and official) college_feature_values rows admit_rate / sat_mid / gpa_mid, as the caller, in
  *                 parts of 100 colleges (lib/cds/cdsOdds.ts): the route applies them to the v2 candidates' odds inputs
  *                 where the CDS is newer than the official data. Absent before 20261222000001 or any import (none used).
@@ -32,7 +37,8 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isSchemaMissing } from "./axis/failsafe.js";
-import { majorToCips, trackOf } from "./cipMatch.js";
+import { cip6InGroup } from "./cip6.js";
+import { majorToCip6s, majorToCips, trackOf } from "./cipMatch.js";
 import type { ListCriteria, ListSchool } from "./collegesV10.js";
 import { isSourceType, pickFeature, type FeatureRow } from "./featurePrecedence.js";
 import { CORE_FEATURE_KEYS } from "./listContract.js";
@@ -40,6 +46,7 @@ import type { FeatureValues } from "./listMatch.js";
 import { loadListMatchRun, readFeatureRows, readFeatures, type MatchLoadDeps, type MatchRun } from "./listMatchLoad.js";
 import { applyFormDealbreakers, type V2Context } from "./listV2.js";
 import { formAnswersToPreferences, formInterestText, parseFormAnswers, parsePrivateAnswers, type ListFormAnswers, type ListPreferences } from "./listV2Form.js";
+import { COMPLETIONS_CIPS_MAX, readCompletions, type SchoolCompletions } from "./listV2Completions.js";
 import { PARAM_FEATURE_KEYS } from "./listV2Params.js";
 import { netPriceFor, type V2School, type V2Student } from "./listV2Score.js";
 import { CDS_ODDS_KEYS } from "./cds/cdsDerive.js";
@@ -231,6 +238,22 @@ export function interestWithTracks(form: ListFormAnswers | null, requestMajors: 
   return { ...base, interestAreas: [...base.interestAreas, ...tracks] };
 }
 
+/**
+ * The 6-digit codes to ask list_v2_completions for: the student's own programs first, then the other programs of their
+ * groups (for the same-group 0.7 tier), at most COMPLETIONS_CIPS_MAX. Empty when no ranked major names a 6-digit program.
+ */
+export function completionCodesFor(majors6: readonly (readonly string[])[]): string[] {
+  const own = [...new Set(majors6.flat())];
+  if (!own.length) return [];
+  const siblings = [...new Set(own.map((c) => c.slice(0, 4)))].flatMap((g) => cip6InGroup(g).map((x) => x.code));
+  return [...new Set([...own, ...siblings])].slice(0, COMPLETIONS_CIPS_MAX);
+}
+
+/** Which asked codes a school reported, or null when it has no completions rows (unknown). */
+export function completionsOf(c: SchoolCompletions | undefined): Set<string> | null {
+  return c ? new Set(c.programs.keys()) : null;
+}
+
 export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteria: ListCriteria, candidates: readonly ListSchool[]): Promise<V2Load> {
   const { db, log } = deps;
   const ids = [...new Set(candidates.map((s) => s.collegeId))];
@@ -239,8 +262,11 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
   const prefsRead = soft(log, "preferences", db.from("student_list_preferences").select("home_state, answers").eq("student_id", studentId).maybeSingle(), null);
   const formRead = prefsRead.then((row) => parseFormAnswers((row as Row | null)?.answers));
   // The request's majors (the Build College Lists criteria) come first; without any, the form's ranked majors.
-  const rankedRead = formRead.then((form) => (criteria.majors.length ? majors : (form?.majors ?? []).slice(0, MAX_RANKED_MAJORS).map(majorToCips)));
-  const [privateRow, prefsRow, stats, programs, match, attributes, oddsParts] = await Promise.all([
+  const rankedTexts = formRead.then((form) => (criteria.majors.length ? criteria.majors : (form?.majors ?? [])).slice(0, MAX_RANKED_MAJORS));
+  const rankedRead = rankedTexts.then((texts) => (criteria.majors.length ? majors : texts.map(majorToCips)));
+  // The 6-digit programs each ranked major names (same texts, same order); [] for a group-level major.
+  const ranked6Read = rankedTexts.then((texts) => texts.map(majorToCip6s));
+  const [privateRow, prefsRow, stats, programs, match, attributes, oddsParts, completions] = await Promise.all([
     soft(log, "private_answers", db.from("student_list_private_answers").select("income_band, support_services").eq("student_id", studentId).maybeSingle(), null),
     prefsRead,
     Promise.all(
@@ -261,29 +287,20 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       ? formRead.then((form) => loadListMatchRun(deps, studentId, ids, { features: false, opportunityPick: "weighted", extraInterest: interestWithTracks(form, criteria.majors) }))
       : Promise.resolve(null),
     readAttributes(db, log, ids),
-    Promise.all(
-      chunks(ids, STATS_CHUNK).map((part) =>
-        soft(
-          log,
-          "cds_odds",
-          db
-            .from("college_feature_values")
-            .select("college_id, feature_key, source_type, source_year, raw")
-            .in("college_id", part)
-            .in("feature_key", [...CDS_ODDS_KEYS])
-            .in("source_type", ["cds", "ipeds", "scorecard"])
-            .limit(1000),
-          []
-        )
-      )
-    ),
+    loadCdsOddsOverrides(db, log, ids),
+    // Only when a ranked major names a 6-digit program: otherwise no call at all (the run is exactly as before).
+    ranked6Read.then((r6) => {
+      const codes = completionCodesFor(r6);
+      return ids.length && codes.length ? readCompletions(db, log, ids, codes) : new Map<string, SchoolCompletions>();
+    }),
   ]);
 
   const income = (privateRow as Row | null)?.income_band;
   const home = (prefsRow as Row | null)?.home_state;
-  const [form, ranked] = await Promise.all([formRead, rankedRead]);
+  const [form, ranked, ranked6] = await Promise.all([formRead, rankedRead, ranked6Read]);
   const student: V2Student = {
     majors: ranked,
+    ...(ranked6.some((c) => c.length) ? { majors6: ranked6 } : {}),
     incomeBand: typeof income === "string" ? income : null,
     homeState: typeof home === "string" && /^[A-Z]{2}$/.test(home) ? home : null,
     origin: criteria.origin ? { lat: criteria.origin.lat, lng: criteria.origin.lng } : null,
@@ -311,6 +328,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       programs: programsBy.get(s.collegeId)?.programs ?? new Map(),
       totalAwards: programsBy.get(s.collegeId)?.totalAwards ?? null,
       families: programsBy.get(s.collegeId)?.families ?? null,
+      ...(completions.size ? { completions: completionsOf(completions.get(s.collegeId)) } : {}),
       core: Object.fromEntries(Object.entries(attrs.get(s.collegeId) ?? {}).filter(([k]) => coreKeys.has(k))) as FeatureValues,
       features: attrs.get(s.collegeId) ?? {},
       studentFacultyRatio: num(st?.student_faculty_ratio),
@@ -347,9 +365,36 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       : {}),
     ...(applied.places.length ? { places: applied.places } : {}),
   };
-  const oddsRows: OddsRow[] = [];
-  for (const part of oddsParts as unknown[])
+  return { student, ctx, schools, match, prefs, criteria: applied.criteria, oddsOverrides: oddsParts };
+}
+
+/**
+ * Per school, the reviewed CDS odds inputs (lib/cds/cdsOdds.ts cdsOddsOverrides) for `ids`: the CDS rows of admit
+ * rate / SAT middle / GPA middle and the official rows' years they are compared with. Shared by loadListV2 and the
+ * "Add to my list" tag (routes/collegesV10.ts, lib/studentListFit.ts), so the tag on the board reads the same odds as
+ * the v2 list did. A failed read is soft: that chunk has no overrides (the official numbers are used). Never throws.
+ */
+export async function loadCdsOddsOverrides(db: Pick<SupabaseClient, "from">, log: Log, ids: readonly string[]): Promise<Map<string, SchoolOddsOverrides>> {
+  if (!ids.length) return new Map();
+  const parts = await Promise.all(
+    chunks([...ids], STATS_CHUNK).map((part) =>
+      soft(
+        log,
+        "cds_odds",
+        db
+          .from("college_feature_values")
+          .select("college_id, feature_key, source_type, source_year, raw")
+          .in("college_id", part)
+          .in("feature_key", [...CDS_ODDS_KEYS])
+          .in("source_type", ["cds", "ipeds", "scorecard"])
+          .limit(1000),
+        []
+      )
+    )
+  );
+  const rows: OddsRow[] = [];
+  for (const part of parts as unknown[])
     for (const r of (Array.isArray(part) ? part : []) as Row[])
-      oddsRows.push({ collegeId: String(r.college_id), featureKey: String(r.feature_key), sourceType: String(r.source_type), sourceYear: num(r.source_year), raw: num(r.raw) });
-  return { student, ctx, schools, match, prefs, criteria: applied.criteria, oddsOverrides: cdsOddsOverrides(oddsRows) };
+      rows.push({ collegeId: String(r.college_id), featureKey: String(r.feature_key), sourceType: String(r.source_type), sourceYear: num(r.source_year), raw: num(r.raw) });
+  return cdsOddsOverrides(rows);
 }

@@ -4,7 +4,7 @@
  * answer key. No HTTP, no model call, nothing written to the database.
  *
  *   npm run compare:lists -- --offline
- *       the 20 eval personas over the synthetic schools (no database at all): a demo
+ *       the 22 eval personas over the synthetic schools (no database at all): a demo
  *   npm run compare:lists -- --student <id> [--student <id> ...]
  *   npm run compare:lists -- --counselor <id> [--max 60]
  *       real students from the database SUPABASE_URL names: LOCAL only, unless --i-know-target=<host>

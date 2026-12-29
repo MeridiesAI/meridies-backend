@@ -1,7 +1,8 @@
 /**
  * List builder v2: each candidate school's 6-digit bachelor's programs (IPEDS Completions) in one call,
- * public.list_v2_completions (20261229400002), the 6-digit twin of list_v2_programs. Not called by the v2 build yet: a
- * later PR wires it in for 6-digit majors (spec "Majors": same 6-digit code 1.0, 4-digit group 0.7, family 0.4).
+ * public.list_v2_completions (20261229400002), the 6-digit twin of list_v2_programs. Called by lib/listV2Load.ts when a
+ * ranked major names a 6-digit program, for the 6-digit tiers (spec "Majors": same 6-digit code 1.0, 4-digit group 0.7,
+ * family 0.4; lib/listV2Score.ts majorMatchOf).
  *
  *   readCompletions(db, log, collegeIds, cip6s) -> Map<collegeId, { dataYear, totalAwards, programs: Map<cip6, ...> }>
  *

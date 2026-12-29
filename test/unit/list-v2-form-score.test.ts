@@ -175,41 +175,46 @@ test("plan, card path: learned weights reach the shown score, the logged score a
   assert.equal(planV2Scoring({ ...base, cardStated: null, learned: LEARNED({ greek_life: 0.2 }) }).version, SCORING_VERSION_V2);
 });
 
-test("plan, form path: a learned weight replaces only a parameter the form left unanswered (+learned)", () => {
+test("plan, form path: card-learned weights are ignored, even for a parameter the form left unanswered (no +learned)", () => {
   const prefs = prefsOf({ importance: { size: "somewhat" }, sizes: ["under_2k"] });
   assert.equal(prefs.stated.has("graduation"), false);
   const base = { student: student(), schools: gradSchools(), cardWeights: studentWeights([]), prefs, opportunities: new Map() };
   const plain = planV2Scoring({ ...base, learned: null });
   const plan = planV2Scoring({ ...base, learned: LEARNED({ graduation: 1, greek_life: 0.2 }) });
   assert.equal(plain.weights.graduation, 0.5, "unanswered: the review's default");
-  assert.equal(plan.weights.graduation, 1, "learned");
-  assert.deepEqual(plan.applied, ["graduation"], "a card-only key (greek_life) isn't a form parameter: ignored");
-  assert.equal(plan.loggedWeights.graduation, 1, "the logged weights carry it");
-  assert.equal(plan.version, `${SCORING_VERSION_V2_FORM}+learned`);
+  assert.equal(plan.weights.graduation, 0.5, "still the default: form runs never use learned weights");
+  assert.deepEqual(plan.weights, plain.weights);
+  assert.deepEqual(plan.loggedWeights, plain.loggedWeights, "the logged weights are unchanged too");
+  assert.deepEqual(plan.applied, []);
+  assert.equal(plan.version, SCORING_VERSION_V2_FORM, "no +learned on a form run");
   const p = plain.score(["a", "b"]);
   const l = plan.score(["a", "b"]);
-  assert.ok(p.get("b")!.matchScore! > p.get("a")!.matchScore!, "without learning the size answer wins");
-  assert.ok(l.get("a")!.matchScore! > l.get("b")!.matchScore!, "the learned graduation weight reaches the score");
-  assert.ok(plan.loggedMatch().get("a")!.matchScore! > plan.loggedMatch().get("b")!.matchScore!, "and the logged score");
+  assert.equal(l.get("a")!.matchScore, p.get("a")!.matchScore);
+  assert.equal(l.get("b")!.matchScore, p.get("b")!.matchScore);
+  assert.ok(l.get("b")!.matchScore! > l.get("a")!.matchScore!, "the size answer still wins");
 });
 
-test("plan, form path: a parameter the form answered is never replaced, at any importance, Don't care included", () => {
+test("plan, form path: answered parameters keep the student's weight whether or not learned weights exist", () => {
   for (const level of ["dont_care", "somewhat", "very", "dealbreaker"] as const) {
     const prefs = prefsOf({ importance: { graduation: level, size: "somewhat" }, sizes: ["under_2k"] });
-    assert.equal(prefs.stated.has("graduation"), true, level);
     const plan = planV2Scoring({ student: student(), schools: gradSchools(), cardWeights: studentWeights([]), prefs, opportunities: new Map(), learned: LEARNED({ graduation: 0.9 }) });
     assert.equal(plan.weights.graduation, prefs.params.graduation.weight, level);
     assert.deepEqual(plan.applied, [], level);
-    assert.equal(plan.version, SCORING_VERSION_V2_FORM, `${level}: nothing changed, no +learned`);
+    assert.equal(plan.version, SCORING_VERSION_V2_FORM, level);
   }
-  // A top priority is stated too (even with no importance answer), and so is a Don't-care follow-up.
-  const top = prefsOf({ importance: {}, topPriorities: ["graduation"] });
-  assert.equal(top.stated.has("graduation"), true);
-  assert.deepEqual(planV2Scoring({ student: student(), schools: gradSchools(), cardWeights: studentWeights([]), prefs: top, opportunities: new Map(), learned: LEARNED({ graduation: 0.9 }) }).applied, []);
-  assert.equal(prefsOf({ settings: ["big_city", "small_city", "suburb", "college_town", "rural"] }).stated.has("setting"), true);
 });
 
-test("plan, form path: major parameters stay 0 without a major; a private run is +learned+private, never learnable", () => {
+test("plan, card path vs form path: the same learned row changes the card run only", () => {
+  const learned = LEARNED({ graduation: 1 });
+  const cards = planV2Scoring({ student: student(), schools: gradSchools(), cardWeights: studentWeights([]), prefs: null, opportunities: new Map(), cardStated: new Set<string>(), learned });
+  const form = planV2Scoring({ student: student(), schools: gradSchools(), cardWeights: studentWeights([]), prefs: prefsOf({}), opportunities: new Map(), learned });
+  assert.equal(cards.version, `${SCORING_VERSION_V2}+learned`);
+  assert.deepEqual(cards.applied, ["graduation"]);
+  assert.equal(form.version, SCORING_VERSION_V2_FORM);
+  assert.deepEqual(form.applied, []);
+});
+
+test("plan, form path: major parameters stay 0 without a major; a private run is +private, never learnable", () => {
   const noMajor = planV2Scoring({ student: student(), schools: gradSchools(), cardWeights: studentWeights([]), prefs: prefsOf({}), opportunities: new Map(), learned: LEARNED({ career_outcomes: 0.7, program_quality: 0.7 }) });
   assert.equal(noMajor.weights.career_outcomes, 0);
   assert.equal(noMajor.weights.program_quality, 0);
@@ -222,6 +227,6 @@ test("plan, form path: major parameters stay 0 without a major; a private run is
     opportunities: new Map(),
     learned: LEARNED({ graduation: 0.7 }),
   });
-  assert.equal(priv.version, `${SCORING_VERSION_V2_FORM}+learned+private`);
+  assert.equal(priv.version, `${SCORING_VERSION_V2_FORM}+private`, "form runs never gain +learned");
   assert.equal(isLearnableScoringVersion(priv.version), false);
 });

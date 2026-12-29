@@ -3848,7 +3848,7 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 ## List builder v2: the 17 parameters (`20261229800001`, `20261229800002`)
 
 Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
-(2026-12-28 rows, all marked "proposed by builder, awaiting Elvin" until he confirms them). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
+(2026-12-28 rows, all confirmed by Elvin 2026-12-29). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
 
 - **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
   most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
@@ -3889,7 +3889,9 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   newest applied one, and two files may never share a version. Re-dated 2026-12-29 to `20261229800001`-`02` (after
   main's `20261229700001`); the waiting v2 data PRs (#275, #276, #277) are re-dated after this stack. Never `migration repair`.
 - **Learning (#273) is merged in** (2026-12-28): `planV2Scoring` is the ONE weights / scoring-version step and applies
-  the learned weights on both paths, student first (see the learning section below). Learning reads only `v2-cards-`
+  the learned weights on the CARD path only, student first (see the learning section below). **Form runs ignore them**
+  (decided by Elvin 2026-12-29): no `+learned` on a `v2-form-` version, and the route skips the learned-weights read for
+  a form run. Tests both ways in `test/unit/list-v2-form-score.test.ts`. Learning reads only `v2-cards-`
   rows: the two paths' weights are keyed differently (card features vs the 17 parameters) and e.g. `graduation` /
   `program_quality` are computed differently, so one regression over both would mix meanings. Learning from form runs
   (a separate fit on `v2-form-` rows) is a later step.
@@ -3953,8 +3955,8 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
 
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 
-- **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 72 synthetic
-  schools (`fixture.ts`) and 20 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
+- **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 74 synthetic
+  schools (`fixture.ts`) and 21 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
   relax order, scoring, quotas), with a table per persona, a v1 vs v2 top 10, and pass/fail checks per persona. It
   exits 1 only on a failed check not marked "expected fail". CI runs `npm run typecheck:evals` and `npm run eval:list`
   in the build job, and `test/unit/list-v2-evals.test.ts` runs it in `npm test` plus one mutation test per main check.
@@ -3974,7 +3976,7 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production. The raw
   `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
   Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
-- The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
+- The evals' rows in the spec's decision table were confirmed by Elvin 2026-12-29.
 
 ## List builder v2: blind old-vs-new comparison sheet (`scripts/compare/`, `npm run compare:lists`)
 
@@ -3998,7 +4000,7 @@ database (no impression or learning row), no HTTP and no model call.
   support picks are read only inside `loadListV2` / `planV2Scoring`, as in the route, and never leave them. Tests:
   `test/unit/list-compare.test.ts` (blinding and key, leaky objects, every offline persona's income range and support
   picks absent from all four files, escaping, the target guard, arguments).
-- **Offline** (`--offline`, `offline.ts`): the 20 eval personas over the 72 synthetic schools through
+- **Offline** (`--offline`, `offline.ts`): the 22 eval personas over the 75 synthetic schools through
   `evals/list/pipeline.ts` (the evals' own v1/v2 runs). No database, no `.env` read (placeholders are set before any
   import). For demos and the unit tests.
 - **Database** (`--student <id>` repeated, or `--counselor <id> [--max 60]` for `profiles.counselor_id` students;
@@ -4033,9 +4035,8 @@ database (no impression or learning row), no HTTP and no model call.
 
 ## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
 
-Data and a reader only: **nothing in the v2 build reads it yet** (v2 still matches 4-digit groups from
-`college_fields_of_study`). A later PR moves majors to the spec's 6-digit levels (same 6-digit code 1.0, same 4-digit
-group 0.7, same 2-digit family 0.4) using what is below.
+Data and a reader. **The v2 build reads it for 6-digit majors** (next section: same 6-digit code 1.0, same 4-digit group
+0.7, same 2-digit family 0.4); the Majors dealbreaker still matches 4-digit groups from `college_fields_of_study`.
 
 - **Table** `college_completions` (`20261229400001`): one row per (college, `cip6`, `data_year`); `cip6` is the NCES code
   without the dot (`110701`, like `college_fields_of_study`'s `1107`); `awards` = first-major bachelor's degrees
@@ -4065,6 +4066,49 @@ group 0.7, same 2-digit family 0.4) using what is below.
   in timestamp order (applied: `20261229400001`-`02` this, `20261229500001` learning #273; re-dated 2026-12-29: official
   data #275 `20261229820001`, crawl #276 `…830001`, CDS #277 `…840001`). If a later one has already been applied, rename the waiting files to a timestamp after it before
   merging (only comments and docs mention them; update those too). Never `migration repair`.
+
+## List builder v2: 6-digit majors matching (no migration; `lib/cipMatch.ts` `majorToCip6s`, `lib/listV2Score.ts` `majorMatchOf`)
+
+Spec "Majors" table (same 6-digit code 1.0, same 4-digit group 0.7, same 2-digit family 0.4), on the IPEDS completions
+above. **Still only for v2 students; and soft: before completions are loaded, or for a major that names no specific
+program, every run is exactly what it was** (the evals prove it per persona, `majors-6digit-absent-no-change`).
+
+- **Student side** (`majorToCip6s(text)`): 6-digit codes only when the text names a program: a 6-digit code
+  (`26.1302`), a program's exact CIP 2020 title (`cip6Titles.ts`: "Marine Biology and Biological Oceanography",
+  "Computer Science", "Ecology"), or a short nickname in `NICKNAMES6` (CS, marine biology, SWE, Mech E, EE, BME,
+  neuroscience). Group-level names ("Biology", "Economics": their 6-digit titles end ", General"), broad majors and
+  tracks give none, and so does **a several-program group's own title even when one program shares it word for word**
+  (21 groups: "Journalism" 09.04/09.0401, "Philosophy", "Religion/Religious Studies", "Public Relations, Advertising,
+  and Applied Communication", "Social Work", "Architecture", "Chemical Engineering"... `multiProgramGroupTitles`):
+  search offers that name for the whole group, so it stays 4-digit. A one-program group ("Computer Science" = 11.07,
+  only 11.0701) may carry its code (same credit either way). Every code must sit inside one of `majorToCips(text)`'s groups, **and every one of those groups needs
+  a named program** (else none: "Psychology/Neuroscience" stays 4-digit, so Psychology never drops to 0.7). A new
+  nickname must name a program in each group its 4-digit entry covers (unit test).
+- **`V2Student.majors6`** (parallel to `majors`, per ranked major; absent when no major names a program) and
+  **`V2School.completions`** (the asked codes the school reported; null = the school has no completions rows; absent =
+  no call made). `majorMatchOf`, per ranked major: with 6-digit codes AND the school's completions known, exact code
+  1.0, same group (a `college_fields_of_study` row, or another completions code of the group) 0.7, family 0.4; otherwise
+  the 4-digit credit as before (group 1.0, family 0.4). Times the rank weight, best of three. It feeds `major_match`
+  (form path) and `program_availability` (card path). A school without `college_fields_of_study` data stays unknown
+  (null) even with completions.
+- **Load** (`lib/listV2Load.ts`): ONE `list_v2_completions` call (`readCompletions`) only when a ranked major names a
+  program, for `completionCodesFor(majors6)`: the student's own codes first, then the other programs of their groups
+  (for the 0.7 tier), at most 50. No 6-digit major = no call. Missing function / error = every school unknown (logged
+  by code).
+- **Unchanged on purpose:** the Majors dealbreaker (4-digit, `lib/listV2.ts`), program quality and career outcomes (still
+  `college_fields_of_study` degree share and earnings), the scoring versions (`v2-cards-` / `v2-form-`: the logged
+  `program_availability` / `major_match` values carry the tier).
+- **Major search** (`GET /colleges/majors/search`): each `major` result whose label names one program carries `cip6`;
+  specific 6-digit programs (their own title, `cips` = their group, `cip6`) follow every group result, catch-all
+  "..., Other" programs left out, and so are programs whose title `majorToCips` can't read back into their own group
+  (23 titles, e.g. "Forensic Science and Technology", "Viticulture and Enology": they would be stored as no major).
+  Every result has `cips.length > 0` (unit test). The form stores the label; the loader reads it back through the same functions.
+- **Evals:** fixture schools may carry `completions` (6-digit code -> awards); edge schools Timberline (26.1302),
+  Saltmarsh (ecology only: 0.7), Kelpshore (biology family only: 0.4); persona `marine-bio-6digit`; checks
+  `majors-6digit-tiers` and `majors-6digit-absent-no-change`. The pipeline mirrors the loader (`toV2School(s, cips,
+  codes6)`; `runV2` options `stripCompletions`, `noCip6`).
+- Tests: `test/unit/list-v2-majors6.test.ts`, `list-v2-load.test.ts` (the completions call), `list-v2-evals.test.ts`.
+- Decisions: spec decision table, "6-digit majors" rows (proposed by builder 2026-12-29, awaiting Elvin).
 
 ## List builder v2: learning (`20261229500001`; `lib/listLearnedWeights.ts`, `scripts/learn/list-weights.ts`)
 
@@ -4111,13 +4155,13 @@ in phase 2. v1 never reads any of it.
     defaults = `v2Weights(studentWeights([]))`. Card ratings are centred on the student's average, so a rated card can
     land exactly on the default (all cards rated the same, a card at the average, cards that cancel). Do not go back to
     "equals the default" as the test. `cardStated` null (nothing read) applies nothing.
-  - Form path: `stated` = `ListPreferences.stated` (every parameter the form answered at ANY importance, "Don't care"
-    included, plus a follow-up that made one Don't care and every top priority), defaults = `formDefaultWeights`
-    (universal 0.5, taste 0, major parameters 0 without a mapped major). Only keys both sides share can move
-    (`graduation`, `career_outcomes`, `program_quality` today).
+  - Form path: **never** (decided by Elvin 2026-12-29). The weights are fitted on card runs, and card features mean
+    something else than the 17 parameters (`graduation` etc. are computed differently), so a form run is scored on its
+    answers and the review defaults alone; `planV2Scoring` ignores `learned` when `prefs` is set and the route doesn't
+    read the learned row for a form run. A form version is never `+learned`.
   - A universal default of 0 (major parameters without a major) stays 0. Learned weights reach the full score, the
-    logged score and the logged weights. When anything changed, the version gains `+learned` (`v2-cards-2026-12+learned`,
-    `v2-form-2026-12+learned`), and `+private` stays last, still unlearnable.
+    logged score and the logged weights. When anything changed, the version gains `+learned` (`v2-cards-2026-12+learned`),
+    and `+private` stays last, still unlearnable.
 - **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.
@@ -4131,7 +4175,7 @@ unchanged, but **v1's scores change once the import runs** (review of #277): `sm
 `LIST_MATCH_ENABLED=true`) already reads `college_feature_values`, where `cds` is official (tier 4) and beats `scraped`
 whatever the year, and a practice's counselor note too. So for each imported college v1's match score and its logged
 `scoring.attributes` (which feed learning) move from the scraped AI judgement to the fixed CDS anchors. This is the
-spec's intent ("official > scraped" for everyone); tell Elvin before the first production import.
+spec's intent ("official > scraped" for everyone); **confirmed by Elvin 2026-12-29: CDS data improves v1 too**.
 
 - **Table** `college_cds` (`20261229840001`): one number per (college, CDS fall, field), with unitid, section, method
   (`xlsx` | `pdf-ai` | `manual`), the quote it came from and the https source. Any signed-in user reads it; only the
@@ -4171,6 +4215,16 @@ spec's intent ("official > scraped" for everyone); tell Elvin before the first p
   `--dry-run` (plus `--confirm-remote` for production, a person's step after `20261229840001` is applied).
 - Tests: `test/unit/cds.test.ts` (fixture text `test/fixtures/cds/example-cds.txt`, a built xlsx, a stubbed model),
   `test/integration/college-cds.test.mjs`.
+- **"Add to my list" tag** (2026-12-29, decided by Elvin): for a v2 student, `POST /colleges/list-builder/add` reads
+  the same overrides (`loadCdsOddsOverrides` in `lib/listV2Load.ts`, shared with `loadListV2`, on the student's own
+  client) and hands them, with `v2: true`, to `stampFits` (`lib/studentListFit.ts`), which applies them with
+  `applyCdsOdds` and then bands the school with v2's own `oddsV2` + `fitV2` (`lib/listV2Odds.ts`, exactly what
+  `buildListV2` does, with scores), so the stored tag matches the band the v2 list showed. v1's `studentOdds` +
+  `fitFor` would split from the list even with no CDS row (v2: odds ratio capped at 90, reach under 25% admitted; v1:
+  reach under 15%), so never use them for a v2 student (using v2's rules: proposed by builder 2026-12-29, awaiting
+  Elvin). Without `v2` the overrides are ignored. v1 students: no read, no overrides, v1's rules, unchanged.
+  Tests compare the tag with `buildListV2`'s own band (`test/unit/student-list-fit.test.ts`).
+  The evals mirror the route's `applyCdsOdds` step (`evals/list/pipeline.ts`, fixture `cds`, check `cds-odds`).
 
 ## List builder v2: crawl v2 (phase 5; `20261229830001`)
 
@@ -4298,6 +4352,24 @@ coordinates. **Added here**, into `college_feature_values` (rules `lib/ingest/of
   refused by the CHECK (clery works). Tests: `test/unit/official-features.test.ts` (fixtures
   `test/fixtures/clery-oncampus-sample.csv`, `eada-sample.zip`, `eada-instlevel-sample.xlsx`, `ourairports-sample.csv`;
   synthetic unitids in the 900000 range).
+
+## List builder v2: fixes bundle (2026-12-29, `feat/list-v2-b3-fixes`, no migration)
+
+Elvin accepted these on 2026-12-29; spec decision-table rows "Learned weights on form runs", "\"Add to my list\" tag and
+CDS odds", "Evals and CDS odds", "`listMatchV2` on `GET /auth/me`". **v1 users see no change.**
+- **Form runs ignore card-learned weights** (`lib/listV2Plan.ts` planV2Scoring): see the 17-parameters and learning
+  sections above.
+- **The "Add to my list" tag uses v2's odds, bands and CDS odds** for v2 students: see the Common Data Set section above.
+- **`listMatchV2` on `GET /auth/me`** (`lib/listMatchLoad.ts` listMatchV2ForUser, service client): true only when
+  `LIST_MATCH_ENABLED` is on AND the relevant counselor has `list_match_v2` AND is approved. A student reads their own
+  (primary, `profiles.counselor_id`) counselor's switch, exactly what their lists use (`listMatchV2For`); a counselor
+  reads their own; a parent (or anyone else) false. False on any read error or while the column is missing (shared
+  5-minute pause with `listMatchV2For`); `/auth/me` never fails on it. Only GET `/auth/me` carries it (PATCH and the
+  other user answers don't: the field is optional on `MeridiesUser`, like `avatarEditable`). The app should treat a
+  missing field as false. Choice for a counselor and a parent: proposed by builder 2026-12-29, awaiting Elvin.
+  Tests: `test/unit/list-match-flag.test.ts`; `test/integration/list-v2-labels.test.mjs` (v2 and v1 pairs).
+- **Recorded decisions** (confirmed by Elvin 2026-12-29): CDS data improves v1 too (yes); crawl v2 data stays hidden
+  from v1; major-name corrections keep applying immediately, with undo (`revert_major_alias`).
 
 ## Anthropic / AI rules
 
@@ -6532,6 +6604,20 @@ coherent step that builds on its own (a migration with its route, one screen,
 one fix). A PR the size of the v10 sync (around 20k lines) carries at least 25
 to 40 commits, never one. Squash merge still gives `main` one commit; the steps
 are for whoever reviews the PR.
+
+### Before merging: `npm run merge-check -- <PR number>`
+
+Several people, each with their own Claude, merge into `main`, and `main` deploys. The Claudes can't talk to each other;
+they meet through GitHub.
+
+- **Before starting:** `git fetch origin`, branch from `origin/main`, and look at `gh pr list` for open work on the same
+  files. If there is some, say so before building.
+- **The check** (`scripts/merge-check.mjs`) refuses a PR that isn't built on the latest `main`, isn't green (both CI jobs), or has a migration numbered the same as, or before, one already on `main`. It also lists other recent open PRs that touch the same files: tell the user about those first.
+- **A Claude Code hook** (`.claude/settings.json`) runs it on every `gh pr merge` and stops pushes straight to `main`.
+  Never work around it. Merging on github.com skips the hook, so run the check by hand first.
+- **Conflicts:** keep everyone's changes. If two really disagree, ask; never drop someone else's work.
+- The script is the same file in `meridies-match`, `meridies-app`, `meridies-backend`, `meridies-landing` and `meridies-demo`. Change it in
+  `meridies-match`, where its tests are, then copy it. It names each repo's CI jobs: renaming a job means updating it.
 
 ## Signed platform terms (20261207000001)
 

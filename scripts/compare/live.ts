@@ -94,7 +94,7 @@ async function oneStudent(svc: SupabaseClient, request: FastifyRequest, studentI
   const v2Deps = { ...deps, crawlV2: true };
   const load = await loadListV2(v2Deps, studentId, criteria, v2Candidates);
   const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
-  const learned = await loadLearnedWeights(svc, studentId, log);
+  const learned = load.prefs ? null : await loadLearnedWeights(svc, studentId, log);
   const plan = planV2Scoring({
     student: load.student,
     schools: load.schools,
