@@ -66,6 +66,13 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Per-counselor learning threshold | 50 choices |
 | Embedding model | Keep gte-small until the personas say otherwise |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
+| CDS: anchors for 0-1 values | Fixed anchors, not percentiles across colleges: Greek life = mean of fraternity and sorority % / 40 (capped at 1), merit award / $40,000, class size = share of I-3 sections under 20, housing = undergrads in college housing / 100 (phase 4, `CDS_ANCHORS`) |
+| CDS: `financial_aid` | Equal-weight mean of whichever of % need met, merit share and merit award / anchor are printed |
+| CDS: GPA mid | C12 average GPA (a CDS has no GPA 25th/75th); value = GPA / 5 for the feature row, raw GPA for odds |
+| CDS: when it feeds the odds | Admit rate, SAT mid and GPA mid from the CDS replace the official ones only when the CDS fall is newer than the official row's year (2023 when the row has none, `OFFICIAL_ODDS_FALL`), or when the official value is missing |
+| CDS: which year derives features | Only each college's newest imported year; an older import never replaces a newer year's `cds` rows |
+| CDS: AI budget | The PDF read reuses the existing "college-features" job/module and budget (Haiku), so no ai_runs constraint change |
+| CDS: review | Every field of every college is a review row (pending / ok / drop / missing); the import refuses a file with any pending row. Ambiguous two-column Excel rows are left for the reviewer, never guessed |
 
 ### Build order (replaces the original order)
 
