@@ -110,6 +110,11 @@ export const INCOME_BAND_KEYS: Readonly<Record<string, string>> = {
 export type V2Student = {
   /** CIP groups per ranked major (up to 3), each possibly empty when that major mapped to nothing. */
   majors: string[][];
+  /**
+   * Per ranked major (same order as `majors`), the 6-digit programs it names (lib/cipMatch.ts majorToCip6s), each
+   * inside one of that major's groups; empty or absent = a group-level major, matched at 4 digits as before.
+   */
+  majors6?: string[][];
   incomeBand: string | null;
   homeState: string | null;
   /** Where the student lives (the request's origin), for the distance-from-home attribute; absent = unknown. */
@@ -136,6 +141,12 @@ export type V2School = {
    * for the 0.4 family credit. Absent or null = not known (before the migration): no family credit.
    */
   families?: ReadonlySet<string> | null;
+  /**
+   * The 6-digit codes the school reported bachelor's completions for (IPEDS, list_v2_completions, newest year), among
+   * the ones asked for: the student's 6-digit programs and the other programs of their groups. Absent or null = no
+   * completions data for this school (or none asked): the 4-digit match decides, exactly as before.
+   */
+  completions?: ReadonlySet<string> | null;
   core: FeatureValues;
   /** The 17-parameter path: every attribute feature value (lib/listV2Params.ts PARAM_FEATURE_KEYS), per-source winner. */
   features?: Readonly<Record<string, number>>;
@@ -225,9 +236,14 @@ function totalAwardsOf(s: V2School): number {
 }
 
 /**
- * Program availability (spec "Majors", review: 4-digit start): per ranked major, 1.0 when the school offers the same
- * 4-digit CIP group, 0.4 when it offers only the same 2-digit family (needs `families`), else 0; times the major's rank
- * weight (#1 1.0, #2 0.7, #3 0.4), the best of the three. Null without a mapped major or without program data.
+ * Program availability (spec "Majors"): per ranked major, 1.0 when the school offers the same 4-digit CIP group, 0.4
+ * when it offers only the same 2-digit family (needs `families`), else 0; times the major's rank weight (#1 1.0, #2
+ * 0.7, #3 0.4), the best of the three. Null without a mapped major or without program data (college_fields_of_study).
+ *
+ * 6-digit tiers: when that major names 6-digit programs (`majors6`) AND the school has completions data
+ * (`completions`), the same 6-digit code earns 1.0, the same group only (a 4-digit row, or another completions code of
+ * the group) 0.7, the family 0.4. Otherwise the 4-digit credit above, so before completions are loaded nothing changes.
+ * A broad major (2-digit family) is never 6-digit. The Majors dealbreaker stays 4-digit (lib/listV2.ts).
  */
 export function majorMatchOf(student: V2Student, s: V2School): number | null {
   if (!student.majors.some((m) => m.length)) return null;
@@ -235,9 +251,15 @@ export function majorMatchOf(student: V2Student, s: V2School): number | null {
   let best = 0;
   student.majors.slice(0, MAJOR_RANK_WEIGHT.length).forEach((cips, i) => {
     if (!cips.length) return;
+    const six = (student.majors6?.[i] ?? []).filter((c) => c.length === 6);
+    const done = s.completions ?? null;
+    const sixDigit = six.length > 0 && done !== null;
     let credit = 0;
     // A broad major (2-digit family) is fully met by any program of the family.
-    if (cips.some((c) => (c.length === 2 ? rowsFor(s, c).length > 0 || !!s.families?.has(c) : s.programs.has(c)))) credit = CIP_CREDIT.group;
+    const hasGroup = (c: string) =>
+      c.length === 2 ? rowsFor(s, c).length > 0 || !!s.families?.has(c) : s.programs.has(c) || (sixDigit && [...done!].some((d) => d.startsWith(c)));
+    if (sixDigit && six.some((c) => done!.has(c))) credit = CIP_CREDIT.cip6;
+    else if (cips.some(hasGroup)) credit = sixDigit ? CIP_CREDIT.group6 : CIP_CREDIT.group;
     else if (s.families && cips.some((c) => s.families!.has(c.slice(0, 2)))) credit = CIP_CREDIT.family;
     best = Math.max(best, MAJOR_RANK_WEIGHT[i]! * credit);
   });

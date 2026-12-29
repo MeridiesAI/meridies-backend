@@ -3955,8 +3955,8 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
 
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 
-- **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 72 synthetic
-  schools (`fixture.ts`) and 20 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
+- **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 74 synthetic
+  schools (`fixture.ts`) and 21 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
   relax order, scoring, quotas), with a table per persona, a v1 vs v2 top 10, and pass/fail checks per persona. It
   exits 1 only on a failed check not marked "expected fail". CI runs `npm run typecheck:evals` and `npm run eval:list`
   in the build job, and `test/unit/list-v2-evals.test.ts` runs it in `npm test` plus one mutation test per main check.
@@ -3980,9 +3980,8 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
 
 ## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
 
-Data and a reader only: **nothing in the v2 build reads it yet** (v2 still matches 4-digit groups from
-`college_fields_of_study`). A later PR moves majors to the spec's 6-digit levels (same 6-digit code 1.0, same 4-digit
-group 0.7, same 2-digit family 0.4) using what is below.
+Data and a reader. **The v2 build reads it for 6-digit majors** (next section: same 6-digit code 1.0, same 4-digit group
+0.7, same 2-digit family 0.4); the Majors dealbreaker still matches 4-digit groups from `college_fields_of_study`.
 
 - **Table** `college_completions` (`20261229400001`): one row per (college, `cip6`, `data_year`); `cip6` is the NCES code
   without the dot (`110701`, like `college_fields_of_study`'s `1107`); `awards` = first-major bachelor's degrees
@@ -4012,6 +4011,49 @@ group 0.7, same 2-digit family 0.4) using what is below.
   in timestamp order (applied: `20261229400001`-`02` this, `20261229500001` learning #273; re-dated 2026-12-29: official
   data #275 `20261229820001`, crawl #276 `…830001`, CDS #277 `…840001`). If a later one has already been applied, rename the waiting files to a timestamp after it before
   merging (only comments and docs mention them; update those too). Never `migration repair`.
+
+## List builder v2: 6-digit majors matching (no migration; `lib/cipMatch.ts` `majorToCip6s`, `lib/listV2Score.ts` `majorMatchOf`)
+
+Spec "Majors" table (same 6-digit code 1.0, same 4-digit group 0.7, same 2-digit family 0.4), on the IPEDS completions
+above. **Still only for v2 students; and soft: before completions are loaded, or for a major that names no specific
+program, every run is exactly what it was** (the evals prove it per persona, `majors-6digit-absent-no-change`).
+
+- **Student side** (`majorToCip6s(text)`): 6-digit codes only when the text names a program: a 6-digit code
+  (`26.1302`), a program's exact CIP 2020 title (`cip6Titles.ts`: "Marine Biology and Biological Oceanography",
+  "Computer Science", "Ecology"), or a short nickname in `NICKNAMES6` (CS, marine biology, SWE, Mech E, EE, BME,
+  neuroscience). Group-level names ("Biology", "Economics": their 6-digit titles end ", General"), broad majors and
+  tracks give none, and so does **a several-program group's own title even when one program shares it word for word**
+  (21 groups: "Journalism" 09.04/09.0401, "Philosophy", "Religion/Religious Studies", "Public Relations, Advertising,
+  and Applied Communication", "Social Work", "Architecture", "Chemical Engineering"... `multiProgramGroupTitles`):
+  search offers that name for the whole group, so it stays 4-digit. A one-program group ("Computer Science" = 11.07,
+  only 11.0701) may carry its code (same credit either way). Every code must sit inside one of `majorToCips(text)`'s groups, **and every one of those groups needs
+  a named program** (else none: "Psychology/Neuroscience" stays 4-digit, so Psychology never drops to 0.7). A new
+  nickname must name a program in each group its 4-digit entry covers (unit test).
+- **`V2Student.majors6`** (parallel to `majors`, per ranked major; absent when no major names a program) and
+  **`V2School.completions`** (the asked codes the school reported; null = the school has no completions rows; absent =
+  no call made). `majorMatchOf`, per ranked major: with 6-digit codes AND the school's completions known, exact code
+  1.0, same group (a `college_fields_of_study` row, or another completions code of the group) 0.7, family 0.4; otherwise
+  the 4-digit credit as before (group 1.0, family 0.4). Times the rank weight, best of three. It feeds `major_match`
+  (form path) and `program_availability` (card path). A school without `college_fields_of_study` data stays unknown
+  (null) even with completions.
+- **Load** (`lib/listV2Load.ts`): ONE `list_v2_completions` call (`readCompletions`) only when a ranked major names a
+  program, for `completionCodesFor(majors6)`: the student's own codes first, then the other programs of their groups
+  (for the 0.7 tier), at most 50. No 6-digit major = no call. Missing function / error = every school unknown (logged
+  by code).
+- **Unchanged on purpose:** the Majors dealbreaker (4-digit, `lib/listV2.ts`), program quality and career outcomes (still
+  `college_fields_of_study` degree share and earnings), the scoring versions (`v2-cards-` / `v2-form-`: the logged
+  `program_availability` / `major_match` values carry the tier).
+- **Major search** (`GET /colleges/majors/search`): each `major` result whose label names one program carries `cip6`;
+  specific 6-digit programs (their own title, `cips` = their group, `cip6`) follow every group result, catch-all
+  "..., Other" programs left out, and so are programs whose title `majorToCips` can't read back into their own group
+  (23 titles, e.g. "Forensic Science and Technology", "Viticulture and Enology": they would be stored as no major).
+  Every result has `cips.length > 0` (unit test). The form stores the label; the loader reads it back through the same functions.
+- **Evals:** fixture schools may carry `completions` (6-digit code -> awards); edge schools Timberline (26.1302),
+  Saltmarsh (ecology only: 0.7), Kelpshore (biology family only: 0.4); persona `marine-bio-6digit`; checks
+  `majors-6digit-tiers` and `majors-6digit-absent-no-change`. The pipeline mirrors the loader (`toV2School(s, cips,
+  codes6)`; `runV2` options `stripCompletions`, `noCip6`).
+- Tests: `test/unit/list-v2-majors6.test.ts`, `list-v2-load.test.ts` (the completions call), `list-v2-evals.test.ts`.
+- Decisions: spec decision table, "6-digit majors" rows (proposed by builder 2026-12-29, awaiting Elvin).
 
 ## List builder v2: learning (`20261229500001`; `lib/listLearnedWeights.ts`, `scripts/learn/list-weights.ts`)
 
@@ -6507,6 +6549,20 @@ coherent step that builds on its own (a migration with its route, one screen,
 one fix). A PR the size of the v10 sync (around 20k lines) carries at least 25
 to 40 commits, never one. Squash merge still gives `main` one commit; the steps
 are for whoever reviews the PR.
+
+### Before merging: `npm run merge-check -- <PR number>`
+
+Several people, each with their own Claude, merge into `main`, and `main` deploys. The Claudes can't talk to each other;
+they meet through GitHub.
+
+- **Before starting:** `git fetch origin`, branch from `origin/main`, and look at `gh pr list` for open work on the same
+  files. If there is some, say so before building.
+- **The check** (`scripts/merge-check.mjs`) refuses a PR that isn't built on the latest `main`, isn't green (both CI jobs), or has a migration numbered the same as, or before, one already on `main`. It also lists other recent open PRs that touch the same files: tell the user about those first.
+- **A Claude Code hook** (`.claude/settings.json`) runs it on every `gh pr merge` and stops pushes straight to `main`.
+  Never work around it. Merging on github.com skips the hook, so run the check by hand first.
+- **Conflicts:** keep everyone's changes. If two really disagree, ask; never drop someone else's work.
+- The script is the same file in `meridies-match`, `meridies-app`, `meridies-backend`, `meridies-landing` and `meridies-demo`. Change it in
+  `meridies-match`, where its tests are, then copy it. It names each repo's CI jobs: renaming a job means updating it.
 
 ## Signed platform terms (20261207000001)
 

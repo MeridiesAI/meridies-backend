@@ -5,6 +5,8 @@
  *   majorToCips("CS") -> ["1107"]; ("Marine Biology") -> ["2613"]; ("pre-med") -> a track: related majors;
  *   ("Engineering") -> ["14"], a broad major: the whole 2-digit family
  *   majorCredit(["1107"], schoolCodes): same 4-digit group 1.0, same 2-digit family 0.4, else 0
+ *   majorToCip6s("Marine Biology") -> ["261302"]: the 6-digit program a major names, for the 6-digit tiers (none for
+ *   "Biology", "Engineering", "pre-med": those stay at 4 digits)
  *
  * Order: nicknames (synonyms the form search needs: CS, bio, poli sci...), tracks (pre-med, pre-law: not majors; they
  * map to the majors students take for them), broad majors (a family's name: the 2-digit family), then a code, an exact
@@ -13,6 +15,8 @@
  */
 
 import { CIP_GROUPS } from "./cipCodes.js";
+import { isKnownCip6, normalizeCip6 } from "./cip6.js";
+import { CIP6_TITLES } from "./cip6Titles.js";
 
 export const norm = (s: string) =>
   s
@@ -287,7 +291,12 @@ function oneMajorToCips(text: string): string[] {
   return best && best.score >= MIN_OVERLAP ? [best.code] : [];
 }
 
-export const MAJOR_CREDIT = { group: 1.0, family: 0.4 } as const;
+/**
+ * CIP credits. Without 6-digit data (the student's major names no specific program, or the school has no completions
+ * rows): same 4-digit group 1.0, same family 0.4, as before. With both (spec "Majors"): same 6-digit code `cip6` 1.0,
+ * same group only `group6` 0.7, same family 0.4.
+ */
+export const MAJOR_CREDIT = { group: 1.0, family: 0.4, cip6: 1.0, group6: 0.7 } as const;
 
 /**
  * Whether a school's codes cover one student code: a 4-digit group needs that group; a 2-digit family (a broad major)
@@ -318,3 +327,93 @@ export function majorCredit(studentCips: readonly string[], schoolCips: Readonly
  * its family (a dealbreaker passes only then).
  */
 export const offersGroup = (studentCips: readonly string[], schoolCips: ReadonlySet<string>) => studentCips.some((c) => covers(schoolCips, c));
+
+/**
+ * Nicknames that name one specific 6-digit program (list builder v2, 6-digit majors). Each code's 4-digit group must be
+ * one `majorToCips` gives for the same text (a unit test checks it). Most 6-digit codes come from an exact program
+ * title instead (see `majorToCip6s`); this list is only for short names that aren't titles.
+ */
+const NICKNAMES6: Readonly<Record<string, readonly string[]>> = {
+  cs: ["110701"],
+  "comp sci": ["110701"],
+  compsci: ["110701"],
+  "marine biology": ["261302"],
+  // Both programs the 4-digit nickname covers (26.15 and 42.27), so neither group drops to 0.7.
+  neuroscience: ["261501", "422706"],
+  swe: ["140903"],
+  "software engineering": ["140903"],
+  mech: ["141901"],
+  "mech e": ["141901"],
+  ee: ["141001"],
+  "electrical engineering": ["141001"],
+  bme: ["140501"],
+  "biomedical engineering": ["140501"],
+};
+
+let cip6ByTitle: Map<string, string[]> | null = null;
+function cip6Titles(): Map<string, string[]> {
+  if (!cip6ByTitle) {
+    cip6ByTitle = new Map();
+    for (const [code, title] of CIP6_TITLES) {
+      const n = norm(title);
+      cip6ByTitle.set(n, [...(cip6ByTitle.get(n) ?? []), code]);
+    }
+  }
+  return cip6ByTitle;
+}
+
+let multiGroupTitles: Set<string> | null = null;
+/**
+ * Normalized titles of 4-digit groups holding more than one 6-digit program, with and without CIP's ", General". In 21
+ * such groups the group's title is word-for-word one program's title too ("Journalism" is 09.04 and 09.0401): that name
+ * is what search offers for the whole group, so it must stay at 4 digits or the group's other programs drop to 0.7.
+ */
+function multiProgramGroupTitles(): Set<string> {
+  if (!multiGroupTitles) {
+    const programs = new Map<string, number>();
+    for (const [code] of CIP6_TITLES) programs.set(code.slice(0, 4), (programs.get(code.slice(0, 4)) ?? 0) + 1);
+    multiGroupTitles = new Set();
+    for (const [code, title] of CIP_GROUPS) {
+      if ((programs.get(code) ?? 0) < 2) continue;
+      multiGroupTitles.add(norm(title));
+      multiGroupTitles.add(norm(title.replace(/,\s*General$/i, "")));
+    }
+  }
+  return multiGroupTitles;
+}
+
+function oneMajorToCip6s(text: string): string[] {
+  const n = norm(text);
+  if (!n) return [];
+  const nick = NICKNAMES6[n];
+  if (nick) return [...nick];
+  const code = normalizeCip6(text);
+  if (code) return isKnownCip6(code) ? [code] : [];
+  if (multiProgramGroupTitles().has(n)) return [];
+  return [...(cip6Titles().get(n) ?? [])];
+}
+
+/**
+ * The 6-digit programs a typed major names, when it names a specific one: a 6-digit code ("26.1302"), a program's exact
+ * CIP 2020 title ("Marine Biology and Biological Oceanography", "Computer Science"), or a nickname above. Empty for a
+ * group-level or broad name ("Biology", "Economics", "Engineering"), including a several-program group's own title even
+ * when a program shares it ("Journalism", "Philosophy"), a track or unknown text: those keep the 4-digit
+ * match exactly as before. Only codes inside one of `majorToCips(text)`'s groups are kept, so the 6-digit level only
+ * ever refines the 4-digit one (spec "Majors": same 6-digit 1.0, same group 0.7, same family 0.4), and only when every
+ * one of those groups has a named program (else [] : a group meant whole must not drop to 0.7).
+ */
+export function majorToCip6s(text: string): string[] {
+  const groups = majorToCips(text);
+  if (!groups.length || groups.some(isFamily) || trackOf(text) || multiProgramGroupTitles().has(norm(text))) return [];
+  let codes = oneMajorToCip6s(text);
+  if (!codes.length && text.includes("/") && !oneMajorToCips(text).length) {
+    // "A/B": 6-digit only when EVERY part names a program; a group-level part ("Psychology") keeps the whole major at 4
+    // digits, or that part's own group would drop to 0.7.
+    const parts = text.split("/").map(oneMajorToCip6s);
+    codes = parts.every((p) => p.length) ? parts.flat() : [];
+  }
+  const kept = [...new Set(codes)].filter((c) => groups.includes(c.slice(0, 4)));
+  // Every group the major maps to needs one of its programs named; otherwise a group the student meant whole would
+  // drop from 1.0 to 0.7, so the major stays at 4 digits.
+  return groups.every((g) => kept.some((c) => c.startsWith(g))) ? kept : [];
+}

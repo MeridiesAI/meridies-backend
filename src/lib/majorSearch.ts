@@ -6,13 +6,16 @@
  *   searchMajors("cs")       -> Computer Science (group 1107), via the nickname
  *   searchMajors("engin")    -> Engineering (the whole family 14, kind "family"), then the engineering groups
  *   searchMajors("pre med")  -> Pre-med (kind "track"): related majors + `trackNote`, which the UI shows
+ *   searchMajors("marine")   -> ... then the 6-digit program "Marine Biology and Biological Oceanography" (`cip6`
+ *                               "261302", `cips` its group 2613), after every group result
  *
  * Every result's `label` maps back to the same `cips` through majorToCips, so the form stores the label (what the
  * student saw) and the list builder reads it again the same way.
  */
 
 import { CIP_GROUPS } from "./cipCodes.js";
-import { CIP_FAMILIES, majorToCips, norm, TRACKS } from "./cipMatch.js";
+import { searchCip6 } from "./cip6.js";
+import { CIP_FAMILIES, majorToCip6s, majorToCips, norm, TRACKS } from "./cipMatch.js";
 
 export type MajorKind = "major" | "family" | "track";
 
@@ -22,6 +25,11 @@ export type MajorResult = {
   kind: MajorKind;
   /** 4-digit groups, or a 2-digit family for a broad major. */
   cips: string[];
+  /**
+   * The one 6-digit program (CIP 2020, no dot) the label names, when it names one (lib/cipMatch.ts majorToCip6s): the
+   * list builder then credits that exact program 1.0 and the rest of its group 0.7 where IPEDS completions are loaded.
+   */
+  cip6?: string;
   /** The 6-digit program title or nickname that matched, when it isn't the label itself. */
   matched?: string;
   /** Tracks only: say so in the UI ("a track, not a major"). */
@@ -51,7 +59,7 @@ export function searchMajors(query: string, limit = MAJOR_SEARCH_LIMIT): MajorRe
   const out: MajorResult[] = [];
   const seen = new Set<string>();
   const push = (r: MajorResult) => {
-    const key = `${r.kind}:${r.cips.join(",")}`;
+    const key = `${r.kind}:${r.cips.join(",")}:${r.cip6 ?? ""}`;
     if (seen.has(key) || out.length >= limit) return;
     seen.add(key);
     out.push(r);
@@ -100,9 +108,27 @@ export function searchMajors(query: string, limit = MAJOR_SEARCH_LIMIT): MajorRe
   for (const r of byTitle.sort(order)) push(r);
   for (const r of byAlias.sort(order)) push(r);
 
+  // 5. Specific 6-digit programs, after every group (so the group results keep their places): the program's own title.
+  const labels = new Set(out.map((r) => norm(r.label)));
+  for (const c of searchCip6(q, limit)) {
+    if (labels.has(norm(c.title)) || /, other$/i.test(c.title)) continue;
+    // Only titles the list builder reads back into the program's own group: a title majorToCips can't read ("Forensic
+    // Science and Technology") would be stored as no major at all.
+    const cips = majorToCips(c.title);
+    if (!cips.includes(c.code.slice(0, 4))) continue;
+    push({ label: c.title, kind: "major", cips, cip6: c.code });
+  }
+
   // Keep only results whose label maps back to the same codes (what the list builder will read from the stored label).
-  return out.filter((r) => {
-    const back = majorToCips(r.label);
-    return back.length === r.cips.length && back.every((c, i) => c === r.cips[i]);
-  });
+  return out
+    .filter((r) => {
+      const back = majorToCips(r.label);
+      return back.length === r.cips.length && back.every((c, i) => c === r.cips[i]);
+    })
+    .map((r) => {
+      // The 6-digit program the stored label will be read back as (lib/listV2Load.ts reads the label the same way).
+      const six = r.kind === "major" ? majorToCip6s(r.label) : [];
+      const { cip6: _drop, ...rest } = r;
+      return six.length === 1 ? { ...rest, cip6: six[0]! } : rest;
+    });
 }

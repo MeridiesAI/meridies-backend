@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CHECKS, type CheckCtx } from "../../evals/list/checks.js";
+import { CHECKS, runDiff, type CheckCtx } from "../../evals/list/checks.js";
 import { SCHOOLS } from "../../evals/list/fixture.js";
 import { PERSONAS } from "../../evals/list/personas.js";
 import { runV2 } from "../../evals/list/pipeline.js";
@@ -176,4 +176,29 @@ test("cds-odds fails when the CDS reaches the odds but the band doesn't move", (
   const ctx = ctxFor("cds-newer-odds");
   ctx.run.picks = ctx.run.picks.map((p) => (p.school.collegeId === "edge-cds-newer" ? { ...p, fit: "likely" } : p));
   assert.equal(check("cds-odds").run(ctx).status, "fail");
+});
+
+test("majors-6digit-tiers passes on the fixture, and fails when the major loses or misreads its 6-digit program", () => {
+  assert.equal(check("majors-6digit-tiers").run(ctxFor("marine-bio-6digit")).status, "pass");
+  const none = ctxFor("marine-bio-6digit");
+  none.run.student = { ...none.run.student, majors6: undefined };
+  assert.equal(check("majors-6digit-tiers").run(none).status, "fail");
+  const wrong = ctxFor("marine-bio-6digit");
+  wrong.run.student = { ...wrong.run.student, majors6: [["261302", "261301"]] };
+  assert.equal(check("majors-6digit-tiers").run(wrong).status, "fail", "ecology counted as the exact program");
+});
+
+test("majors-6digit-absent-no-change: the run comparison catches one moved value or one reordered pick", () => {
+  const p = persona("marine-bio-6digit");
+  const a = runV2(p, SCHOOLS, { stripCompletions: true });
+  assert.equal(runDiff(a, runV2(p, SCHOOLS, { stripCompletions: true, noCip6: true })), null);
+  const moved = runV2(p, SCHOOLS, { stripCompletions: true });
+  const id = moved.picks[0]!.school.collegeId;
+  moved.values.get(id)!.program_availability = 0.7;
+  assert.notEqual(runDiff(a, moved), null);
+  const swapped = runV2(p, SCHOOLS, { stripCompletions: true });
+  swapped.picks = [...swapped.picks].reverse();
+  assert.notEqual(runDiff(a, swapped), null);
+  // With completions, the 6-digit persona's list does change (the check isn't vacuous).
+  assert.notEqual(runDiff(runV2(p, SCHOOLS), a), null);
 });
