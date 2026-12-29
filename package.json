@@ -23,7 +23,9 @@
     "terms:export": "node scripts/terms/export.mjs",
     "seed:e2e": "node scripts/seed/e2e-stack.mjs",
     "ingest:features": "tsx scripts/ingest/college-features.ts",
-    "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts"
+    "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts",
+    "ingest:completions": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-completions.ts",
+    "cip:titles": "tsx scripts/ingest/cip6-titles.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
