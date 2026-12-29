@@ -3888,7 +3888,7 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   `program_quality` are computed differently, so one regression over both would mix meanings. Learning from form runs
   (a separate fit on `v2-form-` rows) is a later step.
 
-## List builder v2: the form and counselor pieces (phase 3; `20261229700001`-`03`)
+## List builder v2: the form and counselor pieces (phase 3; `20261229810001`-`03`)
 
 Spec decision table, 2026-12-29 rows. **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED`
 on; v1 students see no change** (the labels switch acts on v2 students only).
@@ -3909,10 +3909,10 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
     `{ note | null }`; `PUT` `{ tag, note (1-500), featureKey?, value? (0-1; both or neither, key in
     PARAM_FEATURE_KEYS) }` -> `{ note }`; `DELETE` -> 204. Note: `{ id, collegeId, tag, note, featureKey, value,
     updatedAt, updatedBy }`. Counselor only; RLS shows only the caller's practice's note.
-- **Migrations**: `20261229700001` one note per practice per college (dedupe, newest kept; unique (scope_id,
-  college_id)); `20261229700002` `profiles.list_labels_for_students` (default false, column UPDATE grant);
-  `20261229700003` `list_v2_programs` also returns a 2-digit code's family rows. **03 replaces the function from
-  `20261229600001` and must sort after it** (it keeps the `families` field and adds the `left(cip_code, 2)` filter); if
+- **Migrations**: `20261229810001` one note per practice per college (dedupe, newest kept; unique (scope_id,
+  college_id)); `20261229810002` `profiles.list_labels_for_students` (default false, column UPDATE grant);
+  `20261229810003` `list_v2_programs` also returns a 2-digit code's family rows. **03 replaces the function from
+  `20261229800001` and must sort after it** (it keeps the `families` field and adds the `left(cip_code, 2)` filter); if
   either file is ever renumbered, keep 03 last, or an in-order apply puts the exact-match-only version back. Deploy order: any; none in
   `REQUIRED_SCHEMA` (without 01 a second tag gets its own row; without 02 labels read as hidden and settings 503; without
   03 a broad major finds no programs and its schools are "not verified" on Majors).

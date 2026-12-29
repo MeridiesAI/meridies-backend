@@ -305,7 +305,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
   const dealCips = [...new Set(dealGroups.flat())];
   const unmapped = dealMajors.filter((_, i) => dealGroups[i]!.length === 0);
   // A school's codes among the student's: its own groups, and a broad major's family (2-digit) when it has any program
-  // in it (the family list, 20261229600001, or a returned row of that family, 20261229700003).
+  // in it (the family list, 20261229800001, or a returned row of that family, 20261229810003).
   const schoolCipsOf = (p: SchoolPrograms) => {
     const own = new Set<string>();
     for (const c of p.programs.keys()) {

@@ -183,7 +183,7 @@ function graduationOf(s: V2School): number | null {
 
 /**
  * The school's program rows for one student code: the group's own row, or for a broad major (a 2-digit family, review
- * follow-up 1) every row of the family that list_v2_programs returned (20261229700003).
+ * follow-up 1) every row of the family that list_v2_programs returned (20261229810003).
  */
 function rowsFor(s: V2School, cip: string): { awards: number | null; earnings: number | null }[] {
   if (cip.length !== 2) {
