@@ -1,0 +1,7 @@
+﻿UNITID_P,INSTNM,OPEID,BRANCH,Address,City,State,ZIP,sector_cd,Sector_desc,men_total,women_total,Total,MURD22,NEG_M22,RAPE22,FONDL22,INCES22,STATR22,ROBBE22,AGG_A22,BURGLA22,VEHIC22,ARSON22,MURD23,NEG_M23,RAPE23,FONDL23,INCES23,STATR23,ROBBE23,AGG_A23,BURGLA23,VEHIC23,ARSON23,MURD24,NEG_M24,RAPE24,FONDL24,INCES24,STATR24,ROBBE24,AGG_A24,BURGLA24,VEHIC24,ARSON24,FILTER22,FILTER23,FILTER24
+900001001,Sample State University,09000100,Main Campus,1 Sample Way,Sampletown,ZZ,00000,1,"Public, 4-year or above",5000,5000,10000,0,0,0,0,0,0,5,0,20,0,0,0,0,0,0,0,0,0,0,10,0,0,0,0,0,0,0,0,0,0,15,0,0,1,1,1
+900001002,Sample State University,09000100,Medical Campus,1 Sample Way,Sampletown,ZZ,00000,1,"Public, 4-year or above",5000,5000,10000,0,0,0,0,0,0,0,0,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5,0,0,1,1,1
+900002001,Sample College,09000100,Main Campus,1 Sample Way,Sampletown,ZZ,00000,1,"Public, 4-year or above",1000,1000,2000,,,,,,,,,,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,4,0,0,0,1,1
+900003001,Sample Tech,09000100,Main Campus,1 Sample Way,Sampletown,ZZ,00000,1,"Public, 4-year or above",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1
+900004001,"Sample, Quiet College",09000100,Main Campus,1 Sample Way,Sampletown,ZZ,00000,1,"Public, 4-year or above",500,500,1000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1
+999999001,Not In Catalog College,09000100,Main Campus,1 Sample Way,Sampletown,ZZ,00000,1,"Public, 4-year or above",250,250,500,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1,1

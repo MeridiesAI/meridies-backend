@@ -87,6 +87,56 @@ export const CORE_FEATURE_KEYS = Object.keys(CORE_FEATURES) as CoreFeatureKey[];
 /** One college's value for one core feature: 0-1, or null for unknown. */
 export type CoreFeatureValue = number | null;
 
+export type OfficialAttribute = {
+  label: string;
+  /** What a value of 1 means; 0 is the other end. */
+  description: string;
+  /** What `college_feature_values.raw` holds. */
+  raw: string;
+  /** Its source type in college_feature_values. */
+  sourceType: "clery" | "eada" | "computed";
+  /** The spec parameter it scores. */
+  parameter: "culture" | "safety" | "location";
+  /** How far a match should trust it (spec, "Known limits": Clery counts reported crimes). */
+  confidence: "normal" | "low";
+};
+
+/**
+ * List builder v2 attributes from official data that `college_stats` doesn't already hold
+ * (`college_feature_values.feature_key`, loaded by scripts/ingest/official-features.ts, rules in
+ * lib/ingest/officialFeatures.ts). NOT core features: neither v1 nor the phase-2 v2 scorer reads them; the form's
+ * scorer (phase 3) does. Graduation, retention, student-faculty ratio, enrollment, setting (locale) and the coordinates
+ * come from `college_stats` (the Scorecard ingest) and are not repeated here.
+ */
+export const OFFICIAL_ATTRIBUTES = {
+  athletics_division: {
+    label: "Athletics division",
+    description: "NCAA Division I-FBS (1). I-FCS 0.85, I without football 0.75, II 0.5, III 0.3, any other association 0.2.",
+    raw: "1 I-FBS, 2 I-FCS, 3 I without football, 4 II, 5 III, 6 other association (NAIA, NJCAA, NCCAA, ...)",
+    sourceType: "eada",
+    parameter: "culture",
+    confidence: "normal",
+  },
+  campus_safety: {
+    label: "Campus safety",
+    description: "Fewest reported on-campus crimes per student among the catalog's schools (1 - percentile rank).",
+    raw: "reported on-campus Clery offenses a year per 1,000 students, averaged over the file's years",
+    sourceType: "clery",
+    parameter: "safety",
+    confidence: "low",
+  },
+  airport_access: {
+    label: "Airport access",
+    description: "A commercial airport on campus (1); 0.5 at 60 miles; 0 at 120 miles or more.",
+    raw: "straight-line miles to the nearest US airport with scheduled passenger service",
+    sourceType: "computed",
+    parameter: "location",
+    confidence: "normal",
+  },
+} as const satisfies Record<string, OfficialAttribute>;
+
+export type OfficialAttributeKey = keyof typeof OFFICIAL_ATTRIBUTES;
+
 export type OpportunityCategory = {
   label: string;
   /** Starting weight of a matched opportunity in this category, before any learning. */
