@@ -124,4 +124,22 @@ check("...and a v1 counselor does the same", add1.status === 201 && add1.body.fi
   check("a v1 student's /student-colleges keeps the tag", s1.status === 200 && (s1.body ?? []).some((r) => r.fit === "reach"), `${s1.status}`);
 }
 
+// ---- "Add to my list" from the list builder: tagged by the server, shown only when labels are ----
+{
+  const idOf = (slug) => sql(`select id from public.colleges where slug = '${slug}'`);
+  const caltech = await idOf("caltech"); // 2.7% admitted: a reach for anyone, by v1's rules and v2's
+  const ithaca = await idOf("ithaca-college"); // 80% admitted, no scores on file: a safety
+  const addAs = (u, collegeId) => call(u.token, "POST", "/colleges/list-builder/add", { collegeIds: [collegeId] });
+  const stored = (u, collegeId) => sql(`select fit from public.student_colleges where student_id = '${u.id}' and college_id = '${collegeId}'`);
+  const hidden = await addAs(S, caltech);
+  check("hidden: adding from the list builder answers with the school and fit null", hidden.status === 200 && hidden.body.added?.length === 1 && hidden.body.added[0].fit === null && Boolean(hidden.body.added[0].name), `${hidden.status} ${JSON.stringify(hidden.body).slice(0, 200)}`);
+  check("...while the tag is stored for the counselor", (await stored(S, caltech)) === "reach");
+  await call(C.token, "PUT", "/colleges/list-builder/settings", { studentsSeeLabels: true });
+  const shown = await addAs(S, ithaca);
+  check("switch on: the add answers with the stored tag", shown.status === 200 && shown.body.added?.[0]?.fit === "likely" && (await stored(S, ithaca)) === "likely", `${shown.status} ${JSON.stringify(shown.body).slice(0, 200)}`);
+  await call(C.token, "PUT", "/colleges/list-builder/settings", { studentsSeeLabels: false });
+  const v1 = await addAs(S1, caltech);
+  check("a v1 student's add keeps its tag", v1.status === 200 && v1.body.added?.[0]?.fit === "reach", `${v1.status} ${JSON.stringify(v1.body).slice(0, 200)}`);
+}
+
 await sql(`update public.profiles set list_match_v2 = false where id = '${C.id}'`);
