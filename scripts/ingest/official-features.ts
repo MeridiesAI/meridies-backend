@@ -42,6 +42,7 @@ import {
   readAirportFile,
   readAll,
   rowsFromSheet,
+  uniqueFeatureValues,
   writeFeatureValues,
   type FeatureValueRow,
   type Row,
@@ -114,7 +115,7 @@ if (mode === "eada") {
   const byUnitid = await catalogByUnitid(db);
   const out = eadaFeatureRows(fileRows, byUnitid, year, sourceUrl, now);
   rows = out.rows;
-  notes.push(`file rows ${fileRows.length}; not in the catalog ${out.unmatched}; no classification ${out.unclassified}; year ${year}`);
+  notes.push(`file rows ${fileRows.length}; not in the catalog ${out.unmatched}; no classification ${out.unclassified}; repeated college (first kept) ${out.repeated}; year ${year}`);
 } else if (mode === "clery") {
   if (!file) fail(usage);
   const sourceFile = value("source-file");
@@ -144,6 +145,7 @@ if (mode === "eada") {
   notes.push(`airports ${airports.length}; colleges ${stats.length}; without coordinates ${out.noCoordinates}; list year ${AIRPORT_LIST_YEAR}`);
 }
 
+rows = uniqueFeatureValues(rows);
 const written = dry ? 0 : await writeFeatureValues(db, rows);
 console.log(`${dry ? "DRY RUN. " : ""}${mode}: ${notes.join("; ")}`);
 console.log(`${dry ? "would write" : "wrote"} ${dry ? rows.length : written} college_feature_values rows`);

@@ -126,6 +126,17 @@ test("EADA: the instLevel sheet inside the downloaded zip becomes athletics_divi
     ]
   );
   for (const r of out.rows) assert.equal(r.source_type, "eada");
+  assert.equal(out.repeated, 0);
+});
+
+test("EADA: a repeated unitid keeps one row per college (the first) and is counted", () => {
+  const rows = [
+    { unitid: "900001", classification_name: "NCAA Division I-FBS" },
+    { unitid: "900001", classification_name: "NCAA Division II with football" },
+  ];
+  const out = eadaFeatureRows(rows, CATALOG, 2025, "https://example.org", NOW);
+  assert.deepEqual(out.rows.map((r) => [r.college_id, r.raw]), [["c1", 1]]);
+  assert.equal(out.repeated, 1);
 });
 
 // ---- Airports ----
@@ -206,4 +217,8 @@ test("the writer upserts on (college, attribute, source) in chunks and stops on 
     { rows: 1, onConflict: "college_id,feature_key,source_type" },
   ]);
   await assert.rejects(writeFeatureValues(db as never, [row(1)], 2), /boom/);
+  // A repeated (college, attribute, source) is dropped before the upsert, so one batch never names a key twice.
+  calls.length = 0;
+  assert.equal(await writeFeatureValues(db as never, [row(1), row(1), row(2)], 500), 2);
+  assert.deepEqual(calls, [{ rows: 2, onConflict: "college_id,feature_key,source_type" }]);
 });

@@ -3842,7 +3842,9 @@ coordinates. **Added here**, into `college_feature_values` (rules `lib/ingest/of
   and the phase-2 v2 scorer are unchanged. The form's scorer (phase 3) reads them (add their keys to the read and
   widen its per-read college count) together with the `college_stats` columns above.
 - **Running it** (a person, after the migration is applied; never in tests): dry run first, then the same without
-  `--dry-run`. Idempotent (upsert on college, attribute, source; other sources' rows untouched). Clery's main files
+  `--dry-run`. Idempotent (upsert on college, attribute, source; other sources' rows untouched). `writeFeatureValues`
+  drops repeated (college, attribute, source) keys first (first row wins; Postgres rejects an upsert batch that names a
+  key twice), and the eada mode reports how many repeated colleges it skipped. Clery's main files
   are old-format `.xls`, which nothing here reads: save `Oncampuscrime<yy><yy><yy>.xls` as CSV first.
   `npx tsx --env-file=<env> scripts/ingest/official-features.ts eada --source-file EADA_2024-2025.zip --dry-run`
   (downloads `https://ope.ed.gov/athletics/api/dataFiles/file?fileName=EADA_2024-2025.zip`),

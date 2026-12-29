@@ -231,11 +231,17 @@ export function eadaYearFromName(name: string): number | null {
   return m ? Number(m[2]) : null;
 }
 
-/** athletics_division rows from the EADA institution-level file (instLevel.xlsx; `unitid`, `classification_name`). */
-export function eadaFeatureRows(rows: readonly Row[], byUnitid: ReadonlyMap<number, string>, year: number, sourceUrl: string, now: string): { rows: FeatureValueRow[]; unmatched: number; unclassified: number } {
+/**
+ * athletics_division rows from the EADA institution-level file (instLevel.xlsx; `unitid`, `classification_name`).
+ * One row per college: the first file row wins and later rows for the same college are counted in `repeated`
+ * (one upsert batch can't hold the same key twice).
+ */
+export function eadaFeatureRows(rows: readonly Row[], byUnitid: ReadonlyMap<number, string>, year: number, sourceUrl: string, now: string): { rows: FeatureValueRow[]; unmatched: number; unclassified: number; repeated: number } {
   const out: FeatureValueRow[] = [];
+  const seen = new Set<string>();
   let unmatched = 0;
   let unclassified = 0;
+  let repeated = 0;
   for (const r of rows) {
     const unitid = numOrNull(col(r, "unitid"));
     if (unitid == null || !Number.isInteger(unitid)) continue;
@@ -250,6 +256,11 @@ export function eadaFeatureRows(rows: readonly Row[], byUnitid: ReadonlyMap<numb
       unmatched++;
       continue;
     }
+    if (seen.has(collegeId)) {
+      repeated++;
+      continue;
+    }
+    seen.add(collegeId);
     out.push({
       college_id: collegeId,
       feature_key: "athletics_division",
@@ -262,7 +273,7 @@ export function eadaFeatureRows(rows: readonly Row[], byUnitid: ReadonlyMap<numb
       extracted_at: now,
     });
   }
-  return { rows: out, unmatched, unclassified };
+  return { rows: out, unmatched, unclassified, repeated };
 }
 
 // ---- Airports: airport_access ----
@@ -390,8 +401,23 @@ export async function catalogByUnitid(db: Db): Promise<Map<number, string>> {
   return new Map(rows.filter((c) => c.unitid != null).map((c) => [Number(c.unitid), c.id]));
 }
 
-/** Upsert on (college, attribute, source): a re-run replaces this source's row and touches no other source's. */
-export async function writeFeatureValues(db: Db, rows: readonly FeatureValueRow[], chunk = 500): Promise<number> {
+/** Keeps the first row for each (college, attribute, source); Postgres rejects an upsert that names one key twice. */
+export function uniqueFeatureValues(rows: readonly FeatureValueRow[]): FeatureValueRow[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    const key = `${r.college_id}|${r.feature_key}|${r.source_type}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * Upsert on (college, attribute, source): a re-run replaces this source's row and touches no other source's.
+ * Repeated keys are dropped first (first row wins), so a batch never holds the same key twice.
+ */
+export async function writeFeatureValues(db: Db, input: readonly FeatureValueRow[], chunk = 500): Promise<number> {
+  const rows = uniqueFeatureValues(input);
   let written = 0;
   for (let i = 0; i < rows.length; i += chunk) {
     const part = rows.slice(i, i + chunk);
