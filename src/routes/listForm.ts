@@ -18,7 +18,7 @@
  *   PUT    /colleges/list-builder/settings
  *
  * Every read and write runs on the caller's own client (`request.db`), so RLS is the backstop under each check here.
- * Tables (20261222000002/3, 20261229200001/2) degrade to 503 `list_form_unavailable` while missing.
+ * Tables (20261222000002/3, 20261229700001/2) degrade to 503 `list_form_unavailable` while missing.
  */
 
 import type { FastifyInstance, FastifyRequest } from "fastify";

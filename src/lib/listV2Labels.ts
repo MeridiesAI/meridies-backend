@@ -2,7 +2,7 @@
  * List builder v2: may a counselor's students see the reach / target / likely labels? (spec decision table: "Each
  * counselor decides", Elvin 2026-12-22; default hidden.) Counselors always see them.
  *
- *   profiles.list_labels_for_students (20261229200002), the counselor's own row; default false.
+ *   profiles.list_labels_for_students (20261229700002), the counselor's own row; default false.
  *   studentsSeeLabels(svc, studentId)   read from the student's primary counselor (service role, after the route's own
  *                                       access check); false on any error or a missing column (fail closed: hidden)
  *   hideLabels(tiers)                   the student-facing shape: ONE list, ordered by match score (then name), no

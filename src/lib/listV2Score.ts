@@ -121,7 +121,7 @@ export type V2School = {
   /** The school's total bachelor's degrees awarded; null = no program data (unknown). Absent: sum `programs`. */
   totalAwards?: number | null;
   /**
-   * The 2-digit CIP families of ALL the school's bachelor's programs (list_v2_programs' `families`, 20261229500001),
+   * The 2-digit CIP families of ALL the school's bachelor's programs (list_v2_programs' `families`, 20261229600001),
    * for the 0.4 family credit. Absent or null = not known (before the migration): no family credit.
    */
   families?: ReadonlySet<string> | null;
@@ -172,7 +172,7 @@ function graduationOf(s: V2School): number | null {
 
 /**
  * The school's program rows for one student code: the group's own row, or for a broad major (a 2-digit family, review
- * follow-up 1) every row of the family that list_v2_programs returned (20261229200003).
+ * follow-up 1) every row of the family that list_v2_programs returned (20261229700003).
  */
 function rowsFor(s: V2School, cip: string): { awards: number | null; earnings: number | null }[] {
   if (cip.length !== 2) {

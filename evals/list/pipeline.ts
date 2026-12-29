@@ -64,7 +64,7 @@ export function toV2School(s: FixtureSchool, cips: readonly string[]): V2School 
   if (s.programs) {
     totalAwards = Object.values(s.programs).reduce((a, p) => a + p.awards, 0);
     // The loader reads only the student's own groups (list_v2_programs(p_cips)).
-    // A broad major (a 2-digit family) gets every row of its family (20261229200003).
+    // A broad major (a 2-digit family) gets every row of its family (20261229700003).
     for (const [g, p] of Object.entries(s.programs)) if (cips.includes(g) || cips.includes(g.slice(0, 2))) programs.set(g, { awards: p.awards, earnings: p.earnings });
   }
   return {
@@ -77,7 +77,7 @@ export function toV2School(s: FixtureSchool, cips: readonly string[]): V2School 
     retention: s.retention,
     programs,
     totalAwards,
-    // list_v2_programs' `families` (20261229500001): every 2-digit family the school has.
+    // list_v2_programs' `families` (20261229600001): every 2-digit family the school has.
     families: s.programs ? new Set(Object.keys(s.programs).map((g) => g.slice(0, 2))) : null,
     core: s.core,
     // The attribute read: core features plus the CDS / official keys, one winner per key.

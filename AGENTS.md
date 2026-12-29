@@ -3819,14 +3819,14 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
-## List builder v2: the 17 parameters (`20261229500001`)
+## List builder v2: the 17 parameters (`20261229600001`, `20261229600002`)
 
 Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
-(2026-12-28 rows). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
+(2026-12-28 rows, all marked "proposed by builder, awaiting Elvin" until he confirms them). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
 
 - **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
   most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
-  A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features plus the CDS
+  A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features except `preprofessional`, plus the CDS
   PR's `pct_need_met`, `merit_share`, `merit_avg_award`, the official-data PR's `athletics_division`, `campus_safety`,
   `airport_access`, and keys nothing fills yet: `major_switching`, `employment_rate`, `housing_guarantee`,
   `support_<service>`). **A new ingest key must match a factor here to be scored.** Unknown is skipped, never 0;
@@ -3842,21 +3842,34 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   range or the support picks shaped the list. The parameter key is **`support`**, never `support_services` (that is a
   sensitive answer name the privacy guard refuses). Logged weights drop `net_cost` and `support`; logged attributes drop
   `net_price` and `support_programs` (`UNLOGGED_ATTRIBUTES`).
-- **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every attribute key from
-  `college_feature_values` with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
+- **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every key in
+  `V2_ATTRIBUTE_KEYS` (`PARAM_FEATURE_KEYS` + `CORE_FEATURE_KEYS`: the card path needs every core key, review of #278)
+  from `college_feature_values` in ONE `list_v2_feature_rows` call per 2,000 colleges (`20261229600002`: raw per-source
+  rows, null values left out, precedence still in code; before it, PGRST202 -> the plain selects, about 50 requests a
+  run), with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
   per college and key, precedence by `pickFeature`; a student's own run sees no notes); `student_faculty_ratio` from
   college_stats; v1's loader with `{ features: false, opportunityPick: "weighted", extraInterest }` (v1 calls it with no
   options and is unchanged).
 - **CIP credit**: `majorMatchOf` (exact group 1.0, family 0.4, times rank weight). Families come from
-  `list_v2_programs`' new `families` field (`20261229500001`, same signature; deploy order either; without it no family
+  `list_v2_programs`' new `families` field (`20261229600001`, same signature; deploy order either; without it no family
   credit; not in `REQUIRED_SCHEMA`).
 - **Opportunity score (v2 only)**: top 3 by cosine x category weight from each school's `V2_OPPORTUNITY_CANDIDATES` (10)
   most similar active programs (`opportunityRawWeighted`); the form's free text joins the interest paragraph.
 - **Response**: a v2 answer from a form adds `form: { uniformAnswers }` (v1 unchanged).
 - Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
-  the evals' form personas and checks.
+  the evals' form personas and checks; `test/integration/list-v2.test.mjs` checks `list_v2_feature_rows`.
+- **Migration order**: the production migration workflow (no `--include-all`) refuses a file that sorts before the
+  newest applied one. This PR's `20261229600001`-`02` sort after every other open v2 PR's (#277 `…000001`, #276
+  `…100001`, #275 `…300001`, #273 `…500001`), so apply them LAST; if this PR has to go first, rename the still-waiting
+  files of those PRs to timestamps after `20261229600002` before they merge. Never `migration repair`.
+- **Merging with the learning PR (#273)**: both edit the v2 branch of POST /colleges/list-builder and `listV2Score.ts`,
+  so expect a conflict. Whichever goes second resolves it: #273's learning must call `planV2Scoring` and learn only from
+  `v2-cards-` rows (or fit `v2-form-` rows separately): their weights are keyed differently (card features vs the 17
+  parameters) and e.g. `graduation` / `program_quality` are computed differently on the two paths, so one regression
+  over both mixes meanings. Proposed: #273 first (its migration sorts first), then this PR, rebased on it, restricting
+  the learning to `v2-cards-` rows in the same PR.
 
-## List builder v2: the form and counselor pieces (phase 3; `20261229200001`-`03`)
+## List builder v2: the form and counselor pieces (phase 3; `20261229700001`-`03`)
 
 Spec decision table, 2026-12-29 rows. **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED`
 on; v1 students see no change** (the labels switch acts on v2 students only).
@@ -3877,9 +3890,11 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
     `{ note | null }`; `PUT` `{ tag, note (1-500), featureKey?, value? (0-1; both or neither, key in
     PARAM_FEATURE_KEYS) }` -> `{ note }`; `DELETE` -> 204. Note: `{ id, collegeId, tag, note, featureKey, value,
     updatedAt, updatedBy }`. Counselor only; RLS shows only the caller's practice's note.
-- **Migrations**: `20261229200001` one note per practice per college (dedupe, newest kept; unique (scope_id,
-  college_id)); `20261229200002` `profiles.list_labels_for_students` (default false, column UPDATE grant);
-  `20261229200003` `list_v2_programs` also returns a 2-digit code's family rows. Deploy order: any; none in
+- **Migrations**: `20261229700001` one note per practice per college (dedupe, newest kept; unique (scope_id,
+  college_id)); `20261229700002` `profiles.list_labels_for_students` (default false, column UPDATE grant);
+  `20261229700003` `list_v2_programs` also returns a 2-digit code's family rows. **03 replaces the function from
+  `20261229600001` and must sort after it** (it keeps the `families` field and adds the `left(cip_code, 2)` filter); if
+  either file is ever renumbered, keep 03 last, or an in-order apply puts the exact-match-only version back. Deploy order: any; none in
   `REQUIRED_SCHEMA` (without 01 a second tag gets its own row; without 02 labels read as hidden and settings 503; without
   03 a broad major finds no programs and its schools are "not verified" on Majors).
 - **The labels switch** (`lib/listV2Labels.ts`): read from the student's primary counselor (service role, after the
@@ -3918,7 +3933,10 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   approved counselor with `list_match_v2`, a firm, and 8 fake students (academics, majors, home state, ordinary and
   private list answers). For production a PERSON runs `node scripts/seed/list-v2-students.mjs --print-sql
   --counselor-id <test counselor id>`, reviews the one-transaction SQL and runs it in the SQL editor (passwordless
-  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production.
+  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production. The raw
+  `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
+  Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
+- The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
 
 ## Anthropic / AI rules
 

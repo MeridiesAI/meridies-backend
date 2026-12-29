@@ -1,5 +1,5 @@
 -- List builder v2: broad majors (review follow-up 1, 2026-12-28). A typed major like "Engineering" now maps to its whole
--- 2-digit CIP family ("14") instead of one 4-digit group (lib/cipMatch.ts). list_v2_programs (20261229500001) answered
+-- 2-digit CIP family ("14") instead of one 4-digit group (lib/cipMatch.ts). list_v2_programs (20261229600001) answered
 -- only exact 4-digit codes, so a family code found no rows. This version also answers, for a 2-digit entry in p_cips,
 -- every bachelor's row of that family, so program quality (the family's share of degrees) and earnings can be scored.
 -- Everything else is exactly as before: same signature, same output shape, same limits and access.
