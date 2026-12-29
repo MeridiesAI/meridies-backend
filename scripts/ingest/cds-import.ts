@@ -10,7 +10,7 @@
  * Refuses a file with any `pending` row, any row error (an unknown field, a value out of range, a non-https link), or
  * any unitid not in the catalog; nothing is written then. Needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY for the
  * database you mean (local first; production only when the person running it decides to) and migrations
- * 20261222000001 and 20261229000001 applied.
+ * 20261222000001 and 20261229840001 applied.
  */
 
 import { readFileSync } from "node:fs";

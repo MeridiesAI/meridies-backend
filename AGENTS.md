@@ -4064,7 +4064,7 @@ in phase 2. v1 never reads any of it.
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.
 
-## List builder v2: Common Data Set (phase 4; `20261229000001`)
+## List builder v2: Common Data Set (phase 4; `20261229840001`)
 
 Pipeline for official CDS numbers of the top ~75 colleges. **Offline only:** nothing here runs in a request except the
 odds feed below, which is behind the same v2 switches (`profiles.list_match_v2` and `LIST_MATCH_ENABLED`). v1's **code** is
@@ -4075,7 +4075,7 @@ whatever the year, and a practice's counselor note too. So for each imported col
 `scoring.attributes` (which feed learning) move from the scraped AI judgement to the fixed CDS anchors. This is the
 spec's intent ("official > scraped" for everyone); tell Elvin before the first production import.
 
-- **Table** `college_cds` (`20261229000001`): one number per (college, CDS fall, field), with unitid, section, method
+- **Table** `college_cds` (`20261229840001`): one number per (college, CDS fall, field), with unitid, section, method
   (`xlsx` | `pdf-ai` | `manual`), the quote it came from and the https source. Any signed-in user reads it; only the
   service role writes; RLS + approval gate. Not in `REQUIRED_SCHEMA`; deploy order either (nothing reads it at request time).
 - **Fields** (`lib/cds/cdsFields.ts`, `CDS_FIELDS`): C1 applied/admitted, C9 SAT/ACT 25/50/75 and submit %, C11 GPA bands,
@@ -4110,7 +4110,7 @@ spec's intent ("official > scraped" for everyone); tell Elvin before the first p
   `DOTENV_CONFIG_PATH=<that file> npx tsx scripts/ingest/cds-extract.ts --out ~/cds-review.csv [--unitid N]`
   (one local file: `--file x.pdf --unitid N --cds-year 2025-2026 --url https://...`). Review in a spreadsheet, then
   `DOTENV_CONFIG_PATH=<env> npx tsx scripts/ingest/cds-import.ts --file ~/cds-review.csv --dry-run`, then without
-  `--dry-run` (plus `--confirm-remote` for production, a person's step after `20261229000001` is applied).
+  `--dry-run` (plus `--confirm-remote` for production, a person's step after `20261229840001` is applied).
 - Tests: `test/unit/cds.test.ts` (fixture text `test/fixtures/cds/example-cds.txt`, a built xlsx, a stubbed model),
   `test/integration/college-cds.test.mjs`.
 

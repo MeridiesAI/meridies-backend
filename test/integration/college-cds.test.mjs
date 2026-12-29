@@ -1,4 +1,4 @@
-// List builder v2 phase 4: the Common Data Set numbers (20261229000001). Public college data: every signed-in user
+// List builder v2 phase 4: the Common Data Set numbers (20261229840001). Public college data: every signed-in user
 // reads it, a pending counselor nothing, no client writes it; only the import script (service role) does.
 // Database only: no API needed.
 import { check, rest, sql, user } from "./harness.mjs";
