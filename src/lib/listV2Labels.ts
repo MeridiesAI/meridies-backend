@@ -14,9 +14,9 @@
  *                                       the counselor has v2 AND the counselor's switch is off. Counselors: false,
  *                                       with no read at all.
  *
- * Enforced on v2 answers only (v1 users see no change). This is API-level hiding: a student who reads
- * student_colleges.fit straight through PostgREST (their own rows under RLS) still sees the stored tag. See the spec's
- * decision table ("Labels switch").
+ * Enforced on v2 answers only (v1 users see no change). The database agrees: no client reads `fit` straight from
+ * PostgREST (20261229850001); the API puts it back through lib/fitColumns.ts (hiddenFiller), which asks this module.
+ * See the spec's decision table ("Labels switch", "Labels switch, database").
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";

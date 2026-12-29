@@ -229,7 +229,8 @@ export default async function studentRoutes(app: FastifyInstance) {
         activities: record.activities.map((r) => toActivity(r as never)),
         awards: record.awards.map((r) => toAward(r as never)),
         essays: record.essays.map((r) => toEssay(r as never)),
-        colleges: colleges.map((r) => toCollege(r as never)),
+        // toCollege fills a missing fit with "target" (the older DTO); a hidden band is null, never a made-up tag.
+        colleges: colleges.map((r) => (fill.hidden ? { ...toCollege(r as never), fit: null } : toCollege(r as never))),
         notes: record.notes.map((r) => toNote(r as never)),
         narrativeFlags: record.flags.map((r) => toNarrativeFlag(r as never)),
         familyReports: record.reports.map((r) => toFamilyReport(r as never)),

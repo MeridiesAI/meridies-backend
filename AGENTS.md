@@ -181,6 +181,7 @@ src/
 │   ├── listV2Form.ts      # list builder v2: the form answers' type and formAnswersToPreferences (weights, targets, slack, top 3, uniform) (pure)
 │   ├── listV2Plan.ts      # list builder v2: the scoring wiring the route and the evals share (form path / card path, what is logged, the version)
 │   ├── listV2Labels.ts    # list builder v2: may this student see reach/target/likely (their counselor's switch); one unlabelled list when not
+│   ├── fitColumns.ts      # list builder v2: the band columns no client reads (20261229850001); the client column lists and the service-role put-back
 │   ├── majorSearch.ts     # list builder v2: major search (tracks, synonyms, CIP families and groups) for the form (pure)
 │   ├── cip6Titles.ts, cip6.ts # list builder v2: every 6-digit CIP 2020 program (generated) and its lookup/search (pure)
 │   ├── listV2Completions.ts # list builder v2: 6-digit bachelor's programs per school (IPEDS Completions) in one list_v2_completions call; not wired in yet
@@ -3928,7 +3929,7 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   every list-row answer (`serializeOne`: add, update, accept) null `fit` for the student. **One decision:**
   `studentHidesFit(svc, role, studentId)` (role student AND `LIST_MATCH_ENABLED` AND the counselor's v2 flag AND the
   switch off); `fitMask(request)` in `routes/application.ts`. A new route that returns a student's list rows must use it.
-  API-level only: PostgREST reads of `student_colleges.fit` still show it (spec decision table).
+  The database agrees since `20261229850001` (next section).
   Test: `test/integration/list-v2-labels.test.mjs`, which runs only with `LIST_V2_SUITE=1` against an API started with
   `LIST_MATCH_ENABLED=true` (CI: its own step, a third API on :4102).
 - **Counselor notes are scoped to the caller's current workspace** (`inWorkspace` in `routes/listForm.ts`,
@@ -3950,6 +3951,45 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
 - Tests: `test/unit/list-v2-phase3.test.ts`, `major-search.test.ts`, `cip-match.test.ts`, `list-v2.test.ts`,
   `list-v2-load.test.ts`; `test/integration/list-v2-form-api.test.mjs` (every route as student, other student, primary
   counselor, collaborator, other practice, pending counselor, anonymous), `college-counselor-notes.test.mjs`.
+
+## List builder v2: the labels gap in the database (`20261229850001`; `lib/fitColumns.ts`)
+
+Spec decision table, "Labels switch, database" (proposed by builder 2026-12-29, awaiting Elvin). **No client reads a
+Reach / Target / Safety column straight from PostgREST, for anyone**; the API serves it.
+
+- **Columns** (`HIDDEN_COLUMNS`): `fit` on `student_colleges`, `student_college_recommendations`, `college_list_items`;
+  `fit`, `admit_probability`, `admit_prob_school`, `admit_prob_region` on `student_college_fit`. `authenticated` keeps
+  SELECT on every other column through a column grant (`CLIENT_COLUMNS`, the same list), plus `ctid` on
+  `student_colleges` (`roster_college_lists()` reads it as the caller). `anon` reads nothing. INSERT/UPDATE/DELETE grants
+  are unchanged (a counselor still writes fit on their own client; the trigger still refuses a student).
+- **Why everyone, not only hidden students:** Postgres can't hide one column for some rows, and counselors and students
+  are the same role. A per-student database rule couldn't see `LIST_MATCH_ENABLED` either, so it would hide labels from
+  students the API treats as v1. The app reads none of these tables directly.
+- **Never `select *` on these tables from `request.db`** (or any user client): it is refused (42501) for everyone once one
+  column isn't granted. Select `CLIENT_COLUMNS.<table>` (or name the columns), and when the answer needs the band put it
+  back with `attachHidden(svc, table, rows, log, hide)` / `hiddenFiller(svc, role, studentId, log)`: a service-role read
+  of `id, <hidden>` **by the ids of rows the caller's own RLS read just returned** (never a client-supplied id), null when
+  hidden or on any error (fail closed, logged by code). `hiddenFiller` takes the one decision (`studentHidesFit`), so a
+  hidden v2 student gets null everywhere; its `.hidden` tells a DTO that fills a missing fit with a default (`toCollege`'s
+  "target") to say null instead. `ofStudent(alias, "<fit table>")` must name columns. `lib/collection.ts` takes
+  `columns` and `withRows` for the same reason.
+- **Where the band is put back:** the board and every list-row answer (`fitFill` in `routes/application.ts`, also the
+  recommendation routes), `GET /students/:id`, the older `/student-colleges` collection, `POST /colleges/list-builder/add`,
+  the data exports (`routes/account.ts`), the student brief and AxIS's Recommended rows (`routes/applicationAi.ts`), and a
+  counselor's AI context (`lib/context`). The link digest's relevance check (`routes/files.ts`) no longer sends the band.
+- **A new column on one of these tables** needs `grant select (col) on public.<table> to authenticated` in its migration
+  and a place in `CLIENT_COLUMNS`; `test/unit/fit-columns.test.ts` (lists equal the grants; a static scan for `*`, empty
+  or band-naming selects on these tables) and `test/integration/list-fit-db.test.mjs` (every column's privilege) fail
+  otherwise. The e2e seed's `insertRows` takes a `select` for these tables.
+- **Deploy order: code first.** The build before this one reads these tables with `select *` as the caller, which the
+  migration turns into 42501 (the college list board would fail for everyone). This code reads only granted columns and
+  works with or without the file, so approve the migration job after Railway has deployed the commit. Not in
+  `REQUIRED_SCHEMA`. Rollback: `grant select on public.<table> to authenticated` for the four tables.
+- **Not covered:** the Colleges search's `fit` filter and estimated fit (`search_colleges`, v1's model computed from the
+  numbers the caller sends) is a computation, not a stored band; a student can still ask it about their own numbers.
+- Tests: `test/unit/fit-columns.test.ts`; `test/integration/list-fit-db.test.mjs` (persona suite: the grants, PostgREST as
+  student and counselor, every API path still serving the tag); `test/integration/list-v2-labels.test.mjs` (the hidden v2
+  student on every API path and through PostgREST).
 
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 

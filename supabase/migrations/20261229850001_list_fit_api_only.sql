@@ -32,6 +32,9 @@ grant select (
   sort_order, created_at, updated_at, custom_deadline, intended_major, recs_required, recs_in_hand, testing,
   application_fee_cents, decision_date
 ) on public.student_colleges to authenticated;
+-- The row's physical place, read as the caller by public.roster_college_lists() (20261223400001) to break ties between
+-- rows added at the same moment; a system column needs its own grant once the table-level one is gone. It says nothing.
+grant select (ctid) on public.student_colleges to authenticated;
 
 revoke select on public.student_college_recommendations from anon, authenticated;
 grant select (

@@ -103,7 +103,10 @@ export async function attachHidden<T extends Row>(
   });
 }
 
-export type HiddenFiller = <T extends Row>(table: FitTable, rows: T[]) => Promise<T[]>;
+export type HiddenFiller = (<T extends Row>(table: FitTable, rows: T[]) => Promise<T[]>) & {
+  /** The band is hidden from this caller: a DTO that fills a missing fit with a default must say null instead. */
+  hidden?: boolean;
+};
 
 /**
  * attachHidden with the labels decision taken once: a student whose v2 counselor keeps labels hidden gets nulls, and
@@ -117,5 +120,7 @@ export async function hiddenFiller(
   log: Log
 ): Promise<HiddenFiller> {
   const hide = await studentHidesFit(svc, role, studentId, log);
-  return (table, rows) => attachHidden(svc, table, rows, log, hide);
+  const fill: HiddenFiller = (table, rows) => attachHidden(svc, table, rows, log, hide);
+  fill.hidden = hide;
+  return fill;
 }
