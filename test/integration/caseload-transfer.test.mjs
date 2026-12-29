@@ -462,9 +462,10 @@ const HANDLED = new Set([
 // messaging_routes: a reply address belongs to one (counselor, family member); the new counselor mints their own.
 // inbound_messages: what a family wrote to the old counselor stays in their record (the email copy already reached them).
 // family_consent_requests: counselor_id is who made the link (history); the student's current Consultant reads and revokes it by RLS.
+// match_student_links: a transfer does not move it, a trigger on profiles.counselor_id ENDS it (the new Consultant starts their own link).
 const STAYS = new Set([
   "ai_conversations.owner_id", "axis_actions.owner_id", "notifications.recipient_id", "kpi_completions.counselor_id",
-  "messaging_routes.counselor_id", "inbound_messages.counselor_id", "family_consent_requests.counselor_id",
+  "messaging_routes.counselor_id", "inbound_messages.counselor_id", "family_consent_requests.counselor_id", "match_student_links.counselor_id",
 ]);
 const fks = (await sql(`
   select c.conrelid::regclass::text || '.' || a.attname

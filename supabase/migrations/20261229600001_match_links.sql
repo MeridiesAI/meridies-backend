@@ -96,3 +96,30 @@ revoke all on public.match_student_snapshots from public, anon, authenticated;
 grant select (link_id, payload, received_at) on public.match_student_snapshots to authenticated;
 
 select private.attach_approval_gate('public.match_student_snapshots');
+
+-- A link is between a student and ONE counselor. When the student's counselor changes (a transfer, a new invitation),
+-- the link ends and the stored snapshot goes, so the old counselor's Workspace never keeps receiving their facts. The
+-- new counselor starts their own link, which the student and that counselor both have to agree to.
+create or replace function private.match_student_links_end_on_counselor_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.counselor_id is distinct from old.counselor_id then
+    delete from public.match_student_snapshots
+     where link_id in (select id from public.match_student_links where student_id = new.id and status <> 'ended');
+    update public.match_student_links
+       set status = 'ended', ended_at = now(), ended_by = 'counselor', updated_at = now()
+     where student_id = new.id and status <> 'ended';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function private.match_student_links_end_on_counselor_change() from public, anon, authenticated;
+
+drop trigger if exists match_student_links_end_on_counselor_change on public.profiles;
+create trigger match_student_links_end_on_counselor_change
+  after update of counselor_id on public.profiles
+  for each row execute function private.match_student_links_end_on_counselor_change();
