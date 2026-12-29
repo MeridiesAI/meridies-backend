@@ -49,6 +49,9 @@ jobs:
       # The import parser's child process, from dist/ (the unit tests run the source).
       - run: node scripts/smoke/parse-worker.mjs
       - run: npm test
+      # List builder v2 evals: synthetic schools and personas, no database or network (evals/list/README.md).
+      - run: npm run typecheck:evals
+      - run: npm run eval:list
       # Was its own job; a step here saves a runner spin-up (billed as a whole minute).
       # actionlint 1.7.7, checked against the release's published sha256; the
       # runner's own shellcheck lints the run: scripts.
@@ -193,6 +196,25 @@ jobs:
           API_URL: http://127.0.0.1:4100
           CRON_SECRET: ci-cron-secret-0123456789abcdef0123456789
         run: node --import tsx --test test/integration/ai-budget-api.test.mjs
+
+      # List builder v2 needs an API with LIST_MATCH_ENABLED on (the persona API runs with it off, so v1 is what
+      # every other suite sees). A third API on :4102 shares the database; list-v2-labels.test.mjs runs only with
+      # LIST_V2_SUITE=1 (the persona suite skips it). Its embedding model loads in the background; a list built
+      # before it is ready ranks without the interest vector, which these checks don't depend on.
+      - name: List builder v2 labels suite (third API, LIST_MATCH_ENABLED on)
+        env:
+          LIST_V2_SUITE: "1"
+          LIST_MATCH_ENABLED: "true"
+          API_URL: http://127.0.0.1:4102
+          PORT: "4102"
+          NODE_ENV: development
+          CRON_SECRET: ci-cron-secret-0123456789abcdef0123456789
+          PUBLIC_API_URL: http://127.0.0.1:4102
+          IMPORTS_AI: "off"
+        run: |
+          npx tsx src/index.ts > api-list-v2.log 2>&1 &
+          for _ in $(seq 1 30); do curl -sf http://127.0.0.1:4102/health >/dev/null && break; sleep 1; done
+          node --import tsx --test test/integration/list-v2-labels.test.mjs || { tail -n 80 api-list-v2.log; exit 1; }
 
       # Two-way messaging needs an API configured for it: reply routing on, and the
       # providers pointed at stand-ins the two suites serve themselves (Resend on

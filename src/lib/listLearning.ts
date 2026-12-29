@@ -138,7 +138,8 @@ export type ImpressionRun = {
   criteria: ListCriteria;
   /** v1's constraints, or v2's (lib/listV2.ts V2Constraint, which adds Region). */
   relaxed: readonly string[];
-  view: { offset: number; perTier: number; excluded: string[] };
+  /** `perBand`: v2's real per-band counts when its quotas chose them (4/5/4); absent on v1 and with a perTier. */
+  view: { offset: number; perTier: number; excluded: string[]; perBand?: Readonly<Record<Band, number>> };
   /** Schools with a curated list profile, as opposed to the rest of the catalog. */
   curatedIds: ReadonlySet<string>;
   bands: ShownBand[];
@@ -175,7 +176,8 @@ export function learningCriteria(c: ListCriteria, relaxed: readonly string[], vi
     diversity: c.diversity,
     relaxed,
     offset: view.offset,
-    perTier: view.perTier,
+    perTier: view.perBand ? null : view.perTier,
+    ...(view.perBand ? { perBand: { reach: view.perBand.reach, target: view.perBand.target, likely: view.perBand.likely } } : {}),
     excluded: view.excluded.slice(0, MAX_EXCLUDED_KEPT),
     excludedCount: view.excluded.length,
   };

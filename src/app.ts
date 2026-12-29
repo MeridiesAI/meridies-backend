@@ -41,6 +41,7 @@ import healthRoutes from "./routes/health.js";
 import intakeRoutes from "./routes/intake.js";
 import accountRoutes from "./routes/account.js";
 import collegeIntelRoutes from "./routes/collegeIntel.js";
+import majorAliasRoutes from "./routes/majorAliases.js";
 import webhookRoutes from "./routes/webhooks.js";
 import stripeWebhookRoutes from "./routes/stripeWebhook.js";
 import payRoutes from "./routes/pay.js";
@@ -86,6 +87,7 @@ import messagingRoutes from "./routes/messaging.js";
 import collegeV10Routes from "./routes/collegesV10.js";
 import collegeAccessibilityRoutes from "./routes/collegeAccessibility.js";
 import learningSupportRoutes from "./routes/learningSupport.js";
+import { collegeListV2Routes, studentListFormRoutes } from "./routes/listForm.js";
 import collegeAiRoutes from "./routes/collegeAi.js";
 import eventRoutes from "./routes/events.js";
 // v10 sync imports: management-pipeline
@@ -227,6 +229,7 @@ export function buildApp() {
   app.register(aiContextRoutes, { prefix: "/students" });
   app.register(studentAvatarRoutes, { prefix: "/students" });
   app.register(learningSupportRoutes, { prefix: "/students" });
+  app.register(studentListFormRoutes, { prefix: "/students" });
   app.register(counselorAvatarRoutes, { prefix: "/profile/avatar" });
   // Absolute paths (/students/:id/research/:feature, /recommendations/:id/...): no prefix.
   app.register(researchRoutes);
@@ -275,8 +278,10 @@ export function buildApp() {
   app.register(messagingRoutes, { prefix: "/messaging" });
   // v10 sync routes: colleges-events
   app.register(collegeV10Routes, { prefix: "/colleges" });
+  app.register(collegeListV2Routes, { prefix: "/colleges" });
   app.register(collegeAccessibilityRoutes, { prefix: "/colleges" });
   app.register(collegeIntelRoutes, { prefix: "/colleges" });
+  app.register(majorAliasRoutes, { prefix: "/colleges" });
   app.register(collegeAiRoutes, { prefix: "/ai" });
   app.register(meetingSummaryRoutes, { prefix: "/ai" });
   app.register(eventRoutes, { prefix: "/events" });

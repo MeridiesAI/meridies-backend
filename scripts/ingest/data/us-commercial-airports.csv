@@ -1,0 +1,518 @@
+iata,name,municipality,region,type,latitude,longitude
+ABE,Lehigh Valley International Airport,Allentown/Bethlehem,US-PA,medium_airport,40.65177,-75.4428
+ABI,Abilene Regional Airport,Abilene,US-TX,medium_airport,32.4113,-99.6819
+ABL,Ambler Airport,Ambler,US-AK,medium_airport,67.10553,-157.85534
+ABQ,Albuquerque International Sunport,Albuquerque,US-NM,large_airport,35.03998,-106.60892
+ABR,Aberdeen Regional Airport,Aberdeen,US-SD,medium_airport,45.4491,-98.4218
+ABY,Southwest Georgia Regional Airport,Albany,US-GA,medium_airport,31.53295,-84.19621
+ACK,Nantucket Memorial Airport,Nantucket,US-MA,medium_airport,41.2531,-70.0602
+ACT,Waco Regional Airport,Waco,US-TX,medium_airport,31.6113,-97.2305
+ACV,California Redwood Coast-Humboldt County Airport,Arcata/Eureka,US-CA,medium_airport,40.9781,-124.109
+ACY,Atlantic City International Airport,Atlantic City,US-NJ,medium_airport,39.4562,-74.57751
+ADK,Adak Airport,Adak,US-AK,medium_airport,51.88356,-176.64278
+ADQ,Kodiak Airport,Kodiak,US-AK,medium_airport,57.75,-152.494
+AEX,Alexandria International Airport,Alexandria,US-LA,medium_airport,31.32583,-92.5467
+AGS,Augusta Regional At Bush Field,Augusta,US-GA,medium_airport,33.3699,-81.9645
+AIA,Alliance Municipal Airport,Alliance,US-NE,medium_airport,42.05254,-102.80396
+AIN,Wainwright Airport,Wainwright,US-AK,medium_airport,70.638,-159.99499
+AKN,King Salmon Airport,King Salmon,US-AK,medium_airport,58.67785,-156.65196
+AKP,Anaktuvuk Pass Airport,Anaktuvuk Pass,US-AK,medium_airport,68.1336,-151.743
+ALB,Albany International Airport,Albany,US-NY,large_airport,42.7483,-73.8017
+ALO,Waterloo Regional Airport,Waterloo,US-IA,medium_airport,42.5571,-92.4003
+ALS,San Luis Valley Regional Airport/Bergman Field,Alamosa,US-CO,medium_airport,37.4349,-105.867
+ALW,Walla Walla Regional Airport,Walla Walla,US-WA,medium_airport,46.0949,-118.288
+AMA,Rick Husband Amarillo International Airport,Amarillo,US-TX,medium_airport,35.21786,-101.70644
+ANC,Ted Stevens Anchorage International Airport,Anchorage,US-AK,large_airport,61.179,-149.99256
+ANI,Aniak Airport,Aniak,US-AK,medium_airport,61.5816,-159.543
+ANV,Anvik Airport,Anvik,US-AK,medium_airport,62.6467,-160.19099
+AOO,Altoona Blair County Airport,Altoona,US-PA,medium_airport,40.2964,-78.32
+APF,Naples Municipal Airport,Naples,US-FL,medium_airport,26.1526,-81.7753
+APN,Alpena County Regional Airport,Alpena,US-MI,medium_airport,45.0781,-83.5603
+ARC,Arctic Village Airport,Arctic Village,US-AK,medium_airport,68.1147,-145.57899
+ART,Watertown International Airport,Watertown,US-NY,medium_airport,43.9919,-76.0217
+ASE,Aspen-Pitkin County Airport (Sardy Field),Aspen,US-CO,medium_airport,39.2232,-106.869
+ATK,Atqasuk Edward Burnell Sr Memorial Airport,Atqasuk,US-AK,medium_airport,70.46704,-157.43601
+ATL,Hartsfield Jackson Atlanta International Airport,Atlanta,US-GA,large_airport,33.6367,-84.4281
+ATW,Appleton International Airport,Appleton,US-WI,medium_airport,44.25852,-88.519
+ATY,Watertown Regional Airport,Watertown,US-SD,medium_airport,44.914,-97.1547
+AUG,Augusta State Airport,Augusta,US-ME,medium_airport,44.3206,-69.7973
+AUS,Austin Bergstrom International Airport,Austin,US-TX,large_airport,30.19754,-97.66201
+AVL,Asheville Regional Airport,Asheville,US-NC,medium_airport,35.43549,-82.54185
+AVP,Wilkes-Barre/Scranton International Airport,Wilkes-Barre/Scranton,US-PA,medium_airport,41.33706,-75.72423
+AZA,Mesa Gateway Airport,Mesa,US-AZ,medium_airport,33.3078,-111.655
+AZO,Kalamazoo/Battle Creek International Airport,Kalamazoo,US-MI,medium_airport,42.23211,-85.54964
+BDL,Bradley International Airport,Hartford,US-CT,large_airport,41.93856,-72.68802
+BED,Laurence G Hanscom Field,Bedford,US-MA,medium_airport,42.47,-71.289
+BET,Bethel Airport,Bethel,US-AK,medium_airport,60.7798,-161.838
+BFD,Bradford Regional Airport,Bradford,US-PA,medium_airport,41.8031,-78.6401
+BFF,Western Neb. Rgnl/William B. Heilig Airport,Scottsbluff,US-NE,medium_airport,41.874,-103.596
+BFI,King County International Airport - Boeing Field,Seattle,US-WA,medium_airport,47.52704,-122.29995
+BFL,Meadows Field,Bakersfield,US-CA,medium_airport,35.4336,-119.057
+BGM,Greater Binghamton/Edwin A Link field,Binghamton,US-NY,medium_airport,42.2087,-75.9798
+BGR,Bangor International Airport,Bangor,US-ME,medium_airport,44.80636,-68.82667
+BHB,Hancock County-Bar Harbor Airport,Bar Harbor,US-ME,medium_airport,44.45,-68.3615
+BHM,Birmingham-Shuttlesworth International Airport,Birmingham,US-AL,large_airport,33.56288,-86.75071
+BIH,Eastern Sierra Regional Airport,Bishop,US-CA,medium_airport,37.3731,-118.364
+BIL,Billings Logan International Airport,Billings,US-MT,medium_airport,45.80893,-108.54124
+BIS,Bismarck Municipal Airport,Bismarck,US-ND,medium_airport,46.77273,-100.74687
+BKG,Branson Airport,Branson,US-MO,medium_airport,36.53208,-93.20054
+BKW,Raleigh County Memorial Airport,Beaver,US-WV,medium_airport,37.7873,-81.1242
+BLD,Boulder City Municipal Airport,Boulder City,US-NV,medium_airport,35.94716,-114.8588
+BLI,Bellingham International Airport,Bellingham,US-WA,medium_airport,48.7928,-122.538
+BLV,Scott AFB/Midamerica Airport,Belleville,US-IL,medium_airport,38.5452,-89.8352
+BMI,Central Illinois Regional Airport at Bloomington-Normal,Bloomington/Normal,US-IL,medium_airport,40.4771,-88.9159
+BNA,Nashville International Airport,Nashville,US-TN,large_airport,36.1245,-86.6782
+BOI,Boise Air Terminal/Gowen Field,Boise,US-ID,large_airport,43.5644,-116.223
+BOS,Boston Logan International Airport,Boston,US-MA,large_airport,42.36197,-71.0079
+BPT,Jack Brooks Regional Airport,Beaumont/Port Arthur,US-TX,medium_airport,29.9508,-94.0207
+BQK,Brunswick Golden Isles Airport,Brunswick,US-GA,medium_airport,31.2588,-81.4665
+BQN,Rafael Hernández International Airport,Aguadilla,PR-U-A,medium_airport,18.4949,-67.1294
+BRD,Brainerd Lakes Regional Airport,Brainerd,US-MN,medium_airport,46.40286,-94.12973
+BRL,Southeast Iowa Regional Airport,Burlington,US-IA,medium_airport,40.7832,-91.1255
+BRO,Brownsville South Padre Island International Airport,Brownsville,US-TX,medium_airport,25.90724,-97.42523
+BRW,Wiley Post Will Rogers Memorial Airport,Utqiaġvik,US-AK,medium_airport,71.2854,-156.76601
+BTI,Barter Island Long Range Radar Station Airport,Barter Island,US-AK,medium_airport,70.134,-143.582
+BTM,Bert Mooney Airport,Butte,US-MT,medium_airport,45.9548,-112.497
+BTR,Baton Rouge Metropolitan Airport,Baton Rouge,US-LA,medium_airport,30.5332,-91.1496
+BTV,Patrick Leahy Burlington International Airport,Burlington,US-VT,medium_airport,44.4719,-73.1533
+BUF,Buffalo Niagara International Airport,Buffalo,US-NY,large_airport,42.9405,-78.7322
+BUR,Hollywood Burbank/Bob Hope Airport,Burbank,US-CA,large_airport,34.20283,-118.35805
+BWI,Baltimore/Washington International Thurgood Marshall Airport,Baltimore,US-MD,large_airport,39.1754,-76.6683
+BZN,Bozeman Yellowstone International Airport,Bozeman,US-MT,medium_airport,45.77885,-111.15371
+CAE,Columbia Metropolitan Airport,Columbia,US-SC,medium_airport,33.93817,-81.12302
+CAK,Akron Canton Regional Airport,Akron,US-OH,medium_airport,40.9161,-81.4422
+CCR,Buchanan Field,Concord,US-CA,medium_airport,37.9897,-122.057
+CDB,Cold Bay Airport,Cold Bay,US-AK,medium_airport,55.20787,-162.72503
+CDC,Cedar City Regional Airport,Cedar City,US-UT,medium_airport,37.701,-113.099
+CDR,Chadron Municipal Airport,Chadron,US-NE,medium_airport,42.8376,-103.095
+CDV,Merle K (Mudhole) Smith Airport,Cordova,US-AK,medium_airport,60.4918,-145.478
+CEC,Jack Mc Namara Field Airport,Crescent City,US-CA,medium_airport,41.77893,-124.2364
+CEZ,Cortez Municipal Airport,Cortez,US-CO,medium_airport,37.303,-108.628
+CGI,Cape Girardeau Regional Airport,Cape Girardeau,US-MO,medium_airport,37.2253,-89.5708
+CHA,Chattanooga Metropolitan Airport (Lovell Field),Chattanooga,US-TN,medium_airport,35.0353,-85.2038
+CHO,Charlottesville Albemarle Airport,Charlottesville,US-VA,medium_airport,38.1386,-78.4529
+CHS,Charleston International Airport,Charleston,US-SC,large_airport,32.89616,-80.03815
+CID,The Eastern Iowa Airport,Cedar Rapids,US-IA,medium_airport,41.8847,-91.7108
+CIU,Chippewa County International Airport,Kincheloe,US-MI,medium_airport,46.24204,-84.46208
+CKB,North Central West Virginia Airport,Bridgeport,US-WV,medium_airport,39.2966,-80.2281
+CLD,McClellan-Palomar Airport,Carlsbad,US-CA,medium_airport,33.1283,-117.28
+CLE,Cleveland Hopkins International Airport,Cleveland,US-OH,large_airport,41.4117,-81.8498
+CLL,Easterwood Field,College Station,US-TX,medium_airport,30.5886,-96.3638
+CLT,Charlotte Douglas International Airport,Charlotte,US-NC,large_airport,35.214,-80.9431
+CMH,John Glenn Columbus International Airport,Columbus,US-OH,large_airport,39.998,-82.8919
+CMI,University of Illinois Willard Airport,Savoy,US-IL,medium_airport,40.03982,-88.27625
+CMX,Houghton County Memorial Airport,Hancock,US-MI,medium_airport,47.1684,-88.4891
+CNM,Cavern City Air Terminal,Carlsbad,US-NM,medium_airport,32.3375,-104.263
+CNY,Canyonlands Regional Airport,Moab,US-UT,medium_airport,38.755,-109.755
+COD,Yellowstone Regional Airport,Cody,US-WY,medium_airport,44.5202,-109.024
+COS,Colorado Springs Airport,Colorado Springs,US-CO,large_airport,38.8058,-104.701
+COU,Columbia Regional Airport,Columbia,US-MO,medium_airport,38.8181,-92.2196
+CPR,Casper-Natrona County International Airport,Casper,US-WY,medium_airport,42.90738,-106.46161
+CPX,Benjamin Rivera Noriega Airport,Culebra,PR-U-A,medium_airport,18.31295,-65.30389
+CRP,Corpus Christi International Airport,Corpus Christi,US-TX,medium_airport,27.7704,-97.5012
+CRW,Yeager Airport,Charleston,US-WV,medium_airport,38.3731,-81.5932
+CSG,Columbus Airport,Columbus,US-GA,medium_airport,32.51642,-84.9396
+CVG,Cincinnati Northern Kentucky International Airport,Cincinnati / Covington,US-KY,large_airport,39.0488,-84.6678
+CVN,Clovis Municipal Airport,Clovis,US-NM,medium_airport,34.42659,-103.07879
+CWA,Central Wisconsin Airport,Mosinee,US-WI,medium_airport,44.77745,-89.67024
+CYS,Cheyenne Regional Jerry Olson Field,Cheyenne,US-WY,medium_airport,41.1557,-104.812
+DAB,Daytona Beach International Airport,Daytona Beach,US-FL,medium_airport,29.18255,-81.05946
+DAL,Dallas Love Field,Dallas,US-TX,large_airport,32.84478,-96.84765
+DAY,James M. Cox Dayton International Airport,Dayton,US-OH,medium_airport,39.9024,-84.2194
+DBQ,Dubuque Regional Airport,Dubuque,US-IA,medium_airport,42.402,-90.7095
+DCA,Ronald Reagan Washington National Airport,Washington,US-DC,large_airport,38.8521,-77.0377
+DDC,Dodge City Regional Airport,Dodge City,US-KS,medium_airport,37.7634,-99.9656
+DEC,Decatur Airport,Decatur,US-IL,medium_airport,39.8346,-88.8657
+DEN,Denver International Airport,Denver,US-CO,large_airport,39.86003,-104.67379
+DFW,Dallas Fort Worth International Airport,Dallas-Fort Worth,US-TX,large_airport,32.8968,-97.038
+DHN,Dothan Regional Airport,Dothan,US-AL,medium_airport,31.3213,-85.4496
+DIK,Dickinson Theodore Roosevelt Regional Airport,Dickinson,US-ND,medium_airport,46.79753,-102.8019
+DJT,President Donald J. Trump International Airport,West Palm Beach,US-FL,large_airport,26.6832,-80.0956
+DLG,Dillingham Airport,Dillingham,US-AK,medium_airport,59.0447,-158.505
+DLH,Duluth International Airport,Duluth,US-MN,medium_airport,46.84187,-92.19875
+DOV,Dover Civil Air Terminal/Dover Air Force Base,Dover,US-DE,medium_airport,39.1295,-75.466
+DRG,Deering Airport,Deering,US-AK,medium_airport,66.0689,-162.76691
+DRO,Durango La Plata County Airport,Durango,US-CO,medium_airport,37.1515,-107.754
+DSI,Destin Executive Airport,Destin,US-FL,medium_airport,30.4001,-86.4715
+DSM,Des Moines International Airport,Des Moines,US-IA,large_airport,41.53403,-93.65672
+DTW,Detroit Metropolitan Wayne County Airport,Detroit,US-MI,large_airport,42.21377,-83.35379
+DUJ,DuBois Regional Airport,Dubois,US-PA,medium_airport,41.1783,-78.8987
+DUT,Tom Madsen (Dutch Harbor) Airport,Unalaska,US-AK,medium_airport,53.89881,-166.545
+DVL,Devils Lake Regional Airport,Devils Lake,US-ND,medium_airport,48.11545,-98.9088
+EAR,Kearney Regional Airport,Kearney,US-NE,medium_airport,40.727,-99.0068
+EAT,Pangborn Memorial Airport,Wenatchee,US-WA,medium_airport,47.3989,-120.207
+EAU,Chippewa Valley Regional Airport,Eau Claire,US-WI,medium_airport,44.8658,-91.4843
+ECP,Northwest Florida Beaches International Airport,Panama City Beach,US-FL,medium_airport,30.35711,-85.79541
+EGE,Eagle County Regional Airport,Eagle,US-CO,medium_airport,39.6426,-106.918
+EGX,Egegik Airport,Egegik,US-AK,medium_airport,58.18439,-157.37487
+EKO,Elko Regional Airport,Elko,US-NV,medium_airport,40.8249,-115.792
+ELD,South Arkansas Regional Airport at Goodwin Field,El Dorado,US-AR,medium_airport,33.221,-92.8133
+ELM,Elmira Corning Regional Airport,Elmira/Corning,US-NY,medium_airport,42.1599,-76.8916
+ELP,El Paso International Airport,El Paso,US-TX,large_airport,31.80991,-106.37561
+EMK,Emmonak Airport,Emmonak,US-AK,medium_airport,62.7861,-164.491
+ENA,Kenai Municipal Airport,Kenai,US-AK,medium_airport,60.57095,-151.24517
+ERI,Erie International Tom Ridge Field,Erie,US-PA,medium_airport,42.08313,-80.17387
+ESC,Delta County Airport,Escanaba,US-MI,medium_airport,45.7232,-87.08862
+ESD,Orcas Island Airport,Eastsound,US-WA,medium_airport,48.7082,-122.91
+EUG,Eugene Airport,Eugene,US-OR,medium_airport,44.1246,-123.212
+EVV,Evansville Regional Airport,Evansville,US-IN,medium_airport,38.037,-87.5324
+EWB,New Bedford Regional Airport,New Bedford,US-MA,medium_airport,41.6761,-70.9569
+EWN,Coastal Carolina Regional Airport,New Bern,US-NC,medium_airport,35.073,-77.0429
+EWR,Newark Liberty International Airport,Newark,US-NJ,large_airport,40.6894,-74.17054
+EYW,Key West International Airport,Key West,US-FL,medium_airport,24.55612,-81.75958
+FAI,Fairbanks International Airport,Fairbanks,US-AK,medium_airport,64.8151,-147.856
+FAR,Hector International Airport,Fargo,US-ND,medium_airport,46.9207,-96.8158
+FAT,Fresno Yosemite International Airport,Fresno,US-CA,large_airport,36.77577,-119.71802
+FAY,Fayetteville Regional Airport - Grannis Field,Fayetteville,US-NC,medium_airport,34.9912,-78.8803
+FCA,Glacier Park International Airport,Kalispell,US-MT,medium_airport,48.3105,-114.256
+FLG,Flagstaff Pulliam Airport,Flagstaff,US-AZ,medium_airport,35.13976,-111.66983
+FLL,Fort Lauderdale Hollywood International Airport,Fort Lauderdale,US-FL,large_airport,26.0726,-80.1527
+FLO,Florence Regional Airport,Florence,US-SC,medium_airport,34.1854,-79.7239
+FNT,Bishop International Airport,Flint,US-MI,medium_airport,42.96929,-83.74335
+FOD,Fort Dodge Regional Airport,Fort Dodge,US-IA,medium_airport,42.55262,-94.19124
+FRD,Friday Harbor Airport,Friday Harbor,US-WA,medium_airport,48.52365,-123.02464
+FSD,Sioux Falls Regional Airport,Sioux Falls,US-SD,medium_airport,43.58546,-96.74115
+FSM,Fort Smith Regional Airport,Fort Smith,US-AR,medium_airport,35.3366,-94.3674
+FTW,Fort Worth Meacham International Airport,Fort Worth,US-TX,medium_airport,32.81992,-97.36082
+FWA,Fort Wayne International Airport,Fort Wayne,US-IN,medium_airport,40.9789,-85.19446
+FYU,Fort Yukon Airport,Fort Yukon,US-AK,medium_airport,66.57165,-145.24999
+GAL,Edward G. Pitka Sr Airport,Galena,US-AK,medium_airport,64.7362,-156.937
+GAM,Gambell Airport,Gambell,US-AK,medium_airport,63.76769,-171.7333
+GCC,Northeast Wyoming Regional Airport,Gillette,US-WY,medium_airport,44.3489,-105.539
+GCK,Garden City Regional Airport,Garden City,US-KS,medium_airport,37.9275,-100.724
+GCN,Grand Canyon National Park Airport,Grand Canyon - Tusayan,US-AZ,medium_airport,35.9524,-112.147
+GDV,Dawson Community Airport,Glendive,US-MT,medium_airport,47.13766,-104.80691
+GEG,Spokane International Airport,Spokane,US-WA,large_airport,47.6199,-117.534
+GFK,Grand Forks International Airport,Grand Forks,US-ND,medium_airport,47.9493,-97.1761
+GGG,East Texas Regional Airport,Longview,US-TX,medium_airport,32.384,-94.7115
+GGW,Glasgow Valley County Airport Wokal Field,Glasgow,US-MT,medium_airport,48.2125,-106.615
+GJT,Grand Junction Regional Airport,Grand Junction,US-CO,medium_airport,39.12666,-108.52939
+GKN,Gulkana Airport,Gulkana,US-AK,medium_airport,62.15586,-145.45466
+GLH,Mid Delta Regional Airport,Greenville,US-MS,medium_airport,33.4829,-90.9856
+GNV,Gainesville Regional Airport,Gainesville,US-FL,medium_airport,29.6901,-82.2718
+GPT,Gulfport Biloxi International Airport,Gulfport,US-MS,medium_airport,30.40558,-89.06984
+GRB,Austin Straubel International Airport,Green Bay,US-WI,medium_airport,44.48346,-88.1308
+GRI,Central Nebraska Regional Airport,Grand Island,US-NE,medium_airport,40.9675,-98.3096
+GRK,Killeen Regional Airport / Robert Gray Army Airfield,Fort Cavazos,US-TX,medium_airport,31.0672,-97.8289
+GRR,Gerald R. Ford International Airport,Grand Rapids,US-MI,large_airport,42.8808,-85.5228
+GSO,Piedmont Triad International Airport,Greensboro,US-NC,large_airport,36.09937,-79.93726
+GSP,Greenville-Spartanburg International Airport,Greenville/Greer/Spartanburg,US-SC,medium_airport,34.8957,-82.2189
+GST,Gustavus Airport,Gustavus,US-AK,medium_airport,58.4253,-135.707
+GTF,Great Falls International Airport,Great Falls,US-MT,medium_airport,47.482,-111.371
+GTR,Golden Triangle Regional Airport,Columbus/W Point/Starkville,US-MS,medium_airport,33.4503,-88.5914
+GUC,Gunnison Crested Butte Regional Airport,Gunnison,US-CO,medium_airport,38.53467,-106.93457
+GUM,Antonio B. Won Pat International Airport,Hagåtña,GU-U-A,large_airport,13.485,144.79728
+GUP,Gallup Municipal Airport,Gallup,US-NM,medium_airport,35.51165,-108.78817
+GYY,Gary/Chicago International Airport,Gary,US-IN,medium_airport,41.61709,-87.41321
+HCR,Holy Cross Airport,Holy Cross,US-AK,medium_airport,62.1883,-159.77499
+HDN,Yampa Valley Airport,Hayden,US-CO,medium_airport,40.4812,-107.218
+HGR,Hagerstown Regional Richard A Henson Field,Hagerstown,US-MD,medium_airport,39.70877,-77.72801
+HHH,Hilton Head Airport,Hilton Head Island,US-SC,medium_airport,32.2244,-80.6975
+HHR,Jack Northrop Field Hawthorne Municipal Airport,Hawthorne,US-CA,medium_airport,33.9228,-118.335
+HIB,Range Regional Airport,Hibbing,US-MN,medium_airport,47.38483,-92.8369
+HII,Lake Havasu City Airport,Lake Havasu City,US-AZ,medium_airport,34.57051,-114.35774
+HLN,Helena Regional Airport,Helena,US-MT,medium_airport,46.6068,-111.983
+HNL,Daniel K. Inouye International Airport,"Honolulu, Oahu",US-HI,large_airport,21.31839,-157.92567
+HNM,Hana Airport,Hana,US-HI,medium_airport,20.7956,-156.01401
+HNS,Haines Airport,Haines,US-AK,medium_airport,59.24392,-135.52392
+HOB,Lea County Regional Airport,Hobbs,US-NM,medium_airport,32.6875,-103.217
+HOM,Homer Airport,Homer,US-AK,medium_airport,59.64446,-151.47923
+HOT,Memorial Field Airport,Hot Springs,US-AR,medium_airport,34.4788,-93.09626
+HOU,William P. Hobby Airport,Houston,US-TX,large_airport,29.64534,-95.27681
+HPN,Westchester County Airport,White Plains,US-NY,medium_airport,41.067,-73.7076
+HRL,Valley International Airport,Harlingen,US-TX,medium_airport,26.2285,-97.6544
+HRO,Boone County Airport,Harrison,US-AR,medium_airport,36.2615,-93.1547
+HSL,Huslia Airport,Huslia,US-AK,medium_airport,65.6979,-156.351
+HSV,Huntsville International Airport,Huntsville,US-AL,medium_airport,34.63624,-86.77438
+HTS,Tri-State Airport / Milton J. Ferguson Field,Huntington,US-WV,medium_airport,38.3667,-82.558
+HVN,Tweed New Haven Airport,New Haven,US-CT,medium_airport,41.26287,-72.88769
+HVR,Havre City County Airport,Havre,US-MT,medium_airport,48.54139,-109.76286
+HYA,Cape Cod Gateway Airport,Hyannis,US-MA,medium_airport,41.6693,-70.2804
+HYS,Hays Regional Airport,Hays,US-KS,medium_airport,38.84452,-99.27315
+IAD,Washington Dulles International Airport,Dulles,US-VA,large_airport,38.9445,-77.4558
+IAG,Niagara Falls International Airport,Niagara Falls,US-NY,medium_airport,43.1073,-78.9462
+IAH,George Bush Intercontinental Airport,Houston,US-TX,large_airport,29.9844,-95.3414
+IAN,Bob Baker Memorial Airport,Kiana,US-AK,medium_airport,66.97613,-160.43901
+ICT,Wichita Dwight D. Eisenhower National Airport,Wichita,US-KS,medium_airport,37.65031,-97.42858
+IDA,Idaho Falls Regional Airport,Idaho Falls,US-ID,medium_airport,43.5146,-112.071
+ILG,Wilmington Airport,Wilmington,US-DE,medium_airport,39.6787,-75.6065
+ILI,Iliamna Airport,Iliamna,US-AK,medium_airport,59.7544,-154.911
+ILM,Wilmington International Airport,Wilmington,US-NC,medium_airport,34.27235,-77.90512
+IMT,Ford Airport,Kingsford,US-MI,medium_airport,45.81911,-88.11456
+IND,Indianapolis International Airport,Indianapolis,US-IN,large_airport,39.7173,-86.2944
+INL,Falls International Airport,International Falls,US-MN,medium_airport,48.5662,-93.4031
+IPL,Imperial County Airport,Imperial,US-CA,medium_airport,32.83539,-115.57403
+IPT,Williamsport Regional Airport,Williamsport,US-PA,medium_airport,41.24213,-76.92245
+IRK,Kirksville Regional Airport,Kirksville,US-MO,medium_airport,40.0935,-92.5449
+ISP,Long Island MacArthur Airport,Islip,US-NY,medium_airport,40.79632,-73.1017
+ITH,Ithaca Tompkins Regional Airport,Ithaca,US-NY,medium_airport,42.491,-76.4584
+ITO,Hilo International Airport,Hilo,US-HI,medium_airport,19.72135,-155.04543
+JAC,Jackson Hole Airport,Jackson,US-WY,medium_airport,43.6073,-110.738
+JAN,Jackson-Medgar Wiley Evers International Airport,Jackson,US-MS,medium_airport,32.3112,-90.0759
+JAX,Jacksonville International Airport,Jacksonville,US-FL,large_airport,30.49247,-81.68781
+JBR,Jonesboro Municipal Airport,Jonesboro,US-AR,medium_airport,35.8317,-90.6464
+JFK,John F. Kennedy International Airport,New York,US-NY,large_airport,40.63945,-73.77932
+JHM,Kapalua Airport,Lahaina,US-HI,medium_airport,20.9629,-156.673
+JLN,Joplin Regional Airport,Joplin,US-MO,medium_airport,37.1518,-94.4983
+JMS,Jamestown Regional Airport,Jamestown,US-ND,medium_airport,46.9297,-98.6782
+JNU,Juneau International Airport,Juneau,US-AK,medium_airport,58.35494,-134.57442
+JST,John Murtha Johnstown Cambria County Airport,Johnstown,US-PA,medium_airport,40.3161,-78.8339
+KLW,Klawock Airport,Klawock,US-AK,medium_airport,55.5792,-133.076
+KOA,Ellison Onizuka Kona International Airport at Keāhole,Kailua-Kona,US-HI,large_airport,19.73878,-156.0456
+KTN,Ketchikan International Airport,Ketchikan,US-AK,medium_airport,55.3556,-131.714
+LAF,Purdue University Airport,West Lafayette,US-IN,medium_airport,40.41288,-86.93936
+LAL,Lakeland Linder International Airport,Lakeland,US-FL,medium_airport,27.98927,-82.02071
+LAN,Capital Region International Airport,Lansing,US-MI,medium_airport,42.77758,-84.58572
+LAR,Laramie Regional Airport,Laramie,US-WY,medium_airport,41.3121,-105.675
+LAS,Harry Reid International Airport,Las Vegas,US-NV,large_airport,36.08336,-115.15182
+LAW,Lawton Fort Sill Regional Airport,Lawton,US-OK,medium_airport,34.5677,-98.4166
+LAX,Los Angeles International Airport,Los Angeles,US-CA,large_airport,33.9425,-118.408
+LBB,Lubbock Preston Smith International Airport,Lubbock,US-TX,medium_airport,33.6636,-101.823
+LBE,Arnold Palmer Regional Airport,Latrobe,US-PA,medium_airport,40.2759,-79.4048
+LBF,North Platte Regional Airport Lee Bird Field,North Platte,US-NE,medium_airport,41.1262,-100.684
+LBL,Liberal Mid-America Regional Airport,Liberal,US-KS,medium_airport,37.0442,-100.96
+LCH,Lake Charles Regional Airport,Lake Charles,US-LA,medium_airport,30.1261,-93.2233
+LCK,Rickenbacker International Airport,Columbus,US-OH,medium_airport,39.8138,-82.9278
+LEB,Lebanon Municipal Airport,Lebanon,US-NH,medium_airport,43.6261,-72.3042
+LEX,Blue Grass Airport,Lexington,US-KY,medium_airport,38.03507,-84.60674
+LFT,Lafayette Regional Airport,Lafayette,US-LA,medium_airport,30.2053,-91.9876
+LGA,LaGuardia Airport,New York,US-NY,large_airport,40.7772,-73.8726
+LGB,Long Beach International Airport,Long Beach,US-CA,large_airport,33.81652,-118.14989
+LIH,Lihue Airport,"Lihue, Kauai",US-HI,large_airport,21.97439,-159.33715
+LIT,Bill & Hillary Clinton National Airport/Adams Field,Little Rock,US-AR,medium_airport,34.72922,-92.22359
+LNK,Lincoln Airport,Lincoln,US-NE,medium_airport,40.84488,-96.76178
+LNS,Lancaster Airport,Lancaster,US-PA,medium_airport,40.1217,-76.2961
+LNY,Lanai Airport,Lanai City,US-HI,medium_airport,20.78568,-156.95132
+LRD,Laredo International Airport,Laredo,US-TX,medium_airport,27.5438,-99.4616
+LRU,Las Cruces International Airport,Las Cruces,US-NM,medium_airport,32.2894,-106.922
+LSE,La Crosse Regional Airport,La Crosse,US-WI,medium_airport,43.879,-91.2567
+LUK,Cincinnati Municipal Airport Lunken Field,Cincinnati,US-OH,medium_airport,39.10236,-84.41894
+LUR,Cape Lisburne LRRS Airport,Cape Lisburne,US-AK,medium_airport,68.8751,-166.11
+LWB,Greenbrier Valley Airport,Lewisburg,US-WV,medium_airport,37.85791,-80.40044
+LWS,Lewiston Nez Perce County Airport,Lewiston,US-ID,medium_airport,46.3745,-117.015
+LYH,Lynchburg Regional Airport - Preston Glenn Field,Lynchburg,US-VA,medium_airport,37.3267,-79.2004
+MAF,Midland International Air and Space Port,Midland,US-TX,medium_airport,31.9425,-102.202
+MAZ,Eugenio Maria De Hostos Airport,Mayaguez,PR-U-A,medium_airport,18.2557,-67.1485
+MBS,MBS International Airport,Freeland,US-MI,medium_airport,43.53318,-84.0831
+MCE,Merced Regional Macready Field,Merced,US-CA,medium_airport,37.2847,-120.514
+MCG,McGrath Airport,McGrath,US-AK,medium_airport,62.9529,-155.606
+MCI,Kansas City International Airport,Kansas City,US-MO,large_airport,39.3017,-94.71389
+MCK,McCook Ben Nelson Regional Airport,McCook,US-NE,medium_airport,40.20779,-100.59279
+MCN,Middle Georgia Regional Airport,Macon,US-GA,medium_airport,32.6928,-83.6492
+MCO,Orlando International Airport,Orlando,US-FL,large_airport,28.4294,-81.309
+MCW,Mason City Municipal Airport,Mason City,US-IA,medium_airport,43.1598,-93.32972
+MDT,Harrisburg International Airport,Harrisburg,US-PA,large_airport,40.19284,-76.76233
+MDW,Chicago Midway International Airport,Chicago,US-IL,large_airport,41.786,-87.7524
+MEI,Key Field / Meridian Regional Airport,Meridian,US-MS,medium_airport,32.3326,-88.7519
+MEM,Frederick W. Smith International Airport,Memphis,US-TN,large_airport,35.04384,-89.97634
+MFE,McAllen Miller International Airport,McAllen,US-TX,medium_airport,26.17614,-98.23796
+MFR,Rogue Valley International-Medford Airport,Medford,US-OR,medium_airport,42.3742,-122.873
+MGC,Michigan City Municipal Airport,Michigan City,US-IN,medium_airport,41.7033,-86.8212
+MGM,Montgomery Regional (Dannelly Field) Airport,Montgomery,US-AL,medium_airport,32.3006,-86.394
+MGW,Morgantown Municipal Airport Walter L. (Bill) Hart Field,Morgantown,US-WV,medium_airport,39.64331,-79.9176
+MHK,Manhattan Regional Airport,Manhattan,US-KS,medium_airport,39.141,-96.6708
+MHT,Manchester-Boston Regional Airport,Manchester,US-NH,medium_airport,42.9326,-71.4357
+MIA,Miami International Airport,Miami,US-FL,large_airport,25.79601,-80.28975
+MKE,General Mitchell International Airport,Milwaukee,US-WI,large_airport,42.9472,-87.8966
+MKG,Muskegon County Airport,Muskegon,US-MI,medium_airport,43.1695,-86.2382
+MKK,Molokai Airport,Kaunakakai,US-HI,medium_airport,21.1529,-157.09599
+MKL,McKellar-Sipes Regional Airport,Jackson,US-TN,medium_airport,35.5999,-88.9156
+MLB,Melbourne Orlando International Airport,Melbourne,US-FL,medium_airport,28.10201,-80.64109
+MLI,Quad City International Airport,Moline,US-IL,medium_airport,41.4485,-90.5075
+MLU,Monroe Regional Airport,Monroe,US-LA,medium_airport,32.5109,-92.0377
+MMH,Mammoth Yosemite Airport,Mammoth Lakes,US-CA,medium_airport,37.62538,-118.84306
+MOB,Mobile Regional Airport,Mobile,US-AL,medium_airport,30.6912,-88.2428
+MOT,Minot International Airport,Minot,US-ND,medium_airport,48.25801,-101.27912
+MQT,Marquette Sawyer Regional Airport,Gwinn,US-MI,medium_airport,46.3515,-87.39588
+MRI,Merrill Field,Anchorage,US-AK,medium_airport,61.21279,-149.84399
+MRY,Monterey Regional Airport,Monterey,US-CA,medium_airport,36.58678,-121.84418
+MSL,Northwest Alabama Regional Airport,Muscle Shoals,US-AL,medium_airport,34.74512,-87.61298
+MSN,Dane County Regional Truax Field,Madison,US-WI,medium_airport,43.1399,-89.3375
+MSO,Missoula Montana Airport,Missoula,US-MT,medium_airport,46.91582,-114.09111
+MSP,Minneapolis–Saint Paul International Airport / Wold–Chamberlain Field,Minneapolis,US-MN,large_airport,44.88008,-93.22174
+MSS,Massena International Airport Richards Field,Massena,US-NY,medium_airport,44.93616,-74.8443
+MSY,Louis Armstrong New Orleans International Airport,New Orleans,US-LA,large_airport,29.9934,-90.26467
+MTJ,Montrose Regional Airport,Montrose,US-CO,medium_airport,38.5098,-107.894
+MUE,Waimea Kohala Airport,Waimea (Kamuela),US-HI,medium_airport,20.0013,-155.668
+MWA,Veterans Airport of Southern Illinois,Marion,US-IL,medium_airport,37.75121,-89.01657
+MWL,Mineral Wells Regional Airport,Mineral Wells,US-TX,medium_airport,32.7816,-98.0602
+MYL,McCall Municipal Airport,McCall,US-ID,medium_airport,44.88884,-116.10111
+MYR,Myrtle Beach International Airport,Myrtle Beach,US-SC,large_airport,33.6797,-78.9283
+MYU,Mekoryuk Airport,Mekoryuk,US-AK,medium_airport,60.37234,-166.26975
+NPT,Newport State Airport,Newport,US-RI,medium_airport,41.53221,-71.28104
+NRR,José Aponte de la Torre Airport,Ceiba,PR-U-A,medium_airport,18.24726,-65.63979
+NUI,Nuiqsut Airport,Nuiqsut,US-AK,medium_airport,70.21,-151.006
+OAJ,Albert J Ellis Airport,Richlands,US-NC,medium_airport,34.8292,-77.6121
+OAK,Oakland San Francisco Bay Airport,Oakland,US-CA,large_airport,37.72008,-122.22118
+OCE,Ocean City Municipal Airport,Ocean City,US-MD,medium_airport,38.3104,-75.124
+OGD,Ogden Hinckley Airport,Ogden,US-UT,medium_airport,41.1959,-112.012
+OGG,Kahului International Airport,Kahului,US-HI,large_airport,20.89626,-156.43184
+OGS,Ogdensburg International Airport,Ogdensburg,US-NY,medium_airport,44.6819,-75.4655
+OKC,OKC Will Rogers World Airport,Oklahoma City,US-OK,large_airport,35.39339,-97.59825
+OLF,L M Clayton Airport,Wolf Point,US-MT,medium_airport,48.0945,-105.575
+OLM,Olympia Regional Airport,Olympia,US-WA,medium_airport,46.9694,-122.903
+OMA,Eppley Airfield,Omaha,US-NE,large_airport,41.3032,-95.8941
+OME,Nome Airport,Nome,US-AK,medium_airport,64.5122,-165.44501
+ONT,Ontario International Airport,Ontario,US-CA,large_airport,34.056,-117.601
+OPF,Miami-Opa Locka Executive Airport,Miami,US-FL,medium_airport,25.907,-80.2784
+ORD,Chicago O'Hare International Airport,Chicago,US-IL,large_airport,41.9786,-87.9048
+ORF,Norfolk International Airport,Norfolk,US-VA,large_airport,36.89534,-76.201
+ORH,Worcester Regional Airport,Worcester,US-MA,medium_airport,42.2673,-71.8757
+ORT,Northway Airport,Northway,US-AK,medium_airport,62.9613,-141.929
+OTH,Southwest Oregon Regional Airport,North Bend,US-OR,medium_airport,43.4171,-124.246
+OTZ,Ralph Wien Memorial Airport,Kotzebue,US-AK,medium_airport,66.8847,-162.599
+OWB,Owensboro Daviess County Airport,Owensboro,US-KY,medium_airport,37.7401,-87.1668
+PAE,Seattle Paine Field International Airport,Everett,US-WA,medium_airport,47.9063,-122.282
+PAH,Barkley Regional Airport,Paducah,US-KY,medium_airport,37.0608,-88.7738
+PBG,Plattsburgh International Airport,Plattsburgh,US-NY,medium_airport,44.6509,-73.4681
+PDK,DeKalb Peachtree Airport,Atlanta,US-GA,medium_airport,33.87633,-84.30213
+PDT,Eastern Oregon Regional Airport at Pendleton,Pendleton,US-OR,medium_airport,45.6951,-118.841
+PDX,Portland International Airport,Portland,US-OR,large_airport,45.5887,-122.598
+PGA,Page Municipal Airport,Page,US-AZ,medium_airport,36.92423,-111.44772
+PGD,Punta Gorda Airport,Punta Gorda,US-FL,medium_airport,26.9202,-81.9905
+PGV,Pitt-Greenville Airport,Greenville,US-NC,medium_airport,35.63553,-77.38426
+PHF,Newport News Williamsburg International Airport,Newport News,US-VA,medium_airport,37.1319,-76.493
+PHL,Philadelphia International Airport,Philadelphia,US-PA,large_airport,39.8719,-75.2411
+PHX,Phoenix Sky Harbor International Airport,Phoenix,US-AZ,large_airport,33.4353,-112.0059
+PIA,General Wayne A. Downing Peoria International Airport,Peoria,US-IL,medium_airport,40.66384,-89.69263
+PIB,Hattiesburg Laurel Regional Airport,Moselle,US-MS,medium_airport,31.4671,-89.3371
+PIE,St. Petersburg Clearwater International Airport,Pinellas Park,US-FL,large_airport,27.9102,-82.6874
+PIH,Pocatello Regional Airport,Pocatello,US-ID,medium_airport,42.9098,-112.596
+PIR,Pierre Regional Airport,Pierre,US-SD,medium_airport,44.3827,-100.286
+PIT,Pittsburgh International Airport,Pittsburgh,US-PA,large_airport,40.4915,-80.2329
+PIZ,Point Lay LRRS Airport,Point Lay,US-AK,medium_airport,69.7329,-163.00501
+PKB,Mid Ohio Valley Regional Airport,Parkersburg (Williamstown),US-WV,medium_airport,39.3451,-81.4392
+PLN,Pellston Regional Airport of Emmet County Airport,Pellston,US-MI,medium_airport,45.5709,-84.7967
+PNS,Pensacola International Airport,Pensacola,US-FL,large_airport,30.47272,-87.18664
+PPG,Pago Pago International Airport,Pago Pago,AS-WT,large_airport,-14.331,-170.71001
+PQI,Presque Isle International Airport,Presque Isle,US-ME,medium_airport,46.689,-68.0448
+PRC,Prescott Regional Airport - Ernest A. Love Field,Prescott,US-AZ,medium_airport,34.6535,-112.41988
+PSC,Tri Cities Airport,Pasco,US-WA,medium_airport,46.2647,-119.119
+PSE,Mercedita International Airport,Ponce,PR-U-A,medium_airport,18.0083,-66.563
+PSG,Petersburg James A Johnson Airport,Petersburg,US-AK,medium_airport,56.8017,-132.94501
+PSM,Portsmouth International Airport at Pease,Portsmouth,US-NH,medium_airport,43.0779,-70.8233
+PSP,Palm Springs International Airport,Palm Springs,US-CA,large_airport,33.8297,-116.507
+PTH,Port Heiden Airport,Port Heiden,US-AK,medium_airport,56.95789,-158.63022
+PTU,Platinum Airport,Platinum,US-AK,medium_airport,59.01768,-161.82793
+PUB,Pueblo Memorial Airport,Pueblo,US-CO,medium_airport,38.2891,-104.497
+PUW,Pullman-Moscow Regional Airport,Pullman,US-WA,medium_airport,46.7416,-117.11163
+PVD,Rhode Island T. F. Green International Airport,Providence/Warwick,US-RI,large_airport,41.72504,-71.42567
+PVU,Provo Municipal Airport,Provo,US-UT,medium_airport,40.21889,-111.72244
+PWM,Portland International Jetport,Portland,US-ME,large_airport,43.6462,-70.3093
+RAP,Rapid City Regional Airport,Rapid City,US-SD,medium_airport,44.0453,-103.057
+RBY,Ruby Airport,Ruby,US-AK,medium_airport,64.7272,-155.47
+RDD,Redding Municipal Airport,Redding,US-CA,medium_airport,40.509,-122.293
+RDM,Roberts Field,Redmond,US-OR,medium_airport,44.2541,-121.15
+RDU,Raleigh-Durham International Airport,Raleigh/Durham,US-NC,large_airport,35.87866,-78.7873
+RFD,Chicago Rockford International Airport,Chicago/Rockford,US-IL,medium_airport,42.1954,-89.0972
+RHI,Rhinelander Oneida County Airport,Rhinelander,US-WI,medium_airport,45.6312,-89.4675
+RIC,Richmond International Airport,Richmond,US-VA,large_airport,37.5052,-77.3197
+RIW,Central Wyoming Regional Airport,Riverton,US-WY,medium_airport,43.0642,-108.46
+RKD,Knox County Regional Airport,Rockland,US-ME,medium_airport,44.0601,-69.0992
+RKS,Southwest Wyoming Regional Airport,Rock Springs,US-WY,medium_airport,41.5942,-109.065
+RNO,Reno Tahoe International Airport,Reno,US-NV,large_airport,39.4991,-119.768
+ROA,Roanoke–Blacksburg Regional Airport,Roanoke,US-VA,medium_airport,37.3255,-79.9754
+ROC,Frederick Douglass Greater Rochester International Airport,Rochester,US-NY,large_airport,43.1189,-77.6724
+ROP,Rota International Airport,Rota Island,MP-U-A,large_airport,14.17327,145.2411
+ROW,Roswell Air Center Airport,Roswell,US-NM,medium_airport,33.3016,-104.531
+RST,Rochester International Airport,Rochester,US-MN,medium_airport,43.9083,-92.5
+RSW,Southwest Florida International Airport,Fort Myers,US-FL,large_airport,26.53469,-81.75282
+RUT,Rutland - Southern Vermont Regional Airport,Rutland,US-VT,medium_airport,43.5294,-72.9496
+SAF,Santa Fe Municipal Airport,Santa Fe,US-NM,medium_airport,35.6171,-106.089
+SAN,San Diego International Airport,San Diego,US-CA,large_airport,32.7336,-117.19
+SAT,San Antonio International Airport,San Antonio,US-TX,large_airport,29.5337,-98.4698
+SAV,Savannah Hilton Head International Airport,Savannah,US-GA,large_airport,32.12659,-81.19998
+SBA,Santa Barbara Municipal Airport,Santa Barbara,US-CA,medium_airport,34.4262,-119.84
+SBD,San Bernardino International Airport,San Bernardino,US-CA,large_airport,34.09672,-117.2366
+SBN,South Bend International Airport,South Bend,US-IN,medium_airport,41.7083,-86.31692
+SBP,San Luis County Regional Airport,San Luis Obispo,US-CA,medium_airport,35.2368,-120.642
+SBY,Salisbury Ocean City Wicomico Regional Airport,Salisbury,US-MD,medium_airport,38.3405,-75.5103
+SCC,Deadhorse Airport,Deadhorse,US-AK,medium_airport,70.1947,-148.465
+SCE,State College Regional Airport,State College,US-PA,medium_airport,40.84937,-77.84852
+SCK,Stockton Metropolitan Airport,Stockton,US-CA,medium_airport,37.89328,-121.23808
+SDF,Louisville Muhammad Ali International Airport,Louisville,US-KY,large_airport,38.1706,-85.73508
+SDP,Sand Point Airport,Sand Point,US-AK,medium_airport,55.31391,-160.5221
+SDY,Sidney - Richland Regional Airport,Sidney,US-MT,medium_airport,47.70514,-104.19442
+SEA,Seattle–Tacoma International Airport,Seattle,US-WA,large_airport,47.44794,-122.31028
+SFB,Orlando Sanford International Airport,Orlando,US-FL,large_airport,28.77428,-81.23463
+SFO,San Francisco International Airport,San Francisco,US-CA,large_airport,37.61981,-122.37482
+SGF,Springfield Branson National Airport,Springfield,US-MO,medium_airport,37.24505,-93.3886
+SGU,St George Regional Airport,St George,US-UT,medium_airport,37.03639,-113.51031
+SHD,Shenandoah Valley Regional Airport,Weyers Cave,US-VA,medium_airport,38.2638,-78.8964
+SHR,Sheridan County Airport,Sheridan,US-WY,medium_airport,44.7692,-106.98
+SHV,Shreveport Regional Airport,Shreveport,US-LA,medium_airport,32.44475,-93.82674
+SIG,Fernando Luis Ribas Dominicci Airport,San Juan,PR-U-A,medium_airport,18.4568,-66.0981
+SIT,Sitka Rocky Gutierrez Airport,Sitka,US-AK,medium_airport,57.0471,-135.362
+SJC,Mineta San Jose International Airport,San Jose,US-CA,large_airport,37.36245,-121.92919
+SJT,San Angelo Regional Mathis Field,San Angelo,US-TX,medium_airport,31.3577,-100.496
+SJU,Luis Munoz Marin International Airport,San Juan,PR-U-A,large_airport,18.4394,-66.0018
+SLC,Salt Lake City International Airport,Salt Lake City,US-UT,large_airport,40.78886,-111.97987
+SLE,Salem-Willamette Valley Airport/McNary Field,Salem,US-OR,medium_airport,44.9095,-123.003
+SLK,Adirondack Regional Airport,Saranac Lake,US-NY,medium_airport,44.38691,-74.20463
+SLN,Salina Municipal Airport,Salina,US-KS,medium_airport,38.791,-97.6522
+SMF,Sacramento International Airport,Sacramento,US-CA,large_airport,38.6954,-121.591
+SMN,Lemhi County Airport,Salmon,US-ID,medium_airport,45.12223,-113.88196
+SMX,Santa Maria Public Airport Captain G Allan Hancock Field,Santa Maria,US-CA,medium_airport,34.8989,-120.457
+SNA,John Wayne Orange County International Airport,Santa Ana,US-CA,large_airport,33.67506,-117.86928
+SNP,St Paul Island Airport,St Paul Island,US-AK,medium_airport,57.16631,-170.22255
+SOW,Show Low Regional Airport,Show Low,US-AZ,medium_airport,34.26406,-110.00709
+SPI,Abraham Lincoln Capital Airport,Springfield,US-IL,medium_airport,39.8441,-89.6779
+SPN,Saipan International Airport,"I Fadang, Saipan",MP-U-A,medium_airport,15.11938,145.72885
+SPS,Wichita Falls Municipal Airport / Sheppard Air Force Base,Wichita Falls,US-TX,medium_airport,33.9888,-98.4919
+SQL,San Carlos Airport,San Carlos,US-CA,medium_airport,37.51313,-122.25084
+SRQ,Sarasota Bradenton International Airport,Sarasota/Bradenton,US-FL,large_airport,27.39463,-82.55436
+STC,Saint Cloud Regional Airport,Saint Cloud,US-MN,medium_airport,45.5466,-94.0599
+STG,St George Airport,St George,US-AK,medium_airport,56.57735,-169.66382
+STL,St. Louis Lambert International Airport,St Louis,US-MO,large_airport,38.7487,-90.37
+STS,Charles M. Schulz Sonoma County Airport,Santa Rosa,US-CA,medium_airport,38.509,-122.813
+STT,Cyril E. King Airport,Charlotte Amalie,VI-ST,large_airport,18.33724,-64.97335
+STX,Henry E. Rohlsen Airport,Christiansted,VI-SC,medium_airport,17.70141,-64.80261
+SUN,Friedman Memorial Airport,Hailey,US-ID,medium_airport,43.5044,-114.296
+SUX,Sioux Gateway Airport / Brigadier General Bud Day Field,Sioux City,US-IA,medium_airport,42.39761,-96.38224
+SVA,Savoonga Airport,Savoonga,US-AK,medium_airport,63.6864,-170.493
+SVC,Grant County Airport,Silver City,US-NM,medium_airport,32.6367,-108.15474
+SWF,New York Stewart International Airport,Newburgh,US-NY,medium_airport,41.50421,-74.1089
+SWO,Stillwater Regional Airport,Stillwater,US-OK,medium_airport,36.16213,-97.08558
+SYR,Syracuse Hancock International Airport,Syracuse,US-NY,large_airport,43.1112,-76.1063
+TBN,Waynesville-St. Robert Regional Airport-Forney Field,Fort Leonard Wood,US-MO,medium_airport,37.7416,-92.1407
+TEB,Teterboro Airport,Teterboro,US-NJ,medium_airport,40.8501,-74.0608
+TEX,Telluride Regional Airport,Telluride,US-CO,medium_airport,37.9538,-107.908
+TIQ,Francisco Manglona Borja / Tinian International Airport,Tinian Island,MP-U-A,medium_airport,14.99921,145.61936
+TIW,Tacoma Narrows Airport,Tacoma,US-WA,medium_airport,47.26741,-122.57729
+TKF,Truckee Tahoe Airport,Truckee,US-CA,medium_airport,39.31863,-120.14056
+TLH,Tallahassee International Airport,Tallahassee,US-FL,medium_airport,30.40121,-84.35433
+TOL,Eugene F. Kranz Toledo Express Airport,Toledo,US-OH,medium_airport,41.5868,-83.8078
+TPA,Tampa International Airport,Tampa,US-FL,large_airport,27.9755,-82.5332
+TRI,Tri-Cities Regional TN/VA Airport,Blountville,US-TN,medium_airport,36.4752,-82.4074
+TSM,Taos Regional Airport,Taos,US-NM,medium_airport,36.45249,-105.67749
+TTN,Trenton Mercer Airport,Ewing Township,US-NJ,medium_airport,40.2767,-74.8135
+TUL,Tulsa International Airport,Tulsa,US-OK,large_airport,36.19708,-95.88622
+TUP,Tupelo Regional Airport,Tupelo,US-MS,medium_airport,34.2681,-88.7699
+TUS,Tucson International Airport,Tucson,US-AZ,large_airport,32.115,-110.93805
+TVC,Cherry Capital Airport,Traverse City,US-MI,medium_airport,44.7414,-85.5822
+TVF,Thief River Falls Regional Airport,Thief River Falls,US-MN,medium_airport,48.0657,-96.185
+TWF,Joslin Field Magic Valley Regional Airport,Twin Falls,US-ID,medium_airport,42.4818,-114.488
+TXK,Texarkana Regional Airport (Webb Field),Texarkana,US-AR,medium_airport,33.4537,-93.991
+TYR,Tyler Pounds Regional Airport,Tyler,US-TX,medium_airport,32.3541,-95.4024
+TYS,McGhee Tyson Airport,Knoxville/Maryville,US-TN,large_airport,35.811,-83.994
+UIN,Quincy Regional Airport Baldwin Field,Quincy,US-IL,medium_airport,39.9427,-91.1946
+UNK,Unalakleet Airport,Unalakleet,US-AK,medium_airport,63.8884,-160.799
+USA,Concord-Padgett Regional Airport,Concord,US-NC,medium_airport,35.3878,-80.7091
+UST,Northeast Florida Regional Airport,St Augustine,US-FL,medium_airport,29.9592,-81.3398
+UTO,Indian Mountain LRRS Airport,Utopia Creek,US-AK,medium_airport,65.9928,-153.70399
+VCT,Victoria Regional Airport,Victoria,US-TX,medium_airport,28.8526,-96.9185
+VDZ,Valdez Pioneer Field,Valdez,US-AK,medium_airport,61.13271,-146.24657
+VEL,Vernal Regional Airport,Vernal,US-UT,medium_airport,40.43621,-109.51166
+VLD,Valdosta Regional Airport,Valdosta,US-GA,medium_airport,30.7825,-83.2767
+VPS,Destin-Fort Walton Beach Airport,Valparaiso,US-FL,medium_airport,30.48132,-86.51584
+VQS,Antonio Rivera Rodriguez Airport,Vieques,PR-U-A,medium_airport,18.1348,-65.4936
+VRB,Vero Beach Regional Airport,Vero Beach,US-FL,medium_airport,27.6556,-80.4179
+WKK,Aleknagik / New Airport,Aleknagik,US-AK,medium_airport,59.2826,-158.618
+WRG,Wrangell Airport,Wrangell,US-AK,medium_airport,56.4843,-132.37
+WST,Westerly State Airport,Westerly,US-RI,medium_airport,41.3496,-71.8034
+WYS,Yellowstone Airport,West Yellowstone,US-MT,medium_airport,44.6884,-111.118
+XNA,Northwest Arkansas National Airport,Fayetteville/Springdale/Rogers,US-AR,medium_airport,36.2819,-94.3068
+XWA,Williston Basin International Airport,Williston,US-ND,medium_airport,48.26086,-103.75116
+YAK,Yakutat Airport,Yakutat,US-AK,medium_airport,59.50872,-139.66043
+YKM,Yakima Air Terminal McAllister Field,Yakima,US-WA,medium_airport,46.5682,-120.544
+YUM,Yuma International Airport / Marine Corps Air Station Yuma,Yuma,US-AZ,medium_airport,32.65094,-114.60937

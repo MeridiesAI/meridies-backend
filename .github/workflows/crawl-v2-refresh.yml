@@ -1,0 +1,117 @@
+# Crawl v2 refresh (list builder v2, phase 5; scripts/ingest/crawl-v2.ts, rules in src/lib/ingest/crawlV2.ts):
+# colleges' own sites crawled wide, filtered for free, and the surviving pages extracted with Haiku into
+# college_feature_values ('scraped_v2'), college_opportunities and college_major_aliases.
+#
+# BY HAND ONLY. Runs cost money (Haiku calls on the "college-features" budget, about 6 calls a college on a first pass),
+# so there is no schedule yet. The spec's refresh cadence (weekly March-August, monthly otherwise) is written below,
+# commented out: a person turns it on, after a few by-hand runs show the cost and yield are right. Uncomment the
+# `schedule:` block (both crons) to switch it on; the queue (src/lib/ingest/crawlV2Run.ts pickQueue) only picks colleges
+# that are never crawled or due, so a run with nothing due costs nothing.
+#
+# Behind the production-db environment, like college-photos.yml: its approval and its SUPABASE_ACCESS_TOKEN. The
+# Supabase keys are read from the Management API at run time and masked. ANTHROPIC_API_KEY must be a secret of the
+# production-db environment; without it only a dry run works. Dry run is on by default.
+name: Crawl v2 refresh
+
+on:
+  # schedule:
+  #   # Weekly in spring and summer (March-August), Mondays 05:23 UTC.
+  #   - cron: "23 5 * 3-8 1"
+  #   # Monthly otherwise (September-February), the 1st at 05:23 UTC.
+  #   - cron: "23 5 1 1,2,9-12 *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: crawl and filter, print the cost estimate; no model call, nothing written"
+        type: boolean
+        default: true
+      max_colleges:
+        description: "Colleges from the queue (never crawled first, then due)"
+        type: string
+        default: "20"
+      max_pages:
+        description: "Pages extracted per college (spec first pass: 60; at most 200)"
+        type: string
+        default: "60"
+      colleges:
+        description: "Optional: catalog ids (uuids), comma-separated, instead of the queue"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crawl-v2-production
+  cancel-in-progress: false
+
+env:
+  SUPABASE_CLI_VERSION: "2.121.0"
+  SUPABASE_PROJECT_REF: kerstlpuvpmstiavxblv
+
+jobs:
+  crawl:
+    name: Crawl
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    environment: production-db
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: supabase/setup-cli@1dedf2c611547ede7232d26866dd3c56ab903bbb # v1.7.3
+        with:
+          version: ${{ env.SUPABASE_CLI_VERSION }}
+
+      # Before npm ci, so no package script runs while the token is in reach.
+      - name: Read the project's keys
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          keys=$(supabase projects api-keys --project-ref "$SUPABASE_PROJECT_REF" --agent no -o json)
+          anon=$(jq -r '[.[] | select(.name == "anon")][0].api_key // empty' <<<"$keys")
+          service=$(jq -r '[.[] | select(.name == "service_role")][0].api_key // empty' <<<"$keys")
+          if [ -z "$anon" ] || [ -z "$service" ]; then
+            echo "::error::The Management API returned no anon or service_role key."
+            exit 1
+          fi
+          echo "::add-mask::$anon"
+          echo "::add-mask::$service"
+          {
+            echo "SUPABASE_URL=https://$SUPABASE_PROJECT_REF.supabase.co"
+            echo "SUPABASE_ANON_KEY=$anon"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$service"
+            if [ -n "$ANTHROPIC_API_KEY" ]; then echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"; fi
+          } > "$RUNNER_TEMP/crawl.env"
+          if [ -z "$ANTHROPIC_API_KEY" ]; then echo "::notice::No ANTHROPIC_API_KEY secret on production-db: only a dry run can work."; fi
+
+      - run: npm ci --ignore-scripts
+
+      - name: Run the crawl
+        env:
+          # A scheduled run (once switched on) is a real run; a by-hand run follows its dry_run box.
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          MAX_COLLEGES: ${{ inputs.max_colleges || '20' }}
+          MAX_PAGES: ${{ inputs.max_pages || '60' }}
+          COLLEGES: ${{ inputs.colleges }}
+        run: |
+          args=(--max-colleges "$MAX_COLLEGES" --max-pages "$MAX_PAGES")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ -n "$COLLEGES" ]; then args+=(--college "$COLLEGES"); fi
+          set -o pipefail
+          npx tsx --env-file="$RUNNER_TEMP/crawl.env" scripts/ingest/crawl-v2.ts "${args[@]}" | tee "$RUNNER_TEMP/crawl-v2.txt"
+
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/crawl.env"
+
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: crawl-v2-report
+          path: ${{ runner.temp }}/crawl-v2.txt

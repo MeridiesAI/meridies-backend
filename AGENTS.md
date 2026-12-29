@@ -170,14 +170,23 @@ src/
 │   ├── listMatch.ts       # list matching (LIST_MATCH_ENABLED): student weights, core/opportunity/final scores, order inside a band, the explain check (pure)
 │   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC; the per-counselor v2 switch
 │   ├── featurePrecedence.ts # list builder v2: which source's value a college attribute takes (official > counselor note > licensed > scraped) (pure)
+│   ├── ingest/officialFeatures.ts # list builder v2: athletics division (EADA), campus safety (Clery), airport access (computed) into college_feature_values
 │   ├── listPrivacy.ts     # list builder v2: keeps the income range and support services out of log rows, prompts and written reasons (pure)
 │   ├── listV2Odds.ts      # list builder v2: odds from the admit rate and the student's distance from the school's mids; bands (pure)
 │   ├── cipCodes.ts, cipMatch.ts # list builder v2: NCES CIP 2020 4-digit groups (generated) and a typed major to groups (pure)
 │   ├── listV2Score.ts     # list builder v2: official parameters, the thin-data-safe score, percentile blend, what is logged (pure)
 │   ├── listV2.ts          # list builder v2: dealbreakers with unknown kept, relax order with Region, bands, quotas (pure)
-│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs in one list_v2_programs call) on top of v1's loader
+│   ├── listV2Load.ts      # list builder v2: its reads (answers + form as the caller, stats, programs in one list_v2_programs call, attributes with counselor notes) on top of v1's loader
+│   ├── listV2Params.ts    # list builder v2: the 17 parameters, attributes, types, defaults, CIP credit, attribute-type scoring (pure)
+│   ├── listV2Form.ts      # list builder v2: the form answers' type and formAnswersToPreferences (weights, targets, slack, top 3, uniform) (pure)
+│   ├── listV2Plan.ts      # list builder v2: the scoring wiring the route and the evals share (form path / card path, what is logged, the version)
+│   ├── listV2Labels.ts    # list builder v2: may this student see reach/target/likely (their counselor's switch); one unlabelled list when not
+│   ├── majorSearch.ts     # list builder v2: major search (tracks, synonyms, CIP families and groups) for the form (pure)
 │   ├── cip6Titles.ts, cip6.ts # list builder v2: every 6-digit CIP 2020 program (generated) and its lookup/search (pure)
 │   ├── listV2Completions.ts # list builder v2: 6-digit bachelor's programs per school (IPEDS Completions) in one list_v2_completions call; not wired in yet
+
+│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs in one list_v2_programs call) on top of v1's loader
+│   ├── cds/               # list builder v2: Common Data Set fields, Excel read, PDF verbatim check, review CSV, derive, import plan, odds overrides, links file
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -240,6 +249,7 @@ src/
 │   ├── pipeline.ts        # /pipeline     Contact Pipeline + Payment Tracker
 │   ├── pipelineActivity.ts # /pipeline    contact timeline + follow-ups
 │   ├── collegeAccessibility.ts # /colleges/:id/accessibility (+ /research, /override)   disability services and learning support for a college
+│   ├── listForm.ts        # /students/:id/list-form (+ /private), /colleges/majors/search, /colleges/list-builder/settings, /colleges/:id/counselor-note   list builder v2's form and counselor pieces
 │   ├── learningSupport.ts # /students/:id/learning-support   a student's PRIVATE learning-support note: the student's own Consultant only
 │   ├── resume.ts          # /resume       the resume the student and their Consultant share: save, read, Polish, Import, draft bullets
 │   ├── pipelineSequences.ts # /pipeline   email sequences and enrollments
@@ -3347,6 +3357,7 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
 | Weekly (cron) | Colleges' upcoming events and visit pages | automatic | `POST /internal/events/discover` |
 | Monthly (cron) | Campus photos (Wikimedia Commons via Wikidata) | automatic; the team edits the picks CSV | `POST /internal/ingest/college-photos` |
 | By hand, when roster lists grow (a re-run skips unchanged sites) | Colleges' own pages: core features and opportunities | engineer | `npm run ingest:features -- --limit N` |
+| By hand (cron written, commented out) | Crawl v2: scraped values, programs, major names | engineer | Actions "Crawl v2 refresh" or `npm run ingest:crawl-v2` |
 | When NCES publishes (usually late summer) | IPEDS Admissions (`ADM<year>.zip`) | engineer | `scripts/ingest/ipeds-admissions.ts --year <year>` |
 | August | Common App requirements grid (new cycle) | counselor team compiles, engineer loads | `curated-csv.ts --dataset requirements` |
 | August–October | UC application, Cal State Apply (dates, requirements) | counselor team | `requirements`, and update the library rows' `opens_on`/`closes_on`/`cycle` in a migration |
@@ -3747,7 +3758,8 @@ plan: `docs/superpowers/plans/2026-12-21-list-builder-v2-phase1-privacy-storage.
 this phase; it lays what the later phases (odds and scoring, the form, CDS, crawl v2) build on.
 
 - **One value per source** (`college_feature_values`, `20261222000001`): one row per (college, attribute,
-  `source_type` in ipeds | scorecard | clery | cds | licensed | scraped), with `source_year`, the 0-1 `value`, the
+  `source_type` in ipeds | scorecard | clery | eada | cds | computed | licensed | scraped; eada and computed since
+  `20261229820001`), with `source_year`, the 0-1 `value`, the
   `raw` number and a quote/URL. Which one counts is decided in code on every read (`lib/featurePrecedence.ts`
   `pickFeature` / `pickAll`): official > the practice's counselor note > licensed > scraped; inside a tier the newer
   year, then the newer extraction, then the order of `SOURCE_TYPES` (so equal rows never flip between reads); null is
@@ -3819,19 +3831,150 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Quotas** (`bandCounts`): without `perTier`, 4 reach / 5 target / 4 likely, a short band topped up from the nearest.
 - **Privacy:** the income range and home state are read on the CALLER's client (`lib/listV2Load.ts`), so for anyone
   but the student and their primary counselor they are unknown and the average price is used. The range never leaves
-  the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"`), the weights and each school's
+  the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"` in phase 2, now `"v2-cards-2026-12"`), the weights and each school's
   attributes **without `net_cost`** (`UNLOGGED_ATTRIBUTES`), and `assertNoSensitive` runs on every row. **Which
   schools were shown, and their order, still follow the full score**, so when the student's own range priced them
-  (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (`"v2-official-2026-12+private"`): **learning must
+  (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (now `"v2-cards-2026-12+private"`): **learning must
   skip every version ending `+private`** (`isLearnableScoringVersion`) (review of #269: the shown set and positions across runs could otherwise hint
   at the range). The residual signal is readable only with service-role access, which can read the range itself. Written
   reasons that mention income or a support need are dropped (`reasonMentionsSensitive` in `explainPicks`, v1 too).
 - **Load:** one Build reads college_stats in parts of 100 ids (the gateway answers 414 past 8 KB of address), the
-  programs in one call, and core feature values 16 colleges a read, 4 reads at a time (`readFeatureValues`).
+  programs in one call, and core feature values 12 colleges a read (16 before `eada`/`computed`), 4 reads at a time (`readFeatureValues`).
 - **Distance:** `distanceApplied` is false on a v2 answer that relaxed Region.
 - **Deploy order:** either; `20261227000001` is the programs function only (not in `REQUIRED_SCHEMA`); without it and
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
+
+## List builder v2: the 17 parameters (`20261229800001`, `20261229800002`)
+
+Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
+(2026-12-28 rows, all marked "proposed by builder, awaiting Elvin" until he confirms them). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
+
+- **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
+  most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
+  A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features except `preprofessional`, plus the CDS
+  PR's `pct_need_met`, `merit_share`, `merit_avg_award`, the official-data PR's `athletics_division`, `campus_safety`,
+  `airport_access`, and keys nothing fills yet: `major_switching`, `employment_rate`, `housing_guarantee`,
+  `support_<service>`). **A new ingest key must match a factor here to be scored.** Unknown is skipped, never 0;
+  composites rescale over known factors; a parameter is the mean of its known attributes.
+- **Form** (`lib/listV2Form.ts`): `ListFormAnswers` is what `student_list_preferences.answers` must hold (zod
+  `listFormAnswersSchema`, `version: 1`, strict: an income range or support pick in it makes it invalid = no form);
+  `ListPrivateAnswers` is `student_list_private_answers`. `formAnswersToPreferences` gives a weight per parameter,
+  targets, which attributes/factors count, the uniform flag, `budgetMax`, and `usesPrivateSupport`. **The form PR
+  stores and renders these; keep the option keys.** Form dealbreakers are applied since phase 3 (below).
+- **Two paths** (`lib/listV2Plan.ts` `planV2Scoring`, called by the route AND `evals/list/pipeline.ts`): a usable form
+  -> the 17 parameters (`v2FormValues`), version `v2-form-2026-12`; otherwise the phase 2 card-sort path, now with
+  program availability, version `v2-cards-2026-12` (was `v2-official-2026-12`). Either ends `+private` when the income
+  range or the support picks shaped the list; `+learned` (before `+private`) when a learned weight changed a weight
+  (`scoringVersionV2({ path, learned, privateIncome, privateSupport })`). The parameter key is **`support`**, never `support_services` (that is a
+  sensitive answer name the privacy guard refuses). Logged weights drop `net_cost` and `support`; logged attributes drop
+  `net_price` and `support_programs` (`UNLOGGED_ATTRIBUTES`).
+- **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every key in
+  `V2_ATTRIBUTE_KEYS` (`PARAM_FEATURE_KEYS` + `CORE_FEATURE_KEYS`: the card path needs every core key, review of #278)
+  from `college_feature_values` in ONE `list_v2_feature_rows` call per 2,000 colleges (`20261229800002`: raw per-source
+  rows, null values left out, precedence still in code; before it, PGRST202 -> the plain selects, about 50 requests a
+  run), with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
+  per college and key, precedence by `pickFeature`; a student's own run sees no notes); `student_faculty_ratio` from
+  college_stats; v1's loader with `{ features: false, opportunityPick: "weighted", extraInterest }` (v1 calls it with no
+  options and is unchanged).
+- **CIP credit**: `majorMatchOf` (exact group 1.0, family 0.4, times rank weight). Families come from
+  `list_v2_programs`' new `families` field (`20261229800001`, same signature; deploy order either; without it no family
+  credit; not in `REQUIRED_SCHEMA`).
+- **Opportunity score (v2 only)**: top 3 by cosine x category weight from each school's `V2_OPPORTUNITY_CANDIDATES` (10)
+  most similar active programs (`opportunityRawWeighted`); the form's free text joins the interest paragraph.
+- **Response**: a v2 answer from a form adds `form: { uniformAnswers }` (v1 unchanged).
+- Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
+  the evals' form personas and checks; `test/integration/list-v2.test.mjs` checks `list_v2_feature_rows`.
+- **Migration order**: the production migration workflow (no `--include-all`) refuses a file that sorts before the
+  newest applied one, and two files may never share a version. Re-dated 2026-12-29 to `20261229800001`-`02` (after
+  main's `20261229700001`); the waiting v2 data PRs (#275, #276, #277) are re-dated after this stack. Never `migration repair`.
+- **Learning (#273) is merged in** (2026-12-28): `planV2Scoring` is the ONE weights / scoring-version step and applies
+  the learned weights on both paths, student first (see the learning section below). Learning reads only `v2-cards-`
+  rows: the two paths' weights are keyed differently (card features vs the 17 parameters) and e.g. `graduation` /
+  `program_quality` are computed differently, so one regression over both would mix meanings. Learning from form runs
+  (a separate fit on `v2-form-` rows) is a later step.
+
+## List builder v2: the form and counselor pieces (phase 3; `20261229810001`-`03`)
+
+Spec decision table, 2026-12-29 rows. **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED`
+on; v1 students see no change** (the labels switch acts on v2 students only).
+
+- **Routes** (`routes/listForm.ts`; a missing table or column answers 503 `list_form_unavailable`):
+  - `GET /students/:id/list-form` -> `{ answers | null, homeState, usable, updatedAt }`; `PUT` `{ answers:
+    ListFormAnswers, homeState?: "XX" | null }` (omitted keeps it). Counselor or student; `resolveStudentId` view /
+    edit (which refuses collaborators app-wide: `profiles` RLS hides the student from them), then the caller's client (`student_list_preferences`, `attach_student_policies`). An income range or support
+    pick in `answers` is a 400 (`listFormAnswersSchema` is strict, plus `assertNoSensitive`).
+  - `GET/PUT /students/:id/list-form/private` `{ incomeBand: '0-30k' | '30-48k' | '48-75k' | '75-110k' | '110k+' |
+    'prefer_not' | null, supportServices: ('first_gen' | 'disability' | 'tutoring' | 'mental_health' |
+    'career_coaching')[] }` -> the same plus `updatedAt`. **The student or their primary counselor only** (403
+    `private_answers_primary_only`; RLS agrees), `Cache-Control: no-store`, never logged.
+  - `GET /colleges/majors/search?q=` -> `{ results: [{ label, kind: major | family | track, cips, matched?, isTrack?,
+    trackNote?, relatedMajors? }] }` (`lib/majorSearch.ts`; any signed-in student or counselor).
+  - `GET/PUT /colleges/list-builder/settings` `{ studentsSeeLabels }` (counselor; own `profiles` row, caller's client).
+  - `GET /colleges/counselor-notes?collegeIds=a,b` (<= 100) -> `{ notes }`; `GET /colleges/:id/counselor-note` ->
+    `{ note | null }`; `PUT` `{ tag, note (1-500), featureKey?, value? (0-1; both or neither, key in
+    PARAM_FEATURE_KEYS) }` -> `{ note }`; `DELETE` -> 204. Note: `{ id, collegeId, tag, note, featureKey, value,
+    updatedAt, updatedBy }`. Counselor only; RLS shows only the caller's practice's note.
+- **Migrations**: `20261229810001` one note per practice per college (dedupe, newest kept; unique (scope_id,
+  college_id)); `20261229810002` `profiles.list_labels_for_students` (default false, column UPDATE grant);
+  `20261229810003` `list_v2_programs` also returns a 2-digit code's family rows. **03 replaces the function from
+  `20261229800001` and must sort after it** (it keeps the `families` field and adds the `left(cip_code, 2)` filter); if
+  either file is ever renumbered, keep 03 last, or an in-order apply puts the exact-match-only version back. Deploy order: any; none in
+  `REQUIRED_SCHEMA` (without 01 a second tag gets its own row; without 02 labels read as hidden and settings 503; without
+  03 a broad major finds no programs and its schools are "not verified" on Majors).
+- **The labels switch** (`lib/listV2Labels.ts`): read from the student's primary counselor (service role, after the
+  route's own check; false on any error). Hidden: `POST /colleges/list-builder` answers one tier `{ fit: null, heading:
+  "Your list" }` best match first and `labelsHidden: true`; `/list-builder/add`, `GET /application/college-list` and
+  every list-row answer (`serializeOne`: add, update, accept) null `fit` for the student. **One decision:**
+  `studentHidesFit(svc, role, studentId)` (role student AND `LIST_MATCH_ENABLED` AND the counselor's v2 flag AND the
+  switch off); `fitMask(request)` in `routes/application.ts`. A new route that returns a student's list rows must use it.
+  API-level only: PostgREST reads of `student_colleges.fit` still show it (spec decision table).
+  Test: `test/integration/list-v2-labels.test.mjs`, which runs only with `LIST_V2_SUITE=1` against an API started with
+  `LIST_MATCH_ENABLED=true` (CI: its own step, a third API on :4102).
+- **Counselor notes are scoped to the caller's current workspace** (`inWorkspace` in `routes/listForm.ts`,
+  `noteWorkspace` in `lib/listV2Load.ts`): `firm_id = ws.firmId`, else `firm_id is null and counselor_id = self`. RLS
+  (`crm_can_access`) also shows a firm counselor their old solo notes; without the filter, `.maybeSingle()` errored on
+  two rows and list runs mixed the solo value in. A student's own run reads no notes (no workspace).
+- **Form -> list** (`lib/listV2Load.ts`, `applyFormDealbreakers` in `lib/listV2.ts`): form dealbreakers fill only what the
+  request leaves open; Location joins Region; **Budget** (net price at the student's range, home state for public
+  schools) is relaxed last. `V2Load.criteria` is the effective criteria (passed to `buildListV2` and learning).
+  Tracks add opportunity text to the interest paragraph; free text stays in the embedded paragraph only.
+- **Candidates**: `catalogListCandidatesV2` (routes/collegesV10.ts) unions the strict search with searches without the
+  filters v2 relaxes. **Learning**: `perBand` counts, `net_price_avg` attribute (logged, not a `LEARNABLE_KEYS` key).
+- **Form answers and learned weights**: the saved form becomes `ListPreferences` (`formAnswersToPreferences`), whose
+  `stated` set (every parameter answered at any importance, Don't care included, Don't-care follow-ups, top
+  priorities) is what `planV2Scoring` never lets a learned weight replace. Form runs log `v2-form-…` and are not learned
+  from (learning section); a new form question that sets a parameter's weight must add that parameter to `stated`.
+- **Exports**: `student_list_preferences` and `student_list_private_answers` are in `STUDENT_RECORD_TABLES`; RLS keeps
+  the private answers to the student's and the primary counselor's exports.
+- Tests: `test/unit/list-v2-phase3.test.ts`, `major-search.test.ts`, `cip-match.test.ts`, `list-v2.test.ts`,
+  `list-v2-load.test.ts`; `test/integration/list-v2-form-api.test.mjs` (every route as student, other student, primary
+  counselor, collaborator, other practice, pending counselor, anonymous), `college-counselor-notes.test.mjs`.
+
+## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
+
+- **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 72 synthetic
+  schools (`fixture.ts`) and 20 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
+  relax order, scoring, quotas), with a table per persona, a v1 vs v2 top 10, and pass/fail checks per persona. It
+  exits 1 only on a failed check not marked "expected fail". CI runs `npm run typecheck:evals` and `npm run eval:list`
+  in the build job, and `test/unit/list-v2-evals.test.ts` runs it in `npm test` plus one mutation test per main check.
+- **Keep `evals/list/pipeline.ts` in step with the route.** The scoring wiring is shared (`lib/listV2Plan.ts`); the
+  pipeline still repeats the loader's shapes (`toV2School`, form -> preferences), the band quotas and the shown slice.
+- **No expected fails** since phase 3 (the budget dealbreaker is built; 2-digit family credit and the broad-major family
+  are real checks). A future known gap goes in as an `expectedFail` with its reason.
+- **Form personas** (`form` and `supportServices` on a persona) run the 17-parameter path; their checks (`FORM_CHECKS`)
+  re-derive the spec's weights, defaults, uniform flag, closer and existence scores, Don't care, and the private
+  support picks staying out of logged rows.
+- **Adding:** a persona is one object in `PERSONAS`; a check one entry in `CHECKS` (re-derive the spec's answer from
+  the fixture, don't call the code under test for it) plus a mutation test proving it can fail.
+- **Test students** (`npm run seed:list-v2`): LOCAL only by default (`local-only.mjs`, via `e2e-stack.mjs`): an
+  approved counselor with `list_match_v2`, a firm, and 8 fake students (academics, majors, home state, ordinary and
+  private list answers). For production a PERSON runs `node scripts/seed/list-v2-students.mjs --print-sql
+  --counselor-id <test counselor id>`, reviews the one-transaction SQL and runs it in the SQL editor (passwordless
+  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production. The raw
+  `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
+  Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
+- The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
 
 ## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
 
@@ -3864,8 +4007,8 @@ group 0.7, same 2-digit family 0.4) using what is below.
   `test/integration/college-completions.test.mjs`.
 - **Merge order with the other v2 PRs (2026-12-28):** the production workflow runs `supabase db push --linked` without
   `--include-all`, so a migration file that sorts before production's newest applied one is refused. Merge and apply
-  in timestamp order: `20261229300001` (official data, #275), then `20261229400001`-`02` (this), then `20261229500001`
-  (learning, #273). If a later one has already been applied, rename the waiting files to a timestamp after it before
+  in timestamp order (applied: `20261229400001`-`02` this, `20261229500001` learning #273; re-dated 2026-12-29: official
+  data #275 `20261229820001`, crawl #276 `…830001`, CDS #277 `…840001`). If a later one has already been applied, rename the waiting files to a timestamp after it before
   merging (only comments and docs mention them; update those too). Never `migration repair`.
 
 ## List builder v2: learning (`20261229500001`; `lib/listLearnedWeights.ts`, `scripts/learn/list-weights.ts`)
@@ -3877,10 +4020,13 @@ in phase 2. v1 never reads any of it.
 
 - **Every number is in `LEARNING_CONFIG`** (`lib/listContract.ts`): global gate 10 counselors x 50 usable choices
   (`minFirms` dropped), per-counselor 50, shrinkage k 50, 30 choices of evidence per feature, cap ±0.2, half-life 180
-  days (nothing older than 730), position bias alpha 1, learnable versions `v2-`, the fit settings and `version`
+  days (nothing older than 730), position bias alpha 1, learnable versions `v2-cards-` (card-sort runs only), the fit settings and `version`
   (stored on each row; a reader ignores rows of another version, so **bump it when a change alters what a weight means**).
 - **Usable choice** (`samplesFrom`): a `list_builder_choices` row with a `run_id` whose impression (same run and school)
-  has a learnable `scoring_version` (`isLearnableVersion`: starts `v2-`, never ends `+private`). added / recommended =
+  has a learnable `scoring_version` (`isLearnableVersion`: starts `v2-cards-`, never ends `+private`). **Form runs
+  (`v2-form-…`) are not learned from**: their weights are the 17 parameters and mean something else (a parameter of
+  the same name, e.g. `graduation`, is computed differently); learning from form runs is a later step (a separate fit).
+  Rows logged `v2-official-…` (phase 2, before #278; v2 was off for everyone, so none in production) are not read. added / recommended =
   kept, removed = removed; the newest per (run, school, student) wins. Its counselor is the student's primary
   counselor; a student whose counselor isn't approved, or whose counselor or counselor's firm has `exclude_from_learning` (or can't be read), is left out
   at fit time too (`clearedCounselors`), so flagging an account later also drops its history from the next run.
@@ -3902,18 +4048,201 @@ in phase 2. v1 never reads any of it.
   against prod; a person does. No model calls. Not scheduled yet: run it by hand (or add a Railway cron) once the gate
   is near.
 - **Read path** (`POST /colleges/list-builder`, v2 branch): `loadLearnedWeights(svc, studentId, log)` (counselor's own
-  row, else global, else null; never throws; a missing table pauses it 5 minutes), then `v2RunWeights({ match, student,
-  learned })` (pure, unit-tested: the route's whole weights / logged weights / scoring version step) calls
-  `applyLearned(own, defaults, learned, stated)`: **student first**, a parameter any rated card maps to
-  (`MatchRun.stated`, from `statedFeatures(ratings)`) is never replaced, **whatever its value** (card ratings are
-  centred on the student's average, so a rated card can land exactly on the default: all cards rated the same, a card
-  at the student's average, cards that cancel). Do not go back to "equals the default" as the test. A universal default
-  of 0 (career / program quality without a major) stays 0; `match` null (nothing read) applies nothing. When anything
-  changed, the run logs `scoringVersionV2` = `v2-official-2026-12+learned` (and `+private` stays last, still
-  unlearnable). If the v2 form ever sets weights, add those parameters to `stated` too.
+  row, else global, else null; never throws; a missing table pauses it 5 minutes), passed as `learned` to
+  `planV2Scoring` (`lib/listV2Plan.ts`, pure, shared with the evals: the route's whole weights / logged weights /
+  scoring version step), which calls `applyLearned(own, defaults, learned, stated)`: **student first**, a parameter the
+  student stated is never replaced, **whatever its value**.
+  - Card path: `stated` = `MatchRun.stated` (`statedFeatures(ratings)`, every core feature a rated card maps to),
+    defaults = `v2Weights(studentWeights([]))`. Card ratings are centred on the student's average, so a rated card can
+    land exactly on the default (all cards rated the same, a card at the average, cards that cancel). Do not go back to
+    "equals the default" as the test. `cardStated` null (nothing read) applies nothing.
+  - Form path: `stated` = `ListPreferences.stated` (every parameter the form answered at ANY importance, "Don't care"
+    included, plus a follow-up that made one Don't care and every top priority), defaults = `formDefaultWeights`
+    (universal 0.5, taste 0, major parameters 0 without a mapped major). Only keys both sides share can move
+    (`graduation`, `career_outcomes`, `program_quality` today).
+  - A universal default of 0 (major parameters without a major) stays 0. Learned weights reach the full score, the
+    logged score and the logged weights. When anything changed, the version gains `+learned` (`v2-cards-2026-12+learned`,
+    `v2-form-2026-12+learned`), and `+private` stays last, still unlearnable.
 - **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.
+
+## List builder v2: Common Data Set (phase 4; `20261229840001`)
+
+Pipeline for official CDS numbers of the top ~75 colleges. **Offline only:** nothing here runs in a request except the
+odds feed below, which is behind the same v2 switches (`profiles.list_match_v2` and `LIST_MATCH_ENABLED`). v1's **code** is
+unchanged, but **v1's scores change once the import runs** (review of #277): `small_classes`, `greek_life` and
+`residential` are core features, and v1's own read (`loadListMatchRun` -> `readFeatureValues` -> `pickAll`, whenever
+`LIST_MATCH_ENABLED=true`) already reads `college_feature_values`, where `cds` is official (tier 4) and beats `scraped`
+whatever the year, and a practice's counselor note too. So for each imported college v1's match score and its logged
+`scoring.attributes` (which feed learning) move from the scraped AI judgement to the fixed CDS anchors. This is the
+spec's intent ("official > scraped" for everyone); tell Elvin before the first production import.
+
+- **Table** `college_cds` (`20261229840001`): one number per (college, CDS fall, field), with unitid, section, method
+  (`xlsx` | `pdf-ai` | `manual`), the quote it came from and the https source. Any signed-in user reads it; only the
+  service role writes; RLS + approval gate. Not in `REQUIRED_SCHEMA`; deploy order either (nothing reads it at request time).
+- **Fields** (`lib/cds/cdsFields.ts`, `CDS_FIELDS`): C1 applied/admitted, C9 SAT/ACT 25/50/75 and submit %, C11 GPA bands,
+  C12 average GPA, C21/C22 early plans, F1 Greek life and housing, H2/H2A need met, packages and merit, I-3 class sections.
+  Each has a kind with a range (`fieldProblem`). Add a field there first.
+- **Links** `scripts/ingest/data/cds-links.csv`: keyed by IPEDS unitid (never by name), official college pages only, url
+  blank rather than guessed, with where (`source_page`) and when (`checked_on`) each was found. 51 colleges, 31 with a
+  direct file (2026-12-28).
+- **Extract** (`scripts/ingest/cds-extract.ts`): downloads one file at a time (https, 25 MB cap). Excel is read directly
+  (`lib/cds/cdsXlsx.ts`, zip-guarded). A PDF becomes text (150 pages) and Haiku fills a fixed template
+  (`lib/cds/cdsPdf.ts`); **every number must appear verbatim in the PDF's text and in its quote, or it is dropped**
+  (`verifyAnswer`); the model is told never to compute. It writes a review CSV and **never touches the database**.
+- **Review** (`lib/cds/cdsReview.ts`): every field is a row: `pending` (found), `missing` (not found), and the reviewer
+  sets `ok` or `drop` (or types a value and `ok` for a missing one). The import refuses any `pending` row, out-of-range
+  values and duplicates. Cells are formula-safe.
+- **Import** (`scripts/ingest/cds-import.ts`, `lib/cds/cdsImport.ts`): idempotent plan (inserts, updates, deletes of
+  fields no longer ok), printed before anything is written; `--dry-run` writes nothing; a non-local database needs
+  `--confirm-remote`. It writes `college_cds` and the `cds` rows of `college_feature_values` only (`CDS_DERIVED_KEYS`:
+  `small_classes`, `greek_life`, `residential`, `financial_aid`, `pct_need_met`, `merit_share`, `merit_avg_award`,
+  `admit_rate`, `sat_mid`, `gpa_mid`), **never `college_core_features`**. Only each college's newest year derives
+  features. Anchors are fixed (`CDS_ANCHORS`, see the spec's decision table). `cdsWarnings` flags 25 > 75, admitted >
+  applied and C11 not summing to 100.
+- **Odds feed** (`lib/cds/cdsOdds.ts`, read in `listV2Load.ts`, applied in the v2 branch of `routes/collegesV10.ts`): the
+  CDS admit rate, SAT mid and GPA mid replace a school's official ones when the CDS fall is newer than the official row
+  (`OFFICIAL_ODDS_FALL` = 2023 when the row has no year), or fill a missing one. The read soft-fails to no overrides.
+- **Running it.** Scripts import `src/env.ts`, which loads `.env` (PRODUCTION) unless `DOTENV_CONFIG_PATH` points
+  elsewhere: always set it. `env.ts` refuses to start without `SUPABASE_URL` and `SUPABASE_ANON_KEY`, so the extract's
+  env file holds three lines: `ANTHROPIC_API_KEY` (not needed with `--no-ai`, Excel only), `SUPABASE_URL=http://127.0.0.1:54321`
+  and `SUPABASE_ANON_KEY=<local anon key from "supabase status">`. Never point it at `.env`: with prod Supabase the
+  ai_runs rows and the budget would go to production. With no service-role key the budget is kept in memory and no
+  ai_runs row is written. Then
+  `DOTENV_CONFIG_PATH=<that file> npx tsx scripts/ingest/cds-extract.ts --out ~/cds-review.csv [--unitid N]`
+  (one local file: `--file x.pdf --unitid N --cds-year 2025-2026 --url https://...`). Review in a spreadsheet, then
+  `DOTENV_CONFIG_PATH=<env> npx tsx scripts/ingest/cds-import.ts --file ~/cds-review.csv --dry-run`, then without
+  `--dry-run` (plus `--confirm-remote` for production, a person's step after `20261229840001` is applied).
+- Tests: `test/unit/cds.test.ts` (fixture text `test/fixtures/cds/example-cds.txt`, a built xlsx, a stubbed model),
+  `test/integration/college-cds.test.mjs`.
+
+## List builder v2: crawl v2 (phase 5; `20261229830001`)
+
+Spec "Data pipeline" -> "Crawl: three stages" and "Refresh". **A script and a by-hand workflow, never a request path:**
+nothing a counselor or student sees changes until the scoring reads the new rows (v2 users only, behind
+`profiles.list_match_v2` + `LIST_MATCH_ENABLED`). **Crawl v2 shares no row with the v1 crawl** (review of PR #276), so
+both can run and v1 lists read nothing v2 writes:
+
+| | v1 (`ingest:features`) | crawl v2 |
+|---|---|---|
+| page log | `college_source_pages` | `college_crawl_pages` |
+| feature values | `college_core_features` -> trigger -> `college_feature_values` 'scraped' | `college_feature_values` 'scraped_v2' |
+| programs | `college_opportunities` crawler 'v1' (the default) | `college_opportunities` crawler 'v2' |
+
+Each crawler reads, matches, misses and switches off only its own programs (v1's read is `.eq("crawler", "v1")`,
+falling back to unfiltered on a database without the column). **Readers:** `featurePrecedence` ranks 'scraped_v2'
+just above 'scraped' (below licensed, counselor, official); `listMatchLoad` drops 'scraped_v2' rows unless
+`MatchLoadDeps.crawlV2` (set only on the v2 branch of `POST /colleges/list-builder`), and sends
+`match_college_opportunities(..., p_crawl_v2 => true)` only then: a college's v2 programs once it has an active one,
+else its v1 programs. v1 lists call the function with four arguments, exactly as before.
+
+- **Files.** `lib/ingest/crawlV2Wide.ts` (stages 1-2), `crawlV2Extract.ts` (stage 3: schema, prompt, alias grounding,
+  merge, alias plan), `crawlV2.ts` (one college, the run, cost, yield report), `crawlV2Run.ts` (store, queue, lease,
+  summary), `scripts/ingest/crawl-v2.ts` (`npm run ingest:crawl-v2`), `.github/workflows/crawl-v2-refresh.yml`,
+  `routes/majorAliases.ts`. `lib/links.ts` gained `fetchSitePageConditional` (If-None-Match / If-Modified-Since, 304);
+  `siteCrawl.ts`'s robots/guard logic is now `siteAccess`, shared with v1's `crawlCollege` (behaviour unchanged).
+- **Stage 1, wide, no AI** (`crawlWide`): sitemaps (robots.txt's, else /sitemap.xml; up to 10 children of an index,
+  never news/events) + internal links up to 3 steps from the home page, own domain only, robots.txt and Crawl-delay via
+  `siteAccess`, one request a second per host (`HostThrottle`, shared across concurrent colleges). At most
+  `--max-fetches` (300) pages a college, best first (more include words, shallower). Last run's page set (`kept`) is
+  offered again as `seeds`, so a page is re-checked even when the page linking to it answers 304 (no body, no links).
+  Validators (ETag / Last-Modified) are sent only for a page whose stored `content_hash` equals its `extracted_hash`;
+  a page that changed while outside the cap is fetched in full, so a 304 can't pin an old extraction. A 404/410 is
+  `gone`. **Tiered fetch:** there is no
+  headless browser in this repo; a page under 500 characters is counted `thin`, and `WideFetchers.render` is the hook
+  (wire a browser there; it must go through `beforeRequest`).
+- **Stage 2, free filter.** `urlVerdict`: an INCLUDE_WORDS path word (programs, centers, institutes, research,
+  fellowships, scholars, honors, abroad, internships, co-op, labs, majors...) and no EXCLUDE_WORDS word (news, events,
+  scores, schedules, directories, people, admissions, graduate...), no dated segment, no news/athletics/grad subdomain.
+  Only passing addresses are fetched. Then `scoreRelevance`: gte-small cosine of title + first paragraph to "an academic
+  program or opportunity students can join" >= `--min-similarity` (default **0.8, not fitted**: tune with `--dry-run`,
+  whose report shows kept/dropped samples). The best `--max-pages` (default **60**, max 200) by relevance are the
+  college's page set (`kept`).
+- **Stage 3, Haiku** (`FAST_MODEL`, module and budget `college-features`, shared with `ingest:features`, 1,500 calls a
+  month): only kept pages whose content hash differs from `extracted_hash` (the hash they were last sent at), 10 pages
+  a call. v1's `groundExtraction` rules unchanged for features and opportunities, plus `major_aliases` (`groundAliases`:
+  a CIP 2020 4-digit group in `cipCodes.ts`, a verbatim quote on its page naming the local name). Calls merged
+  (`mergeGrounded`: first per feature key / `opportunityKey` / `aliasKey`, best page first). Any failure but the budget
+  fails the college and writes nothing (next run re-extracts); a 429 stops the run.
+- **Storage.** Features -> `college_feature_values` `source_type = 'scraped_v2'` (upsert; a v2 row whose page was
+  re-read and not confirmed is deleted). Official rows are other rows and `featurePrecedence` keeps them on top.
+  Opportunities -> v1's `planOpportunities` on v2's own rows with **no page set** (`pageSet = null`): a program counts a
+  miss only when its page was sent to the model this run and it wasn't found there, or its page answered 404/410; a
+  page not reached, answering 304, or ranked past the cap is still there. Two misses in a row -> inactive, never
+  deleted. Aliases -> `college_major_aliases`; a row with `corrected_at` keeps its code forever (only quote/page/
+  last_seen move; the update is guarded `corrected_at is null` against a race). Every fetched page ->
+  `college_crawl_pages` (etag, last_modified, title, relevance, kept, extracted_hash); rows no run has reached for 120
+  days are pruned.
+- **Queue** (`pickQueue`): with no `--college`, colleges on any student's list with no `college_crawl_status` line
+  (never crawled: "a college a counselor adds joins the queue") first, most-listed first; then lines older than
+  `dueAfterDays` (6 days March-August, else 27), oldest first; `--max-colleges` (20). No trigger on `student_colleges`.
+- **Report.** Before anything is fetched: the ceiling (colleges x max pages x Haiku price, `runCeiling`). Per college:
+  addresses seen, past the filter, fetched, 304, relevant, kept, extracted, calls, found, estimated and spent dollars,
+  thin pages, low-yield reason (`lowYieldV2`: nothing past the filter, nothing relevant, mostly thin, nothing found, or
+  under 3 opportunities from 10+ pages). A real run writes one `ai_runs` row (`input.kind = "crawl-v2-summary"`) and a
+  `college_crawl_status` line per college; **a dry run writes nothing and calls no model** (embeddings are local).
+- **Corrections** (`routes/majorAliases.ts`): `GET /colleges/:id/major-aliases` (any signed-in user; column grant hides
+  `corrected_by`) and `POST /colleges/:id/major-aliases/:aliasId/correct { cipCode, note? }` (approved counselor, 60 an
+  hour): `public.correct_major_alias` (SECURITY DEFINER, checks `private.is_counselor`, locks the row) records
+  `college_major_alias_corrections` (append-only; readable by its author and catalog editors) and re-points the alias at
+  once. Any approved counselor can correct any college (global catalog data, immediate for everyone). The undo is
+  `POST /colleges/:id/major-aliases/:aliasId/revert { note? }` -> `public.revert_major_alias` (catalog editors only,
+  `public.catalog_editors`; 42501 otherwise): back to the code before the latest correction, recorded as a correction;
+  undoing the only correction clears `corrected_at` so the crawl owns the row again. No app UI yet.
+- **Workflow** `crawl-v2-refresh.yml`: `workflow_dispatch` only (dry run on by default), `production-db` environment,
+  keys from the Management API like `college-photos.yml`; **needs an `ANTHROPIC_API_KEY` secret on `production-db`** for
+  a real run. The weekly/monthly crons are written and commented out: a person turns them on.
+- **Deploy order:** either. `20261229830001` adds four tables, `college_opportunities.crawler` (default 'v1'), the
+  'scraped_v2' source type, two functions, and replaces `match_college_opportunities` with a five-argument version
+  whose new argument defaults to false (the previous build's four-argument call reads the same v1 rows). Not in
+  `REQUIRED_SCHEMA`; without it the routes answer 503 `major_aliases_unavailable`, the script refuses to start, and a
+  v2 list's `p_crawl_v2` call falls back to four arguments. Tests: `test/unit/crawl-v2.test.ts`,
+  `major-aliases-route.test.ts`, `list-match.test.ts` (v1 ignores v2 data), `feature-precedence.test.ts`,
+  `test/integration/list-v2-crawl.test.mjs` (the RPC's v1/v2 split, the trigger, RLS, correct + revert).
+
+## List builder v2: official data not in `college_stats` (`20261229820001`)
+
+What the spec's 17-parameter table needs from federal data, checked 2026-12-28: **already loaded** in `college_stats`
+by the Scorecard ingest (which republishes IPEDS), so not loaded again: 4-year graduation rate (`grad_rate_on_time`),
+retention (`retention_rate`), student-faculty ratio, undergraduate enrollment, setting (`locale`, IPEDS 11-43) and the
+coordinates. **Added here**, into `college_feature_values` (rules `lib/ingest/officialFeatures.ts`, keys
+`OFFICIAL_ATTRIBUTES` in `lib/listContract.ts`, script `scripts/ingest/official-features.ts`):
+
+- `athletics_division`, source **`eada`**: the Equity in Athletics institution file's `classification_name` (IPEDS
+  only says "NCAA member"). raw 1 I-FBS, 2 I-FCS, 3 I without football, 4 II, 5 III, 6 any other association; value 1,
+  0.85, 0.75, 0.5, 0.3, 0.2. A school absent from EADA is unknown (no row), never 0.
+- `campus_safety`, source **`clery`**: on-campus Clery offenses (all 11 columns), summed over the institution's
+  campuses (`UNITID_P` = unitid + 3-digit campus), averaged over the file's reported years (`FILTERyy` = 1), per 1,000
+  students (`Total`). raw = that rate; value = 1 - percentile rank among the catalog schools in the file (1 = fewest).
+  **Low confidence** (reported crimes; good reporting looks worse) and the percentile spans every Title IV school in
+  the catalog, cosmetology schools included, so a big university reads low: a scorer should percentile `raw` among its
+  own candidates. `source_year` = the newest calendar year in the file.
+- `airport_access`, source **`computed`**: straight-line miles from `college_stats` coordinates to the nearest airport
+  in `scripts/ingest/data/us-commercial-airports.csv` (OurAirports, large/medium with scheduled service, 517 rows;
+  refresh: `scripts/ingest/airports-refresh.ts`). raw = miles; value = 1 - miles/120, floored at 0.
+- **Two new source types** (`20261229820001`, the CHECK only): `eada` and `computed`, both in the official tier of
+  `lib/featurePrecedence.ts` (`computed` = worked out in code from official numbers and a fixed public list, never a
+  model or a page). `SOURCE_TYPES` grew to 8, so `readFeatureValues` now reads 12 colleges a call (1,000 / (10 x 8)).
+- **Nothing reads them yet.** They are not core features: `readFeatureValues` filters to `CORE_FEATURE_KEYS`, so v1
+  and the phase-2 v2 scorer are unchanged. The form's scorer (phase 3) reads them (add their keys to the read and
+  widen its per-read college count) together with the `college_stats` columns above.
+- **Running it** (a person, after the migration is applied; never in tests): dry run first, then the same without
+  `--dry-run`. Idempotent (upsert on college, attribute, source; other sources' rows untouched). `writeFeatureValues`
+  drops repeated (college, attribute, source) keys first (first row wins; Postgres rejects an upsert batch that names a
+  key twice), and the eada mode reports how many repeated colleges it skipped. Clery's main files
+  are old-format `.xls`, which nothing here reads: save `Oncampuscrime<yy><yy><yy>.xls` as CSV first.
+  `npx tsx --env-file=<env> scripts/ingest/official-features.ts eada --source-file EADA_2024-2025.zip --dry-run`
+  (downloads `https://ope.ed.gov/athletics/api/dataFiles/file?fileName=EADA_2024-2025.zip`),
+  `... clery Oncampuscrime222324.csv --source-file Crime2025EXCEL.zip --dry-run` (from
+  `https://ope.ed.gov/campussafety/api/dataFiles/file?fileName=Crime2025EXCEL.zip`), `... airports --dry-run`. File
+  lists: `https://ope.ed.gov/athletics/api/dataFiles/fileList`, `https://ope.ed.gov/campussafety/api/dataFiles/fileList`.
+  Yearly: EADA and Clery publish each autumn; a newer file's rows replace the old ones per school (a school missing
+  from the new file keeps its older row and year).
+- **Deploy order:** either; not in `REQUIRED_SCHEMA`. Before the migration the script's eada and computed writes are
+  refused by the CHECK (clery works). Tests: `test/unit/official-features.test.ts` (fixtures
+  `test/fixtures/clery-oncampus-sample.csv`, `eada-sample.zip`, `eada-instlevel-sample.xlsx`, `ourairports-sample.csv`;
+  synthetic unitids in the 900000 range).
 
 ## Anthropic / AI rules
 
@@ -6149,6 +6478,20 @@ one fix). A PR the size of the v10 sync (around 20k lines) carries at least 25
 to 40 commits, never one. Squash merge still gives `main` one commit; the steps
 are for whoever reviews the PR.
 
+### Before merging: `npm run merge-check -- <PR number>`
+
+Several people, each with their own Claude, merge into `main`, and `main` deploys. The Claudes can't talk to each other;
+they meet through GitHub.
+
+- **Before starting:** `git fetch origin`, branch from `origin/main`, and look at `gh pr list` for open work on the same
+  files. If there is some, say so before building.
+- **The check** (`scripts/merge-check.mjs`) refuses a PR that isn't built on the latest `main`, isn't green (both CI jobs), or has a migration numbered the same as, or before, one already on `main`. It also lists other recent open PRs that touch the same files: tell the user about those first.
+- **A Claude Code hook** (`.claude/settings.json`) runs it on every `gh pr merge` and stops pushes straight to `main`.
+  Never work around it. Merging on github.com skips the hook, so run the check by hand first.
+- **Conflicts:** keep everyone's changes. If two really disagree, ask; never drop someone else's work.
+- The script is the same file in `meridies-match`, `meridies-app`, `meridies-backend`, `meridies-landing` and `meridies-demo`. Change it in
+  `meridies-match`, where its tests are, then copy it. It names each repo's CI jobs: renaming a job means updating it.
+
 ## Signed platform terms (20261207000001)
 
 `POST /terms/accept` with `signerName` stores the typed name and the whole signed document on
@@ -6160,4 +6503,4 @@ meridies-landing's `content/legal/`: when the website's text changes, add a new 
 ### Core profile onboarding and the Match student link
 
 - **Skipping the questionnaire is a To-Do until the core answers are in** (`lib/studentSetup.ts`: `PROFILE_CORE_KEYS`, `PROFILE_CORE_MIN` = 5 of 8, `coreAnswered`, used by both `setupFacts` and `setupFactsFromRow`). The counselor's setup list gets a matching `profile` step. Tests: `test/unit/student-setup-core.test.ts`.
-- **Match student link** (`20261229600001_match_links.sql`, `lib/matchLink.ts`, `routes/matchLinks.ts`, machine routes in `routes/matchSync.ts`; **off unless `MATCH_LINK_ENABLED=true`**, 404 `match_link_off`; DB errors 503 `match_link_unavailable`). Tables `match_student_links` (not `match_links`, which is the consultant-level link code) and `match_student_snapshots`. A link is `pending → active` only when the student AND the assigned counselor both confirm; the student's Match identity comes from the existing Connect (`match_links` → `pipeline_contacts.student_id` → `match_leads`), never from a client, and a student with no Connect is refused (409 `match_link_no_connect`). Data flows only while `dataMayFlow` is true: switch on, link active, both confirmed, a Match student ref and **Match's own consent** (`POST /match/student-links/consent`, a parent's for a minor; withdrawing ends the link and deletes the snapshot). `POST /match/student-links/snapshot` takes a strict allowlist (grad year, GPA, SAT/ACT, dream school, three activity names) and stores a suggestion; it never writes a student record. A lead removal ends the links. Writes use the service client (allowlisted in `service-callsites.test.ts`) after the caller's own RLS read. **The migration SQL has not been run against a real database yet.** Tests: `test/unit/match-link.test.ts`.
+- **Match student link** (`20261229800001_match_links.sql`, `lib/matchLink.ts`, `routes/matchLinks.ts`, machine routes in `routes/matchSync.ts`; **off unless `MATCH_LINK_ENABLED=true`**, 404 `match_link_off`; DB errors 503 `match_link_unavailable`). Tables `match_student_links` (not `match_links`, which is the consultant-level link code) and `match_student_snapshots`. A link is `pending → active` only when the student AND the assigned counselor both confirm; the student's Match identity comes from the existing Connect (`match_links` → `pipeline_contacts.student_id` → `match_leads`), never from a client, and a student with no Connect is refused (409 `match_link_no_connect`). Data flows only while `dataMayFlow` is true: switch on, link active, both confirmed, a Match student ref and **Match's own consent** (`POST /match/student-links/consent`, a parent's for a minor; withdrawing ends the link and deletes the snapshot). `POST /match/student-links/snapshot` takes a strict allowlist (grad year, GPA, SAT/ACT, dream school, three activity names) and stores a suggestion; it never writes a student record. A lead removal ends the links. Writes use the service client (allowlisted in `service-callsites.test.ts`) after the caller's own RLS read. **The migration SQL has not been run against a real database yet.** Tests: `test/unit/match-link.test.ts`.

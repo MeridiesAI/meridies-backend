@@ -47,12 +47,14 @@ import { PHOTO_COLUMNS, isMissingPhotoSchema, loadCollegePhotos, toCollegePhoto,
 import { requireRole, requireRoleIn, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoices, logImpressions } from "../lib/listLearning.js";
-import { reasonCitesOnlyOwn, SCORING_VERSION_V1, type ExplainProgram, type MatchScore } from "../lib/listMatch.js";
+import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainProgram, type MatchScore } from "../lib/listMatch.js";
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
+import { hideLabels, studentHidesFit, studentsSeeLabels } from "../lib/listV2Labels.js";
 import { loadListV2 } from "../lib/listV2Load.js";
-import { loadLearnedWeights, v2RunWeights } from "../lib/listLearnedWeights.js";
-import { loggedAttributes, scoreV2, v2Values } from "../lib/listV2Score.js";
+import { applyCdsOdds } from "../lib/cds/cdsOdds.js";
+import { loadLearnedWeights } from "../lib/listLearnedWeights.js";
+import { planV2Scoring } from "../lib/listV2Plan.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
@@ -211,6 +213,43 @@ export async function catalogListCandidates(request: FastifyRequest, c: ListCrit
   const ids = ((data ?? []) as Row[]).map((r) => String(r.college_id)).filter((id) => !have.has(id));
   if (!ids.length) return [];
   return catalogSchoolsByIds(request, ids);
+}
+
+/**
+ * List builder v2's catalog candidates (review follow-up 2). v1's search keeps only catalog schools that pass distance,
+ * a program title and the test policy, so a school outside the radius never reaches v2 (relaxing Region found nothing
+ * new) and one with unknown programs, policy or location was dropped instead of kept as "not verified". v2 asks for the
+ * union of: v1's search (the best fits), the schools near the origin whatever their programs or policy (unknown data
+ * kept), the schools with the majors wherever they are (Region can be relaxed), and with only Test optional set, the
+ * largest schools whatever their policy. Each search is capped at 100, like v1's. v1 is unchanged.
+ */
+export async function catalogListCandidatesV2(request: FastifyRequest, c: ListCriteria, have: Set<string>): Promise<ListSchool[]> {
+  const majors = c.majors.map((m) => safeIlikeTerm(m)).filter(Boolean);
+  const near = c.origin ? { lat: c.origin.lat, lng: c.origin.lng, miles: c.miles } : null;
+  const strict: Record<string, unknown> = {};
+  if (majors.length) strict.majors = majors;
+  if (near) strict.near = near;
+  if (c.testOptional === "Yes") strict.testPolicy = ["optional", "blind"];
+  if (!Object.keys(strict).length) return [];
+  const searches: Record<string, unknown>[] = [strict];
+  if (near && (majors.length || c.testOptional === "Yes")) searches.push({ near });
+  if (majors.length && (near || c.testOptional === "Yes")) searches.push({ majors });
+  if (!majors.length && !near) searches.push({});
+  const cat = collegeCatalog();
+  const ids: string[] = [];
+  for (const filters of searches) {
+    const found = cat && searchCatalog(cat, { q: "", filters, sort: "enrollment", limit: 100 });
+    if (found) ids.push(...found.hits.map((h) => h.school.id));
+    else {
+      const { data, error } = await request.db.rpc("search_colleges", { p_q: "", p_filters: filters, p_sort: "enrollment", p_limit: 100, p_offset: 0 });
+      if (error) throw fromPostgrest(error);
+      ids.push(...((data ?? []) as Row[]).map((r) => String(r.college_id)));
+    }
+  }
+  const unique = [...new Set(ids)].filter((id) => !have.has(id));
+  // 100 ids a read: the SQL fallback names them in the address (the gateway answers 414 past 8 KB).
+  const parts = Array.from({ length: Math.ceil(unique.length / 100) }, (_, i) => unique.slice(i * 100, i * 100 + 100));
+  return (await Promise.all(parts.map((part) => catalogSchoolsByIds(request, part)))).flat();
 }
 
 /** One school of the in-memory catalog in the builder's shape, as catalogSchoolsByIds reads it. */
@@ -716,6 +755,8 @@ function suggestion(r: Row, official: unknown, photo: CollegePhoto | null, logoU
 }
 
 const PER_TIER_MAX = 12;
+/** Schools a band shows when the request names no perTier (v1), and the step of "more" (offset + 4). */
+const DEFAULT_PER_TIER = 4;
 
 /** How long filing a link waits for its page's title before filing it by its address alone. */
 const TITLE_FETCH_MS = 6_000;
@@ -1463,11 +1504,19 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     const reads = Promise.all([studentNumbers(request, b.studentId), loadListSchools(request)]);
     reads.catch(() => {});
     await resolveStudentId(request, b.studentId, "view");
-    const [student, curated] = await reads;
-    // The curated list-profile schools, plus the rest of the catalog that fits the hard criteria.
+    // List builder v2 (lib/listV2.ts), only for students of a counselor with profiles.list_match_v2 (and the
+    // LIST_MATCH_ENABLED kill switch on). Everyone else gets v1 exactly as before.
+    const [student, curated, v2] = await Promise.all([
+      reads.then((r) => r[0]),
+      reads.then((r) => r[1]),
+      listMatchEnabled() ? listMatchV2For(serviceClient(), b.studentId, request.log) : Promise.resolve(false),
+    ]);
+    // The curated list-profile schools, plus the rest of the catalog that fits the hard criteria (v2: without
+    // pre-filtering on what v2 relaxes or keeps as "not verified", catalogListCandidatesV2).
+    const have = new Set(curated.map((s) => s.collegeId));
     const schools = [
       ...curated,
-      ...(await catalogListCandidates(request, b.criteria as ListCriteria, new Set(curated.map((s) => s.collegeId)))),
+      ...(await (v2 ? catalogListCandidatesV2 : catalogListCandidates)(request, b.criteria as ListCriteria, have)),
     ];
     const excluded = new Set(b.exclude ?? []);
     const candidates = schools.filter((s) => !excluded.has(s.collegeId));
@@ -1478,35 +1527,43 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     }
     // List matching (LIST_MATCH_ENABLED): match data per school orders each band; null (off, or nothing could be
     // read) leaves the list exactly as before. It never throws.
-    // List builder v2 (lib/listV2.ts), only for students of a counselor with profiles.list_match_v2 (and the
-    // LIST_MATCH_ENABLED kill switch on). Everyone else gets v1 exactly as before.
-    const v2 = listMatchEnabled() && (await listMatchV2For(serviceClient(), b.studentId, request.log));
     let matchRun: MatchRun | null = null;
     let picks: ListPick[];
     let relaxed: string[];
     let scoring: { version: string; weights: Record<string, number>; attributes: Map<string, Record<string, number>> } | null = null;
     let counts: Record<"reach" | "target" | "likely", number> | null = null;
     let loggedMatch: ReadonlyMap<string, MatchScore> | null = null;
+    let formFlags: { uniformAnswers: boolean } | null = null;
+    // v2: the request's criteria with the form's dealbreakers filled in (what the list was built and is logged with).
+    let usedCriteria = b.criteria as ListCriteria;
     if (v2) {
-      const deps = await defaultMatchDeps(request.db, request.log);
+      // crawlV2: v2 lists also read crawl v2's values and programs; v1 lists never do (review of PR #276).
+      const deps = { ...(await defaultMatchDeps(request.db, request.log)), crawlV2: true };
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
-      // Learned weights (lib/listLearnedWeights.ts; LIST_LEARNED_WEIGHTS on AND a stored row): only for the parameters
-      // the student left at the default (student first). Off or nothing stored: exactly the student's weights.
-      const learned = await loadLearnedWeights(serviceClient(), b.studentId, request.log);
-      const run = v2RunWeights({ match: load.match, student: load.student, learned });
-      const { weights, loggedWeights } = run;
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
-      let values = new Map<string, Record<string, number | undefined>>();
-      const built = buildListV2(student.numbers, candidates, b.criteria as ListCriteria, load.ctx, (ids) => {
-        values = v2Values(load.student, ids.map((id) => load.schools.get(id)!).filter(Boolean));
-        loggedMatch = scoreV2(loggedWeights, values, opps, ids);
-        return scoreV2(weights, values, opps, ids);
+      // Learned weights (lib/listLearnedWeights.ts; LIST_LEARNED_WEIGHTS on AND a stored row, else null): applied in
+      // planV2Scoring, only to parameters the student didn't state (student first).
+      const learned = await loadLearnedWeights(serviceClient(), b.studentId, request.log);
+      // The scoring wiring is lib/listV2Plan.ts (shared with the evals): the 17 parameters when the student has form
+      // answers, else the card-sort path; what is logged leaves the private parameters out (review of #269). The shown
+      // schools and their order still follow the full score, net cost included.
+      const plan = planV2Scoring({
+        student: load.student,
+        schools: load.schools,
+        cardWeights: load.match?.weights ?? studentWeights([]),
+        cardStated: load.match?.stated ?? null,
+        prefs: load.prefs,
+        opportunities: opps,
+        learned,
       });
+      usedCriteria = load.criteria;
+      // Reviewed CDS admit rate / SAT / GPA middles replace older official ones for v2 odds only (lib/cds/cdsOdds.ts).
+      const built = buildListV2(student.numbers, applyCdsOdds(candidates, load.oddsOverrides), load.criteria, load.ctx, plan.score);
+      loggedMatch = plan.loggedMatch();
       picks = built.picks;
       relaxed = built.relaxed;
-      // The shown schools and their order still follow the full score, net cost included; when the student's private
-      // income range priced them, the rows say so and are kept out of learning (lib/listV2Score.ts).
-      scoring = { version: run.version, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
+      formFlags = load.prefs ? { uniformAnswers: load.prefs.uniform } : null;
+      scoring = { version: plan.version, weights: plan.loggedWeights, attributes: plan.loggedAttributes() };
       if (b.perTier === undefined) {
         const available = { reach: 0, target: 0, likely: 0 };
         for (const p of picks) available[p.fit]++;
@@ -1520,11 +1577,15 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       if (matchRun) scoring = { version: SCORING_VERSION_V1, weights: matchRun.weights, attributes: matchRun.values as Map<string, Record<string, number>> };
     }
 
-    const perTier = b.perTier ?? 4;
+    const perTier = b.perTier ?? DEFAULT_PER_TIER;
     const bands = (["reach", "target", "likely"] as const).map((fit) => {
       const all = picks.filter((p) => p.fit === fit);
       const size = counts ? counts[fit] : perTier;
-      const start = all.length > size && size > 0 ? (b.offset ?? 0) % all.length : 0;
+      // v2's quotas (4/5/4): the offset steps by DEFAULT_PER_TIER pages, each band moving by its own size, so "more"
+      // (offset + 4) never shows a 5-school band's last school again (review follow-up 3). v1: as before.
+      const offset = b.offset ?? 0;
+      const step = counts ? Math.floor(offset / DEFAULT_PER_TIER) * size + (offset % DEFAULT_PER_TIER) : offset;
+      const start = all.length > size && size > 0 ? step % all.length : 0;
       const shown = [...all.slice(start), ...all.slice(0, start)].slice(0, size);
       return { fit, all, start, shown };
     });
@@ -1547,9 +1608,10 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     // What this answer shows, for list-builder learning (lib/listLearning.ts). Never awaited, never throws.
     void logImpressions(request, {
       studentId: b.studentId,
-      criteria: b.criteria as ListCriteria,
+      criteria: usedCriteria,
       relaxed,
-      view: { offset: b.offset ?? 0, perTier, excluded: b.exclude ?? [] },
+      // v2's quotas log the real per-band counts (4/5/4), not a perTier it didn't use.
+      view: { offset: b.offset ?? 0, perTier, excluded: b.exclude ?? [], ...(counts ? { perBand: counts } : {}) },
       curatedIds: new Set(curated.map((s) => s.collegeId)),
       bands: bands.map(({ fit, all, start, shown }) => ({
         fit,
@@ -1562,10 +1624,15 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       ...(scoring ? { scoring } : {}),
     });
 
+    // v2, a student's own run: the labels only when their counselor lets students see them (default hidden).
+    const labelsHidden = v2 && request.profile.role === "student" && !(await studentsSeeLabels(serviceClient(), b.studentId, request.log));
+    const tiersOut = tiers.map((t) => ({ ...t, schools: t.schools.map((x) => ({ ...x, why: why.get(x.collegeId) ?? null })) }));
     return {
       student: { id: b.studentId, fullName: student.fullName },
       // List builder v2 only, so a v1 answer is exactly what it was.
-      ...(v2 ? { version: "v2" as const } : {}),
+      ...(v2 ? { version: "v2" as const, labelsHidden } : {}),
+      // v2 with form answers only: nearly every answer the same (shown to the counselor, never corrected).
+      ...(formFlags ? { form: formFlags } : {}),
       matched: picks.length,
       relaxed,
       aidNote:
@@ -1574,7 +1641,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
           : null,
       // v2 can relax Region (the miles limit); then the distance no longer applies. v1 is unchanged.
       distanceApplied: b.criteria.origin !== null && !(v2 && relaxed.includes("Region")),
-      tiers: tiers.map((t) => ({ ...t, schools: t.schools.map((x) => ({ ...x, why: why.get(x.collegeId) ?? null })) })),
+      tiers: labelsHidden ? hideLabels(tiersOut) : tiersOut,
     };
   });
 
@@ -1636,12 +1703,14 @@ export default async function collegeV10Routes(app: FastifyInstance) {
         ? await request.db.from("student_colleges").select("id, name, fit").in("id", added.map((a) => a.rowId))
         : { data: [] as Row[] };
       const stored = new Map(((data ?? []) as Row[]).map((r) => [String(r.id), r]));
+      // v2: the student sees the Reach / Target / Safety tag only when their counselor lets students see labels.
+      const hideFit = added.length > 0 && (await studentHidesFit(serviceClient(), request.profile.role, studentId, request.log));
       return {
         added: added.map((a) => ({
           id: a.rowId,
           collegeId: a.collegeId,
           name: (stored.get(a.rowId)?.name as string | undefined) ?? null,
-          fit: (stored.get(a.rowId)?.fit as string | null | undefined) ?? null,
+          fit: hideFit ? null : ((stored.get(a.rowId)?.fit as string | null | undefined) ?? null),
         })),
         skipped,
       };

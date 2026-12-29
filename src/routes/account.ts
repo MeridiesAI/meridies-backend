@@ -74,6 +74,10 @@ export const STUDENT_RECORD_TABLES = [
   "progress_events", "recommendations", "red_flags", "research_runs", "scholarship_match_prefs",
   "scholarship_matches", "school_reframing", "student_academics", "student_aid_checklist", "student_aid_profiles",
   "student_alert_prefs", "student_college_fit", "student_college_recommendations", "student_colleges",
+  // List builder v2's form (20261222000003). The private answers (income range, support services) are readable only by
+  // the student and their primary counselor, so only their exports carry them (spec must-fix 6: "the student's own
+  // data export includes them"); for anyone else RLS returns no row.
+  "student_list_preferences", "student_list_private_answers",
   "student_messages", "student_personal_details", "student_polygon_axes", "student_preference_cards",
   "student_private_notes", "student_resumes", "student_stat_nodes", "student_status_overrides", "supplement_docs", "test_scores",
 ] as const;

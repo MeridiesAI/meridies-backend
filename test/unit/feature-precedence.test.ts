@@ -59,3 +59,11 @@ test("pickAll groups by college and attribute and leaves unknowns out", () => {
   assert.deepEqual(out.get("a"), { greek_life: 0.2, study_abroad: 0.6 });
   assert.equal(out.has("b"), false);
 });
+
+test("crawl v2's scrape ranks just above v1's and below licensed, counselor and official data", () => {
+  assert.deepEqual(pickFeature([row("scraped", 0.9), row("scraped_v2", 0.4)]), { value: 0.4, sourceType: "scraped_v2" });
+  assert.deepEqual(pickFeature([row("scraped_v2", 0.4), row("scraped", 0.9)]), { value: 0.4, sourceType: "scraped_v2" });
+  assert.equal(pickFeature([row("scraped_v2", 0.4), row("licensed", 0.7)])?.value, 0.7);
+  assert.equal(pickFeature([row("scraped_v2", 0.4)], 0.1)?.value, 0.1);
+  assert.equal(pickFeature([row("scraped_v2", 0.4), row("cds", 0.2, 2025)])?.value, 0.2);
+});

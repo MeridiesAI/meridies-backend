@@ -18,9 +18,9 @@ import {
   type ChoiceRow,
   type ImpressionRow,
   type Sample,
-  v2RunWeights,
 } from "../../src/lib/listLearnedWeights.js";
 import { statedFeatures, studentWeights, type CardRating } from "../../src/lib/listMatch.js";
+import { planV2Scoring } from "../../src/lib/listV2Plan.js";
 import { isLearnableScoringVersion, scoreV2, scoringVersionV2, type V2Student } from "../../src/lib/listV2Score.js";
 
 // List builder v2 learning (lib/listLearnedWeights.ts): every guard proved on synthetic choice logs. No database, no
@@ -178,7 +178,7 @@ test("time decay: older choices count less, so early habits fade", () => {
   // Past maxAgeDays a choice is not read at all.
   const tooOld = samplesFrom(
     [{ student_id: "s", college_id: "x", action: "added", run_id: "r", position: 1, created_at: "2020-01-01T00:00:00Z" }],
-    [{ run_id: "r", college_id: "x", position: 1, scoring_version: "v2-official-2026-12", attributes: { greek_life: 1 } }],
+    [{ run_id: "r", college_id: "x", position: 1, scoring_version: "v2-cards-2026-12", attributes: { greek_life: 1 } }],
     new Map([["s", "c"]]),
     new Date("2026-12-28T00:00:00Z")
   );
@@ -262,8 +262,11 @@ test("student first: cards that cancel out on one parameter are still the studen
   assert.deepEqual([...statedFeatures([{ cardKey: "unmapped-card", rating: "love" }])], [], "a card mapped to no feature states nothing");
 });
 
-// The route's wiring (POST /colleges/list-builder, v2 branch) in one pure function: learned weights reach the full score
-// and the logged score, the logged weights hold them (never net cost), and the version says "+learned" only on change.
+// The route's wiring (POST /colleges/list-builder, v2 branch) is lib/listV2Plan.ts planV2Scoring (card path here; the
+// form path is in list-v2-form-score.test.ts): learned weights reach the full score and the logged score, the logged
+// weights hold them (never net cost), and the version says "+learned" only on change.
+const v2RunWeights = (o: { match: { weights: ReturnType<typeof studentWeights>; stated: ReadonlySet<string> } | null; student: V2Student; learned: Parameters<typeof planV2Scoring>[0]["learned"] }) =>
+  planV2Scoring({ student: o.student, schools: new Map(), cardWeights: o.match?.weights ?? studentWeights([]), cardStated: o.match?.stated ?? null, prefs: null, opportunities: new Map(), learned: o.learned });
 const NO_FORM: V2Student = { majors: [], incomeBand: null, homeState: null };
 const PRIVATE: V2Student = { ...NO_FORM, incomeBand: "0-30k" };
 const NO_CARDS = { weights: studentWeights([]), stated: statedFeatures([]) };
@@ -271,7 +274,7 @@ const GLOBAL = { level: "global" as const, weights: { greek_life: 0.2, graduatio
 
 test("route wiring: a no-form v2 student gets the learned weights, logged as +learned", () => {
   const run = v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: GLOBAL });
-  assert.equal(run.version, "v2-official-2026-12+learned");
+  assert.equal(run.version, "v2-cards-2026-12+learned");
   assert.equal(run.weights.greek_life, 0.2);
   assert.equal(run.weights.graduation, 0.6);
   assert.equal(run.weights.career_outcomes, 0, "no major: career outcomes stays off");
@@ -295,27 +298,27 @@ test("route wiring: a no-form v2 student gets the learned weights, logged as +le
 
 test("route wiring: a +private student is logged +learned+private, so the run is still never learned from", () => {
   const run = v2RunWeights({ match: NO_CARDS, student: PRIVATE, learned: GLOBAL });
-  assert.equal(run.version, "v2-official-2026-12+learned+private");
+  assert.equal(run.version, "v2-cards-2026-12+learned+private");
   assert.equal(isLearnableScoringVersion(run.version), false);
 });
 
 test("route wiring: +learned only when something changed", () => {
-  assert.equal(v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: null }).version, "v2-official-2026-12", "flag off / no row");
+  assert.equal(v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: null }).version, "v2-cards-2026-12", "flag off / no row");
   const ratings: CardRating[] = [{ cardKey: "greek", rating: "love" }, { cardKey: "research", rating: "bad" }];
   const stated = { weights: studentWeights(ratings), stated: statedFeatures(ratings) };
   const onlyStated = { level: "counselor" as const, weights: { greek_life: -0.2 } };
   const r = v2RunWeights({ match: stated, student: NO_FORM, learned: onlyStated });
-  assert.equal(r.version, "v2-official-2026-12", "the only learned weight is one the student stated: nothing changed");
+  assert.equal(r.version, "v2-cards-2026-12", "the only learned weight is one the student stated: nothing changed");
   assert.deepEqual(r.applied, []);
-  assert.equal(v2RunWeights({ match: null, student: NO_FORM, learned: GLOBAL }).version, "v2-official-2026-12", "match unread: no learning");
+  assert.equal(v2RunWeights({ match: null, student: NO_FORM, learned: GLOBAL }).version, "v2-cards-2026-12", "match unread: no learning");
   const same = { level: "global" as const, weights: { graduation: 0.5 } };
-  assert.equal(v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: same }).version, "v2-official-2026-12", "a learned value equal to the prior changes nothing");
+  assert.equal(v2RunWeights({ match: NO_CARDS, student: NO_FORM, learned: same }).version, "v2-cards-2026-12", "a learned value equal to the prior changes nothing");
 });
 
 // ---- What is learned from ----
 
 const CHOICE = (over: Partial<ChoiceRow> = {}): ChoiceRow => ({ student_id: "s1", college_id: "x1", action: "added", run_id: "r1", position: 2, created_at: "2026-12-20T00:00:00Z", ...over });
-const IMP = (over: Partial<ImpressionRow> = {}): ImpressionRow => ({ run_id: "r1", college_id: "x1", position: 2, scoring_version: "v2-official-2026-12", attributes: { greek_life: 0.8, net_cost: 0.3 }, ...over });
+const IMP = (over: Partial<ImpressionRow> = {}): ImpressionRow => ({ run_id: "r1", college_id: "x1", position: 2, scoring_version: "v2-cards-2026-12", attributes: { greek_life: 0.8, net_cost: 0.3 }, ...over });
 const NOW = new Date("2026-12-28T00:00:00Z");
 const MAP = new Map([["s1", "c1"]]);
 
@@ -329,15 +332,24 @@ test("samples: a learnable v2 run's choice becomes one sample; net cost is never
 });
 
 test("samples skip +private runs, v1 runs, unlinked choices and excluded or unknown counselors", () => {
-  assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: "v2-official-2026-12+private" })], MAP, NOW).length, 0);
-  assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: "v2-official-2026-12+learned+private" })], MAP, NOW).length, 0);
+  assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: "v2-cards-2026-12+private" })], MAP, NOW).length, 0);
+  assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: "v2-cards-2026-12+learned+private" })], MAP, NOW).length, 0);
   assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: "v1-cards-2026-12" })], MAP, NOW).length, 0);
   assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: null })], MAP, NOW).length, 0);
   assert.equal(samplesFrom([CHOICE({ run_id: null })], [IMP()], MAP, NOW).length, 0);
   assert.equal(samplesFrom([CHOICE()], [IMP()], new Map(), NOW).length, 0, "excluded counselor (cleared map leaves them out)");
-  assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: "v2-official-2026-12+learned" })], MAP, NOW).length, 1);
-  assert.equal(isLearnableVersion("v2-official-2026-12"), true);
-  assert.equal(isLearnableVersion("v2-official-2026-12+private"), false);
+  assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: "v2-cards-2026-12+learned" })], MAP, NOW).length, 1);
+  assert.equal(isLearnableVersion("v2-cards-2026-12"), true);
+  assert.equal(isLearnableVersion("v2-cards-2026-12+private"), false);
+});
+
+test("samples: only card-path runs are learned from; form runs (their weights mean something else) are not, yet", () => {
+  for (const v of ["v2-form-2026-12", "v2-form-2026-12+learned", "v2-form-2026-12+private", "v2-form-2026-12+learned+private"]) {
+    assert.equal(isLearnableVersion(v), false, v);
+    assert.equal(samplesFrom([CHOICE()], [IMP({ scoring_version: v })], MAP, NOW).length, 0, v);
+  }
+  assert.equal(isLearnableVersion("v2-official-2026-12"), false, "phase 2's version (before program availability) is not read");
+  assert.equal(isLearnableVersion("v2-cards-2026-12+learned"), true);
 });
 
 test("samples: the newest choice per run and school wins (added then removed counts once, as removed)", () => {
@@ -349,10 +361,13 @@ test("samples: the newest choice per run and school wins (added then removed cou
 });
 
 test("scoring versions: +learned before +private, which stays last and unlearnable", () => {
-  assert.equal(scoringVersionV2({ learned: false, privateIncome: false }), "v2-official-2026-12");
-  assert.equal(scoringVersionV2({ learned: true, privateIncome: true }), "v2-official-2026-12+learned+private");
+  assert.equal(scoringVersionV2({ learned: false, privateIncome: false }), "v2-cards-2026-12");
+  assert.equal(scoringVersionV2({ learned: true, privateIncome: true }), "v2-cards-2026-12+learned+private");
   assert.equal(isLearnableScoringVersion(scoringVersionV2({ learned: true, privateIncome: true })), false);
   assert.ok(scoringVersionV2({ learned: true, privateIncome: true }).length <= 40, "fits the column check");
+  assert.equal(scoringVersionV2({ path: "form", learned: true, privateIncome: false, privateSupport: true }), "v2-form-2026-12+learned+private");
+  assert.equal(scoringVersionV2({ path: "form", learned: false, privateIncome: false }), "v2-form-2026-12");
+  assert.ok(scoringVersionV2({ path: "form", learned: true, privateIncome: true }).length <= 40, "fits the column check");
 });
 
 test("stored rows carry no sensitive key", () => {

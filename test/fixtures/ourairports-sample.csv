@@ -1,0 +1,8 @@
+"id","ident","type","name","latitude_deg","longitude_deg","elevation_ft","continent","iso_country","iso_region","municipality","scheduled_service","icao_code","iata_code","gps_code","local_code","home_link","wikipedia_link","keywords"
+1,"KAAA","large_airport","Sample International Airport",40.0,-75.0,100,"NA","US","US-PA","Sampleton","yes","KAAA","AAA","KAAA","AAA",,,
+2,"KBBB","medium_airport","Sample Regional Airport",41.0,-75.0,100,"NA","US","US-PA","Otherton","yes","KBBB","BBB","KBBB","BBB",,,
+3,"KCCC","medium_airport","No Airline Field",40.1,-75.0,100,"NA","US","US-PA","Quietville","no","KCCC","CCC","KCCC","CCC",,,
+4,"KDDD","small_airport","Tiny Scheduled Strip",40.05,-75.0,100,"NA","US","US-PA","Tinytown","yes","KDDD","DDD","KDDD","DDD",,,
+5,"CEEE","large_airport","Over The Border Airport",40.0,-75.1,100,"NA","CA","CA-ON","Elsewhere","yes","CEEE","EEE","CEEE","EEE",,,
+6,"TJFF","large_airport","Island Airport, Main",18.4,-66.0,10,"NA","PR","PR-U-A","San Juan","yes","TJFF","FFF","TJFF",,,,
+7,"KGGG","large_airport","No Code Airport",42.0,-75.0,100,"NA","US","US-NY","Nocode","yes","KGGG",,"KGGG",,,,
