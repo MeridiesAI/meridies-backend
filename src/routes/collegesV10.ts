@@ -1537,7 +1537,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     // v2: the request's criteria with the form's dealbreakers filled in (what the list was built and is logged with).
     let usedCriteria = b.criteria as ListCriteria;
     if (v2) {
-      const deps = await defaultMatchDeps(request.db, request.log);
+      // crawlV2: v2 lists also read crawl v2's values and programs; v1 lists never do (review of PR #276).
+      const deps = { ...(await defaultMatchDeps(request.db, request.log)), crawlV2: true };
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
       // Learned weights (lib/listLearnedWeights.ts; LIST_LEARNED_WEIGHTS on AND a stored row, else null): applied in

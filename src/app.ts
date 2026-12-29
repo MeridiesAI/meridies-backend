@@ -41,6 +41,7 @@ import healthRoutes from "./routes/health.js";
 import intakeRoutes from "./routes/intake.js";
 import accountRoutes from "./routes/account.js";
 import collegeIntelRoutes from "./routes/collegeIntel.js";
+import majorAliasRoutes from "./routes/majorAliases.js";
 import webhookRoutes from "./routes/webhooks.js";
 import stripeWebhookRoutes from "./routes/stripeWebhook.js";
 import payRoutes from "./routes/pay.js";
@@ -280,6 +281,7 @@ export function buildApp() {
   app.register(collegeListV2Routes, { prefix: "/colleges" });
   app.register(collegeAccessibilityRoutes, { prefix: "/colleges" });
   app.register(collegeIntelRoutes, { prefix: "/colleges" });
+  app.register(majorAliasRoutes, { prefix: "/colleges" });
   app.register(collegeAiRoutes, { prefix: "/ai" });
   app.register(meetingSummaryRoutes, { prefix: "/ai" });
   app.register(eventRoutes, { prefix: "/events" });

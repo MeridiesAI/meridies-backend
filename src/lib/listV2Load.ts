@@ -123,7 +123,7 @@ const FEATURE_CALL_MAX = 2000;
  */
 async function readV2FeatureRows(db: Db, ids: string[], keys: readonly string[]): Promise<FeatureRow[]> {
   const answers = await Promise.all(chunks(ids, FEATURE_CALL_MAX).map((part) => db.rpc("list_v2_feature_rows", { p_college_ids: part, p_keys: keys })));
-  if (answers.some((a) => a.error && codeOf(a.error) === "PGRST202")) return readFeatureRows(db, ids, keys);
+  if (answers.some((a) => a.error && codeOf(a.error) === "PGRST202")) return readFeatureRows(db, ids, keys, true);
   const rows: FeatureRow[] = [];
   for (const { data, error } of answers) {
     if (error) throw error;
@@ -176,7 +176,7 @@ async function readAttributes(db: Db, log: Log, ids: string[]): Promise<Map<stri
       return out;
     }
     try {
-      const core = await readFeatures(db, ids, Date.now(), log);
+      const core = await readFeatures(db, ids, Date.now(), log, true);
       for (const [id, v] of core) out.set(id, Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number")));
     } catch (e) {
       log.warn({ part: "core_features", code: codeOf(e) }, "List builder v2: a read failed; that part is unknown");
