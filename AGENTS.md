@@ -3845,6 +3845,11 @@ group 0.7, same 2-digit family 0.4) using what is below.
 - **Deploy order:** `…0001` then `…0002` (the function reads the table), either relative to the code. Not in
   `REQUIRED_SCHEMA`. Tests: `test/unit/ipeds-completions.test.ts` (fixture `test/fixtures/completions-sample.csv`),
   `test/integration/college-completions.test.mjs`.
+- **Merge order with the other v2 PRs (2026-12-28):** the production workflow runs `supabase db push --linked` without
+  `--include-all`, so a migration file that sorts before production's newest applied one is refused. Merge and apply
+  in timestamp order: `20261229300001` (official data, #275), then `20261229400001`-`02` (this), then `20261229500001`
+  (learning, #273). If a later one has already been applied, rename the waiting files to a timestamp after it before
+  merging (only comments and docs mention them; update those too). Never `migration repair`.
 
 ## Anthropic / AI rules
 
