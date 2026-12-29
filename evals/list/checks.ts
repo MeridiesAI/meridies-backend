@@ -12,7 +12,8 @@ import { majorToCips } from "../../src/lib/cipMatch.js";
 import { CORE_FEATURE_KEYS } from "../../src/lib/listContract.js";
 import { findSensitive } from "../../src/lib/listPrivacy.js";
 import { BAND_QUOTA, RELAX_ORDER_V2 } from "../../src/lib/listV2.js";
-import { INCOME_BAND_KEYS, SCORING_VERSION_V2_PRIVATE, v2Values } from "../../src/lib/listV2Score.js";
+import { CLASS_SIZE_OPTIONS, EXPERIENTIAL_OPTIONS, FLEXIBILITY_OPTIONS, HOUSING_OPTIONS, REGION_OPTIONS, SETTING_OPTIONS, SIZE_OPTIONS, type ListFormAnswers } from "../../src/lib/listV2Form.js";
+import { INCOME_BAND_KEYS, v2Values } from "../../src/lib/listV2Score.js";
 import { schoolById, type FixtureSchool } from "./fixture.js";
 import type { Persona } from "./personas.js";
 import { displayOrder, FITS, runV2, toV2School, type V2Run } from "./pipeline.js";
@@ -100,7 +101,7 @@ const fx = (p: ListPick) => schoolById.get(p.school.collegeId)!;
 
 // ---- the checks ----
 
-export const CHECKS: readonly Check[] = [
+const BASE_CHECKS: readonly Check[] = [
   {
     id: "under-25-never-safe",
     label: "No school under 25% admitted is ever a target or likely",
@@ -226,8 +227,8 @@ export const CHECKS: readonly Check[] = [
     run: ({ persona, catalog }) => {
       const band = persona.incomeBand ?? "0-30k";
       const withIncome = runV2(persona, catalog, { incomeBand: band });
-      const without = runV2(persona, catalog, { incomeBand: null });
-      if (withIncome.scoringVersion !== SCORING_VERSION_V2_PRIVATE) return fail(`with a range the version is ${withIncome.scoringVersion}`);
+      const without = runV2(persona, catalog, { incomeBand: null, supportServices: [] });
+      if (!withIncome.scoringVersion.endsWith("+private")) return fail(`with a range the version is ${withIncome.scoringVersion}`);
       if (without.scoringVersion.endsWith("+private")) return fail(`without a range the version is ${without.scoringVersion}`);
       for (const r of [withIncome, without]) {
         const hit = findSensitive(r.impressions);
@@ -283,10 +284,6 @@ export const CHECKS: readonly Check[] = [
   {
     id: "majors-family-credit",
     label: "Majors: a school with only the same 2-digit family earns credit (0.4), above one with nothing related",
-    expectedFail: (p) =>
-      p.expect?.familyMajor
-        ? "Family credit isn't wired into scoring yet: lib/cipMatch.ts majorCredit (family 0.4) exists, but program quality uses the exact group only and list_v2_programs returns only the student's own groups."
-        : null,
     run: ({ persona, catalog, run }) => {
       if (!persona.expect?.familyMajor) return na();
       const cips = run.ctx.cips;
@@ -298,7 +295,11 @@ export const CHECKS: readonly Check[] = [
       if (!familyOnly.length || !unrelated.length) return na("fixture has no family-only school");
       // Scored over the whole catalog, as if Majors had been relaxed.
       const values = v2Values(run.student, catalog.map((s) => toV2School(s, cips)));
-      const q = (s: FixtureSchool) => values.get(s.list.collegeId)?.program_quality ?? -1;
+      // Program availability carries the CIP credit (exact group 1.0, family 0.4, times the major's rank weight).
+      const q = (s: FixtureSchool) => values.get(s.list.collegeId)?.program_availability ?? -1;
+      const exactOnly = catalog.filter((s) => s.programs && hasExact(s));
+      if (exactOnly.some((s) => q(s) !== 1)) return fail("a school with the exact group doesn't get credit 1.0");
+      if (familyOnly.some((s) => Math.abs(q(s) - 0.4) > 1e-9)) return fail(`family-only credit isn't 0.4: ${familyOnly.map(q).join(", ")}`);
       const worstFamily = Math.min(...familyOnly.map(q));
       const bestUnrelated = Math.max(...unrelated.map(q));
       return worstFamily > bestUnrelated
@@ -307,3 +308,196 @@ export const CHECKS: readonly Check[] = [
     },
   },
 ];
+
+// ---- The 17-parameter path (personas with a form) ----
+
+/** The spec's numbers, written out again (not imported from lib/listV2Params.ts). */
+const SPEC = {
+  importance: { dealbreaker: 1, very: 1, somewhat: 0.5, dont_care: 0 } as Record<string, number>,
+  universal: ["net_cost", "financial_aid", "program_availability", "program_quality", "experiential_learning", "internships_coop", "career_outcomes", "graduation", "safety", "support"],
+  taste: ["academic_environment", "academic_flexibility", "location", "setting", "size", "culture", "housing"],
+  majorParams: ["program_availability", "program_quality", "career_outcomes"],
+  slack: 0.25,
+  boost: 1.5,
+};
+const ALL_PARAMS = [...SPEC.universal, ...SPEC.taste];
+const allOf = (picked: readonly string[] | undefined, options: readonly string[]) => !!picked && options.every((o) => picked.includes(o));
+
+/** The weights the spec's form rules give (Student form "Importance" and "Rules", the review's defaults). */
+export function specWeights(form: ListFormAnswers, hasMajor: boolean): Record<string, number> {
+  const imp = (form.importance ?? {}) as Record<string, string>;
+  const w: Record<string, number> = {};
+  for (const k of ALL_PARAMS) w[k] = imp[k] ? SPEC.importance[imp[k]]! : SPEC.universal.includes(k) ? 0.5 : 0;
+  // Every option picked = Don't care.
+  if (allOf(form.classSize, CLASS_SIZE_OPTIONS) && !form.honors) w.academic_environment = 0;
+  if (allOf(form.flexibility, FLEXIBILITY_OPTIONS)) w.academic_flexibility = 0;
+  if (allOf(form.settings, SETTING_OPTIONS)) w.setting = 0;
+  if (allOf(form.sizes, SIZE_OPTIONS)) w.size = 0;
+  if (allOf(form.housing, HOUSING_OPTIONS)) w.housing = 0;
+  if (allOf(form.places, REGION_OPTIONS)) w.location = 0;
+  if (form.work?.length && (form.work.every((x) => x === "not_needed") || form.work.length === 4)) w.internships_coop = 0;
+  if (!hasMajor) for (const k of SPEC.majorParams) w[k] = 0;
+  if ((form.undecided || (!hasMajor && (form.interestAreas?.length ?? 0) > 0)) && imp.academic_flexibility !== "dont_care" && w.academic_flexibility! < 1)
+    w.academic_flexibility = Math.min(1, w.academic_flexibility! + 0.5);
+  const answered = ALL_PARAMS.filter((k) => imp[k] && w[k]! > 0);
+  if (answered.length) {
+    const avg = answered.reduce((a, k) => a + w[k]!, 0) / answered.length;
+    for (const k of answered) w[k] = (1 - SPEC.slack) * w[k]! + SPEC.slack * avg;
+  }
+  for (const k of new Set(form.topPriorities ?? [])) w[k] = w[k]! * SPEC.boost;
+  return w;
+}
+
+const formOf = (p: Persona) => p.form ?? null;
+const sizeBin = (n: number | null) => (n == null ? null : n < 2000 ? 0 : n < 5000 ? 1 : n < 15000 ? 2 : n < 30000 ? 3 : 4);
+const SETTING_BIN: Record<string, number> = { "Major city": 0, "Small city": 1, Suburban: 2, "College town": 3, Rural: 4 };
+const ordinalCredit = (steps: number) => [1, 0.6, 0.2][steps] ?? 0;
+const close = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) < 1e-6;
+
+export const FORM_CHECKS: readonly Check[] = [
+  {
+    id: "form-weights",
+    label: "Form weights: Dealbreaker/Very 1.0, Somewhat 0.5, Don't care 0, defaults, all-picked = 0, slack, top-3 boost",
+    run: ({ persona, run }) => {
+      const form = formOf(persona);
+      if (!form) return na();
+      if (run.path !== "form") return fail(`a persona with a form ran the ${run.path} path`);
+      const want = specWeights(form, run.student.majors.some((m) => m.length > 0));
+      const bad = ALL_PARAMS.filter((k) => Math.abs((run.weights[k] ?? NaN) - want[k]!) > 1e-3).map((k) => `${k} ${run.weights[k]} (spec ${want[k]!.toFixed(4)})`);
+      return bad.length ? fail(names(bad, 3)) : pass(ALL_PARAMS.filter((k) => want[k]! > 0).length + " parameters weighted");
+    },
+  },
+  {
+    id: "form-unanswered-defaults",
+    label: "Unanswered parameters: universal 0.5, taste 0 (review defaults)",
+    run: ({ persona, run }) => {
+      const form = formOf(persona);
+      if (!form) return na();
+      const imp = (form.importance ?? {}) as Record<string, string>;
+      const boosted = new Set<string>(form.topPriorities ?? []);
+      const hasMajor = run.student.majors.some((m) => m.length > 0);
+      const bad: string[] = [];
+      for (const k of ALL_PARAMS) {
+        if (imp[k] || boosted.has(k)) continue;
+        if (SPEC.taste.includes(k) && k !== "academic_flexibility" && run.weights[k] !== 0) bad.push(`${k} ${run.weights[k]}`);
+        if (SPEC.universal.includes(k) && !(SPEC.majorParams.includes(k) && !hasMajor) && run.weights[k] !== 0.5) bad.push(`${k} ${run.weights[k]}`);
+      }
+      return bad.length ? fail(names(bad)) : pass();
+    },
+  },
+  {
+    id: "form-uniform-flag",
+    label: "Uniform answers (nearly all the same) are flagged, never corrected",
+    run: ({ persona, run }) => {
+      const form = formOf(persona);
+      if (!form || !run.prefs) return na();
+      const levels = Object.values(form.importance ?? {});
+      const counts = new Map<string, number>();
+      for (const l of levels) counts.set(l, (counts.get(l) ?? 0) + 1);
+      const want = levels.length >= 6 && Math.max(...counts.values()) / levels.length >= 0.85;
+      return run.prefs.uniform === want ? pass(want ? "flagged" : "not uniform") : fail(`uniform ${run.prefs.uniform}, spec ${want}`);
+    },
+  },
+  {
+    id: "closer-ordinal",
+    label: "Closer to target (size, setting): 1 in a picked option, less with each step from the nearest, unknown skipped",
+    run: ({ persona, run }) => {
+      const form = formOf(persona);
+      if (!form) return na();
+      const bad: string[] = [];
+      let tested = 0;
+      const cases = [
+        { key: "size", picks: allOf(form.sizes, SIZE_OPTIONS) ? [] : (form.sizes ?? []).map((o) => SIZE_OPTIONS.indexOf(o)), bin: (s: FixtureSchool) => sizeBin(s.list.undergrads) },
+        { key: "setting", picks: allOf(form.settings, SETTING_OPTIONS) ? [] : (form.settings ?? []).map((o) => SETTING_OPTIONS.indexOf(o)), bin: (s: FixtureSchool) => (s.list.setting == null ? null : SETTING_BIN[s.list.setting] ?? null) },
+      ];
+      for (const c of cases) {
+        if (!c.picks.length) continue;
+        for (const p of run.picks) {
+          const b = c.bin(fx(p));
+          const got = run.values.get(p.school.collegeId)?.[c.key];
+          tested++;
+          if (b == null) {
+            if (got !== undefined) bad.push(`${p.school.name}: ${c.key} ${got} with no data`);
+            continue;
+          }
+          const want = ordinalCredit(Math.min(...c.picks.map((x) => Math.abs(x - b))));
+          if (!close(got, want)) bad.push(`${p.school.name}: ${c.key} ${got}, spec ${want}`);
+        }
+      }
+      if (!tested) return na("no size or setting picked");
+      return bad.length ? fail(names(bad, 3)) : pass(`${tested} values`);
+    },
+  },
+  {
+    id: "existence-type",
+    label: "Existence + strength (research, study abroad, co-op): no = 0, yes = strength, unknown skipped",
+    run: ({ persona, run }) => {
+      const form = formOf(persona);
+      if (!form) return na();
+      const exp = form.experiential ?? [];
+      const all = allOf(exp, EXPERIENTIAL_OPTIONS) || exp.length === 0;
+      const counted = [
+        ...(all || exp.some((o) => o !== "study_abroad") ? ["undergrad_research"] : []),
+        ...(all || exp.includes("study_abroad") ? ["study_abroad"] : []),
+      ];
+      const bad: string[] = [];
+      for (const p of run.picks) {
+        const s = fx(p);
+        const scores = counted.map((k) => s.core[k as keyof typeof s.core]).filter((v): v is number => v != null).map((v) => (v > 0 ? v : 0));
+        const got = run.values.get(p.school.collegeId)?.experiential_learning;
+        const want = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : undefined;
+        if (want === undefined ? got !== undefined : !close(got, want)) bad.push(`${p.school.name}: ${got}, spec ${want}`);
+        const coop = s.core.coop_internships;
+        const gotCoop = run.values.get(p.school.collegeId)?.internships_coop;
+        if (coop == null ? gotCoop !== undefined : !close(gotCoop, coop > 0 ? coop : 0)) bad.push(`${p.school.name}: co-op ${gotCoop}, spec ${coop}`);
+      }
+      return bad.length ? fail(names(bad, 3)) : pass(`${run.picks.length} schools`);
+    },
+  },
+  {
+    id: "dont-care-ignored",
+    label: "A Don't care parameter has weight 0 and changes nothing",
+    run: ({ persona, catalog, run }) => {
+      const form = formOf(persona);
+      if (!form) return na();
+      const imp = (form.importance ?? {}) as Record<string, string>;
+      const dc = ALL_PARAMS.filter((k) => imp[k] === "dont_care");
+      if (!dc.length) return na("no Don't care answer");
+      const nonzero = dc.filter((k) => run.weights[k] !== 0);
+      if (nonzero.length) return fail(`weighted: ${nonzero.join(", ")}`);
+      // Changing the follow-ups of a Don't care parameter must not change the list.
+      const changed = runV2({ ...persona, form: { ...form, sizes: ["30k_plus"], settings: ["big_city"], culture: { greek_life: "want", big_sports: "want" } } }, catalog);
+      const sig = (r: V2Run) => JSON.stringify(displayOrder(r.shown).map((p) => [p.school.collegeId, p.match?.matchScore ?? null]));
+      const touched = ["size", "setting", "culture"].filter((k) => imp[k] === "dont_care");
+      if (touched.length && sig(changed) !== sig(run)) return fail(`follow-ups of ${touched.join(", ")} changed the list`);
+      return pass(dc.join(", "));
+    },
+  },
+  {
+    id: "private-support-unlogged",
+    label: "Private support picks never reach a logged row (no support or net cost weight/attribute; runs marked +private)",
+    run: ({ persona, catalog, run }) => {
+      const form = formOf(persona);
+      if (!form) return na();
+      const picked = persona.supportServices ?? [];
+      const without = runV2(persona, catalog, { supportServices: [] });
+      for (const r of [run, without]) {
+        const hit = findSensitive(r.impressions);
+        if (hit) return fail(`a sensitive key in a logged row at ${hit}`);
+        for (const i of r.impressions) {
+          for (const k of ["support", "net_cost"]) if (k in i.weights) return fail(`${k} in logged weights`);
+          for (const k of ["support_programs", "net_price"]) if (k in i.attributes) return fail(`${k} in logged attributes`);
+        }
+      }
+      const shaped = picked.length > 0 && picked.length < 5 && (run.weights.support ?? 0) > 0;
+      if (shaped && !run.scoringVersion.endsWith("+private")) return fail(`support picks shaped the list but the version is ${run.scoringVersion}`);
+      const ids = run.picks.map((p) => p.school.collegeId);
+      const diff = ids.filter((id) => JSON.stringify(run.loggedMatch.get(id)) !== JSON.stringify(without.loggedMatch.get(id)));
+      if (diff.length) return fail(`logged scores depend on the picks for ${diff.length} schools`);
+      if (JSON.stringify(run.loggedWeights) !== JSON.stringify(without.loggedWeights)) return fail("logged weights depend on the picks");
+      return pass(shaped ? `version ${run.scoringVersion}` : "no picks");
+    },
+  },
+];
+
+export const CHECKS: readonly Check[] = [...BASE_CHECKS, ...FORM_CHECKS];

@@ -82,7 +82,7 @@ if (enabled) {
     if (!row) await pause(100);
   }
   const rows = JSON.parse(row || "[]");
-  check("impressions are logged as v2", rows.length > 0 && rows.every((x) => x.v === "v2-official-2026-12"), `${rows.length}`);
+  check("impressions are logged as v2", rows.length > 0 && rows.every((x) => x.v.startsWith("v2-cards-2026-12")), `${rows.length}`);
   check("logged weights carry the official parameters but not net cost", rows.length > 0 && "graduation" in rows[0].w && !("net_cost" in rows[0].w));
   check("logged attributes never carry net cost or an answer", rows.every((x) => !("net_cost" in x.a)) && !row.includes("0-30k") && !row.includes("income"));
 

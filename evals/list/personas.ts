@@ -9,6 +9,7 @@
 
 import type { ListCriteria } from "../../src/lib/collegesV10.js";
 import type { CardRating } from "../../src/lib/listMatch.js";
+import type { ListFormAnswers, SupportOption } from "../../src/lib/listV2Form.js";
 import type { V2Constraint } from "../../src/lib/listV2.js";
 import { REGIONS } from "./fixture.js";
 
@@ -20,6 +21,10 @@ export type Persona = {
   incomeBand: string | null;
   homeState: string | null;
   cards?: CardRating[];
+  /** The student form (student_list_preferences.answers): turns on the 17-parameter path. */
+  form?: ListFormAnswers;
+  /** The PRIVATE support services picked (student_list_private_answers.support_services). */
+  supportServices?: readonly SupportOption[];
   expect?: {
     /** A strong student: the list must still have reaches. */
     strong?: boolean;
@@ -173,5 +178,98 @@ export const PERSONAS: readonly Persona[] = [
     incomeBand: null,
     homeState: "IL",
     expect: { familyMajor: true },
+  },
+  // ---- With the student form (the 17-parameter path) ----
+  {
+    id: "form-small-rural",
+    label: "Form: small, rural or college town, small classes, no Greek life; English; size, setting, classes top 3",
+    numbers: { sat: 1300, gpaUnweighted: 3.7 },
+    criteria: { ...base, majors: ["English"] },
+    incomeBand: null,
+    homeState: "VT",
+    form: {
+      version: 1,
+      importance: { size: "very", setting: "very", academic_environment: "very", culture: "somewhat", safety: "dont_care", graduation: "somewhat" },
+      sizes: ["under_2k", "2k_5k"],
+      settings: ["rural", "college_town"],
+      classSize: ["mostly_under_20"],
+      culture: { greek_life: "avoid", big_sports: "neutral" },
+      topPriorities: ["size", "setting", "academic_environment"],
+    },
+  },
+  {
+    id: "form-everything-very",
+    label: "Form: everything Very important (uniform, flagged), computer science, big city or suburb",
+    numbers: { sat: 1450, gpaUnweighted: 3.85 },
+    criteria: { ...base, majors: ["Computer Science"] },
+    incomeBand: "75-110k",
+    homeState: "CA",
+    form: {
+      version: 1,
+      importance: {
+        net_cost: "very", financial_aid: "very", program_availability: "very", program_quality: "very", academic_environment: "very",
+        academic_flexibility: "very", experiential_learning: "very", internships_coop: "very", career_outcomes: "very", graduation: "very",
+        location: "very", setting: "very", size: "very", culture: "very", safety: "very", housing: "very", support: "very",
+      },
+      settings: ["big_city", "suburb"],
+      sizes: ["15k_30k", "30k_plus"],
+      classSize: ["mix"],
+      flexibility: ["some_requirements"],
+      experiential: ["research_year1"],
+      work: ["required_coop"],
+      places: ["west"],
+      culture: { big_sports: "want" },
+      housing: ["first_year_only"],
+      topPriorities: ["career_outcomes", "program_quality", "internships_coop"],
+    },
+  },
+  {
+    id: "form-support-private",
+    label: "Form: support services matter (first-gen, tutoring: PRIVATE picks), biology, aid need-based",
+    numbers: { sat: 1220, gpaUnweighted: 3.6 },
+    criteria: { ...base, majors: ["Biology"] },
+    incomeBand: "0-30k",
+    homeState: "GA",
+    supportServices: ["first_gen", "tutoring"],
+    form: {
+      version: 1,
+      importance: { support: "very", financial_aid: "very", net_cost: "very", experiential_learning: "somewhat", location: "dont_care" },
+      aidTypes: ["need"],
+      experiential: ["study_abroad"],
+    },
+  },
+  {
+    id: "form-undecided",
+    label: "Form: undecided (interest areas), open curriculum, Don't care about size and setting",
+    numbers: { sat: 1340, gpaUnweighted: 3.65 },
+    criteria: { ...base },
+    incomeBand: null,
+    homeState: "IL",
+    form: {
+      version: 1,
+      importance: { academic_flexibility: "somewhat", size: "dont_care", setting: "dont_care", housing: "very", internships_coop: "dont_care" },
+      undecided: true,
+      interestAreas: ["environment", "writing"],
+      flexibility: ["open_curriculum"],
+      housing: ["four_year_guarantee"],
+    },
+  },
+  {
+    id: "form-picks-everything",
+    label: "Form: every size and setting picked (= Don't care), honors wanted, near Chicago",
+    numbers: { sat: 1260, gpaUnweighted: 3.55 },
+    criteria: { ...base, majors: ["Economics"], ...near("midwest", 600) },
+    incomeBand: "48-75k",
+    homeState: "IL",
+    form: {
+      version: 1,
+      importance: { size: "very", setting: "very", academic_environment: "somewhat", location: "somewhat" },
+      sizes: ["under_2k", "2k_5k", "5k_15k", "15k_30k", "30k_plus"],
+      settings: ["big_city", "small_city", "suburb", "college_town", "rural"],
+      honors: true,
+      classSize: ["big_lectures_fine"],
+      places: ["midwest", "IL"],
+      maxMilesFromHome: 300,
+    },
   },
 ];

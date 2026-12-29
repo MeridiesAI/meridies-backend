@@ -2,30 +2,19 @@
  * Runs one persona through v1 and v2 exactly as POST /colleges/list-builder does, with the database reads replaced by
  * the fixture (in the shapes lib/listV2Load.ts produces) and no model call.
  *
- * KEEP IN STEP WITH THE ROUTE: the v2 glue below (weights, the logged weights without net cost, the score callback, the
- * scoring version, the band quotas and the shown slice) mirrors the `if (v2)` branch of the list-builder route in
- * src/routes/collegesV10.ts. Every decision itself is the real library code (lib/listV2.ts, listV2Odds.ts,
- * listV2Score.ts, cipMatch.ts); only the wiring is repeated here. When that branch changes, change this file too (or,
- * better, move the glue into a lib function both call).
+ * The scoring wiring (weights, logged weights, the score callback, the version) is lib/listV2Plan.ts, the same function
+ * the route calls. KEEP IN STEP WITH THE ROUTE what is still repeated here: the loader's shapes (toV2School, the form
+ * and private answers -> preferences, as lib/listV2Load.ts does), the band quotas and the shown slice.
  */
 
 import { buildList, type Fit, type ListCriteria, type ListPick, type ListSchool } from "../../src/lib/collegesV10.js";
 import { majorToCips } from "../../src/lib/cipMatch.js";
 import { studentWeights, type MatchScore } from "../../src/lib/listMatch.js";
 import { bandCounts, buildListV2, type V2Constraint, type V2Context } from "../../src/lib/listV2.js";
+import { formAnswersToPreferences, type ListPreferences } from "../../src/lib/listV2Form.js";
 import { MAX_RANKED_MAJORS } from "../../src/lib/listV2Load.js";
-import {
-  loggedAttributes,
-  SCORING_VERSION_V2,
-  SCORING_VERSION_V2_PRIVATE,
-  scoreV2,
-  UNLOGGED_ATTRIBUTES,
-  usesPrivateIncome,
-  v2Values,
-  v2Weights,
-  type V2School,
-  type V2Student,
-} from "../../src/lib/listV2Score.js";
+import { planV2Scoring } from "../../src/lib/listV2Plan.js";
+import { loggedAttributes, type V2School, type V2Student } from "../../src/lib/listV2Score.js";
 import type { FixtureSchool } from "./fixture.js";
 import type { Persona } from "./personas.js";
 
@@ -54,7 +43,10 @@ export type V2Run = {
   values: Map<string, Record<string, number | undefined>>;
   weights: Record<string, number>;
   loggedWeights: Record<string, number>;
-  loggedMatch: Map<string, MatchScore>;
+  loggedMatch: ReadonlyMap<string, MatchScore>;
+  /** The form's preferences, or null on the card-sort path. */
+  prefs: ListPreferences | null;
+  path: "form" | "cards";
   scoringVersion: string;
   impressions: ImpressionRow[];
 };
@@ -80,7 +72,16 @@ export function toV2School(s: FixtureSchool, cips: readonly string[]): V2School 
     retention: s.retention,
     programs,
     totalAwards,
+    // list_v2_programs' `families` (20261229500001): every 2-digit family the school has.
+    families: s.programs ? new Set(Object.keys(s.programs).map((g) => g.slice(0, 2))) : null,
     core: s.core,
+    // The attribute read: core features plus the CDS / official keys, one winner per key.
+    features: { ...(Object.fromEntries(Object.entries(s.core).filter((e): e is [string, number] => typeof e[1] === "number"))), ...s.features },
+    studentFacultyRatio: s.studentFacultyRatio,
+    undergrads: s.list.undergrads,
+    setting: s.list.setting,
+    lat: s.list.lat,
+    lng: s.list.lng,
   };
 }
 
@@ -89,38 +90,43 @@ export type RunOptions = {
   incomeBand?: string | null;
   /** Feed the schools in this order instead of the fixture's (the database guarantees no order). */
   order?: readonly FixtureSchool[];
+  /** Override the persona's private support-service picks. */
+  supportServices?: Persona["supportServices"];
 };
 
 export function runV2(persona: Persona, catalog: readonly FixtureSchool[], opts: RunOptions = {}): V2Run {
   const schools = opts.order ?? catalog;
   const criteria: ListCriteria = persona.criteria;
   // lib/listV2Load.ts loadListV2: the ranked majors to CIP groups, the private answers, the schools.
-  const majors = criteria.majors.slice(0, MAX_RANKED_MAJORS).map(majorToCips);
+  const majorTexts = (criteria.majors.length ? criteria.majors : (persona.form?.majors ?? [])).slice(0, MAX_RANKED_MAJORS);
+  const majors = majorTexts.map(majorToCips);
+  const dealCips = [...new Set(criteria.majors.slice(0, MAX_RANKED_MAJORS).map(majorToCips).flat())];
   const cips = [...new Set(majors.flat())];
   const student: V2Student = {
     majors,
     incomeBand: opts.incomeBand !== undefined ? opts.incomeBand : persona.incomeBand,
     homeState: persona.homeState,
+    origin: criteria.origin ? { lat: criteria.origin.lat, lng: criteria.origin.lng } : null,
   };
   const bySchool = new Map(schools.map((s) => [s.list.collegeId, toV2School(s, cips)]));
-  const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((_, i) => majors[i]!.length === 0);
+  const unmapped = criteria.majors.slice(0, MAX_RANKED_MAJORS).filter((m) => majorToCips(m).length === 0);
   const schoolCips = new Map<string, ReadonlySet<string>>();
-  for (const s of schools) if (s.programs) schoolCips.set(s.list.collegeId, new Set(cips.filter((c) => s.programs![c])));
-  const ctx: V2Context = { cips, unmapped, schoolCips };
+  for (const s of schools) if (s.programs) schoolCips.set(s.list.collegeId, new Set(dealCips.filter((c) => s.programs![c])));
+  const ctx: V2Context = { cips: dealCips, unmapped, schoolCips };
+  const support = opts.supportServices !== undefined ? opts.supportServices : (persona.supportServices ?? []);
+  const prefs = persona.form
+    ? formAnswersToPreferences(persona.form, { incomeBand: null, supportServices: [...support] }, { hasMajor: majors.some((m) => m.length > 0) })
+    : null;
 
-  // The route's v2 branch (src/routes/collegesV10.ts). No opportunities: they need embeddings of the student's interests.
-  const weights = v2Weights(studentWeights(persona.cards ?? []), student) as Record<string, number>;
-  const opps = new Map();
-  let values = new Map<string, Record<string, number | undefined>>();
-  let loggedMatch = new Map<string, MatchScore>();
-  const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));
+  // lib/listV2Plan.ts, exactly as the route. No opportunities: they need embeddings of the student's interests.
+  const plan = planV2Scoring({ student, schools: bySchool, cardWeights: studentWeights(persona.cards ?? []), prefs, opportunities: new Map() });
   const listSchools: ListSchool[] = schools.map((s) => ({ ...s.list, fields: [...s.list.fields] }));
-  const built = buildListV2(persona.numbers, listSchools, criteria, ctx, (ids) => {
-    values = v2Values(student, ids.map((id) => bySchool.get(id)!).filter(Boolean));
-    loggedMatch = scoreV2(loggedWeights, values, opps, ids);
-    return scoreV2(weights, values, opps, ids);
-  });
-  const scoringVersion = usesPrivateIncome(student) ? SCORING_VERSION_V2_PRIVATE : SCORING_VERSION_V2;
+  const built = buildListV2(persona.numbers, listSchools, criteria, ctx, plan.score);
+  const values = plan.values();
+  const loggedMatch = plan.loggedMatch();
+  const loggedWeights = plan.loggedWeights;
+  const scoringVersion = plan.version;
+  const loggedAttrs = plan.loggedAttributes();
   const available: Record<Fit, number> = { reach: 0, target: 0, likely: 0 };
   for (const p of built.picks) available[p.fit]++;
   const counts = bandCounts(available);
@@ -134,13 +140,13 @@ export function runV2(persona: Persona, catalog: readonly FixtureSchool[], opts:
         bandRank: i + 1,
         scoringVersion,
         weights: loggedWeights,
-        attributes: loggedAttributes(values.get(p.school.collegeId) ?? {}),
+        attributes: loggedAttrs.get(p.school.collegeId) ?? loggedAttributes({}),
         matchScore: m?.matchScore ?? null,
         coreScore: m?.coreScore ?? null,
       };
     })
   );
-  return { student, ctx, picks: built.picks, relaxed: built.relaxed, counts, shown, values, weights, loggedWeights, loggedMatch, scoringVersion, impressions };
+  return { student, ctx, picks: built.picks, relaxed: built.relaxed, counts, shown, values, weights: plan.weights, loggedWeights, loggedMatch, scoringVersion, impressions, prefs, path: plan.path };
 }
 
 /** v1 as every user without the v2 flag sees it (LIST_MATCH_ENABLED off: odds order, 4 a band). */

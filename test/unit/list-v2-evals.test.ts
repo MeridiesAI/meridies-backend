@@ -25,7 +25,8 @@ test("the fixture is synthetic, varied and deterministic", () => {
   assert.ok(Math.min(...admits) <= 4 && Math.max(...admits) >= 95);
   assert.ok(SCHOOLS.some((s) => s.programs === null) && SCHOOLS.some((s) => s.list.admit === null));
   assert.equal(new Set(SCHOOLS.map((s) => s.list.collegeId)).size, SCHOOLS.length);
-  assert.ok(PERSONAS.length >= 12 && PERSONAS.length <= 15);
+  assert.ok(PERSONAS.length >= 12 && PERSONAS.length <= 20);
+  assert.ok(PERSONAS.filter((p) => p.form).length >= 5, "form personas for the 17-parameter checks");
 });
 
 test("under-25-never-safe fails when a selective school is banded likely", () => {
@@ -67,6 +68,61 @@ test("relax-reported fails when an unneeded relax is reported", () => {
   const ctx = ctxFor("strict-region");
   ctx.run.relaxed = ["Region"];
   assert.equal(check("relax-reported").run(ctx).status, "fail");
+});
+
+test("majors-family-credit passes now that program availability carries the family credit (no longer an expected fail)", () => {
+  const ctx = ctxFor("software-family");
+  assert.equal(check("majors-family-credit").run(ctx).status, "pass");
+});
+
+test("form-weights fails when a weight is off the spec's rules", () => {
+  const ctx = ctxFor("form-small-rural");
+  assert.equal(check("form-weights").run(ctx).status, "pass");
+  ctx.run.weights = { ...ctx.run.weights, size: 1 };
+  assert.equal(check("form-weights").run(ctx).status, "fail");
+});
+
+test("form-unanswered-defaults fails when an unanswered taste parameter is weighted", () => {
+  const ctx = ctxFor("form-support-private");
+  ctx.run.weights = { ...ctx.run.weights, culture: 0.5 };
+  assert.equal(check("form-unanswered-defaults").run(ctx).status, "fail");
+});
+
+test("form-uniform-flag fails when uniform answers aren't flagged", () => {
+  const ctx = ctxFor("form-everything-very");
+  assert.equal(ctx.run.prefs?.uniform, true);
+  ctx.run.prefs = { ...ctx.run.prefs!, uniform: false };
+  assert.equal(check("form-uniform-flag").run(ctx).status, "fail");
+});
+
+test("closer-ordinal fails when an out-of-option school scores 1", () => {
+  const ctx = ctxFor("form-small-rural");
+  const big = ctx.run.picks.find((p) => (p.school.undergrads ?? 0) > 15000)!;
+  ctx.run.values.get(big.school.collegeId)!.size = 1;
+  assert.equal(check("closer-ordinal").run(ctx).status, "fail");
+});
+
+test("existence-type fails when a school without the program scores above 0", () => {
+  const ctx = ctxFor("form-support-private");
+  const none = ctx.run.picks.find((p) => SCHOOLS.find((s) => s.list.collegeId === p.school.collegeId)!.core.coop_internships != null)!;
+  ctx.run.values.get(none.school.collegeId)!.internships_coop = 0.123;
+  assert.equal(check("existence-type").run(ctx).status, "fail");
+});
+
+test("dont-care-ignored fails when a Don't care parameter is weighted", () => {
+  const ctx = ctxFor("form-undecided");
+  ctx.run.weights = { ...ctx.run.weights, size: 0.5 };
+  assert.equal(check("dont-care-ignored").run(ctx).status, "fail");
+});
+
+test("private-support-unlogged fails on a support attribute in a logged row, and on a missing +private", () => {
+  const a = ctxFor("form-support-private");
+  assert.ok(a.run.scoringVersion.endsWith("+private"));
+  a.run.impressions[0]!.attributes = { ...a.run.impressions[0]!.attributes, support_programs: 0.5 };
+  assert.equal(check("private-support-unlogged").run(a).status, "fail");
+  const b = ctxFor("form-support-private");
+  b.run.scoringVersion = "v2-form-2026-12";
+  assert.equal(check("private-support-unlogged").run(b).status, "fail");
 });
 
 test("the seed script's SQL: 8 fake students, @test.local only, refuses a non-uuid counselor", async () => {

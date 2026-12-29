@@ -173,7 +173,10 @@ src/
 │   ├── cipCodes.ts, cipMatch.ts # list builder v2: NCES CIP 2020 4-digit groups (generated) and a typed major to groups (pure)
 │   ├── listV2Score.ts     # list builder v2: official parameters, the thin-data-safe score, percentile blend, what is logged (pure)
 │   ├── listV2.ts          # list builder v2: dealbreakers with unknown kept, relax order with Region, bands, quotas (pure)
-│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs in one list_v2_programs call) on top of v1's loader
+│   ├── listV2Load.ts      # list builder v2: its reads (answers + form as the caller, stats, programs in one list_v2_programs call, attributes with counselor notes) on top of v1's loader
+│   ├── listV2Params.ts    # list builder v2: the 17 parameters, attributes, types, defaults, CIP credit, attribute-type scoring (pure)
+│   ├── listV2Form.ts      # list builder v2: the form answers' type and formAnswersToPreferences (weights, targets, slack, top 3, uniform) (pure)
+│   ├── listV2Plan.ts      # list builder v2: the scoring wiring the route and the evals share (form path / card path, what is logged, the version)
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -3813,6 +3816,43 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
+## List builder v2: the 17 parameters (`20261229500001`)
+
+Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
+(2026-12-28 rows). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
+
+- **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
+  most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
+  A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features plus the CDS
+  PR's `pct_need_met`, `merit_share`, `merit_avg_award`, the official-data PR's `athletics_division`, `campus_safety`,
+  `airport_access`, and keys nothing fills yet: `major_switching`, `employment_rate`, `housing_guarantee`,
+  `support_<service>`). **A new ingest key must match a factor here to be scored.** Unknown is skipped, never 0;
+  composites rescale over known factors; a parameter is the mean of its known attributes.
+- **Form** (`lib/listV2Form.ts`): `ListFormAnswers` is what `student_list_preferences.answers` must hold (zod
+  `listFormAnswersSchema`, `version: 1`, strict: an income range or support pick in it makes it invalid = no form);
+  `ListPrivateAnswers` is `student_list_private_answers`. `formAnswersToPreferences` gives a weight per parameter,
+  targets, which attributes/factors count, the uniform flag, `budgetMax`, and `usesPrivateSupport`. **The form PR
+  stores and renders these; keep the option keys.** Form dealbreakers are marked, not yet applied to the list.
+- **Two paths** (`lib/listV2Plan.ts` `planV2Scoring`, called by the route AND `evals/list/pipeline.ts`): a usable form
+  -> the 17 parameters (`v2FormValues`), version `v2-form-2026-12`; otherwise the phase 2 card-sort path, now with
+  program availability, version `v2-cards-2026-12` (was `v2-official-2026-12`). Either ends `+private` when the income
+  range or the support picks shaped the list. The parameter key is **`support`**, never `support_services` (that is a
+  sensitive answer name the privacy guard refuses). Logged weights drop `net_cost` and `support`; logged attributes drop
+  `net_price` and `support_programs` (`UNLOGGED_ATTRIBUTES`).
+- **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every attribute key from
+  `college_feature_values` with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
+  per college and key, precedence by `pickFeature`; a student's own run sees no notes); `student_faculty_ratio` from
+  college_stats; v1's loader with `{ features: false, opportunityPick: "weighted", extraInterest }` (v1 calls it with no
+  options and is unchanged).
+- **CIP credit**: `majorMatchOf` (exact group 1.0, family 0.4, times rank weight). Families come from
+  `list_v2_programs`' new `families` field (`20261229500001`, same signature; deploy order either; without it no family
+  credit; not in `REQUIRED_SCHEMA`).
+- **Opportunity score (v2 only)**: top 3 by cosine x category weight from each school's `V2_OPPORTUNITY_CANDIDATES` (10)
+  most similar active programs (`opportunityRawWeighted`); the form's free text joins the interest paragraph.
+- **Response**: a v2 answer from a form adds `form: { uniformAnswers }` (v1 unchanged).
+- Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
+  the evals' form personas and checks.
+
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 
 - **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 72 synthetic
@@ -3820,13 +3860,13 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   relax order, scoring, quotas), with a table per persona, a v1 vs v2 top 10, and pass/fail checks per persona. It
   exits 1 only on a failed check not marked "expected fail". CI runs `npm run typecheck:evals` and `npm run eval:list`
   in the build job, and `test/unit/list-v2-evals.test.ts` runs it in `npm test` plus one mutation test per main check.
-- **Keep `evals/list/pipeline.ts` in step with the route.** It repeats the wiring of the `if (v2)` branch of
-  `POST /colleges/list-builder` (weights, logged weights without net cost, the score callback, the scoring version,
-  band quotas, the shown slice). A change there needs the same change here (or move that glue into a lib function both
-  call). The decisions themselves are the library's.
-- **Known gaps, listed as "expected fail"**: no budget dealbreaker (phase 3), and 2-digit CIP family credit not wired
-  into scoring (`majorCredit` exists; `list_v2_programs` returns only the student's own groups). When one is fixed the
-  run says "unexpected pass": remove its `expectedFail` marker in `checks.ts`.
+- **Keep `evals/list/pipeline.ts` in step with the route.** The scoring wiring is shared (`lib/listV2Plan.ts`); the
+  pipeline still repeats the loader's shapes (`toV2School`, form -> preferences), the band quotas and the shown slice.
+- **Known gap, listed as "expected fail"**: no budget dealbreaker (phase 3). When fixed the run says "unexpected pass":
+  remove its `expectedFail` marker in `checks.ts`. (2-digit family credit is built: program availability.)
+- **Form personas** (`form` and `supportServices` on a persona) run the 17-parameter path; their checks (`FORM_CHECKS`)
+  re-derive the spec's weights, defaults, uniform flag, closer and existence scores, Don't care, and the private
+  support picks staying out of logged rows.
 - **Adding:** a persona is one object in `PERSONAS`; a check one entry in `CHECKS` (re-derive the spec's answer from
   the fixture, don't call the code under test for it) plus a mutation test proving it can fail.
 - **Test students** (`npm run seed:list-v2`): LOCAL only by default (`local-only.mjs`, via `e2e-stack.mjs`): an

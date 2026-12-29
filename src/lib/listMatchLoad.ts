@@ -27,6 +27,7 @@ import {
   coreScore,
   interestParagraph,
   opportunityRaw,
+  opportunityRawWeighted,
   parseVector,
   studentWeights,
   vectorText,
@@ -102,7 +103,7 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string =>
 const nstr = (v: unknown) => (typeof v === "string" ? v : null);
 
 /** Card ratings and the interest paragraph. A read that fails counts as empty (the weights fall back to defaults). */
-async function readStudent(deps: MatchLoadDeps, studentId: string): Promise<StudentRecord> {
+async function readStudent(deps: MatchLoadDeps, studentId: string, extra: MatchRunOptions["extraInterest"] = null): Promise<StudentRecord> {
   const { db, log } = deps;
   const soft = async (what: string, q: PromiseLike<{ data: unknown; error: unknown }>): Promise<unknown> => {
     const { data, error } = await q;
@@ -157,6 +158,7 @@ async function readStudent(deps: MatchLoadDeps, studentId: string): Promise<Stud
       description: nstr(a.description),
     })),
     lovedCards: loved,
+    ...(extra ? { wouldLove: extra.wouldLove, idealCollege: extra.idealCollege, interestAreas: [...extra.interestAreas] } : {}),
   });
   return { ratings, paragraph };
 }
@@ -231,11 +233,15 @@ async function readFeatures(db: Db, ids: string[], now: number, log: Log): Promi
 export const FEATURE_VALUES_MIGRATION = "20261222000001_college_feature_values";
 let perSourceMissingUntil = 0;
 
-async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
+/**
+ * Every college_feature_values row of these colleges for these keys (one per source). Throws on a read error (a
+ * missing table included: the caller decides). Exported for list builder v2's own read (lib/listV2Load.ts).
+ */
+export async function readFeatureRows(db: Db, ids: string[], keys: readonly string[] = CORE_FEATURE_KEYS): Promise<FeatureRow[]> {
   const rows: FeatureRow[] = [];
   // At most one row per (college, feature, source): colleges per read = the 1,000-row cap / (features x sources), 16
   // today. Up to FEATURE_READ_CONCURRENCY reads in flight (review of #268: they ran one after another).
-  const perRead = Math.max(1, Math.floor(FEATURE_ROW_CAP / (CORE_FEATURE_KEYS.length * SOURCE_TYPES.length)));
+  const perRead = Math.max(1, Math.floor(FEATURE_ROW_CAP / (keys.length * SOURCE_TYPES.length)));
   const parts = chunks(ids, perRead);
   for (let i = 0; i < parts.length; i += FEATURE_READ_CONCURRENCY) {
     const answers = await Promise.all(
@@ -244,7 +250,7 @@ async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, Fea
           .from("college_feature_values")
           .select("college_id, feature_key, source_type, source_year, value, extracted_at")
           .in("college_id", part)
-          .in("feature_key", CORE_FEATURE_KEYS)
+          .in("feature_key", keys as string[])
           .limit(FEATURE_ROW_CAP)
       )
     );
@@ -264,6 +270,11 @@ async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, Fea
       }
     }
   }
+  return rows;
+}
+
+async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
+  const rows = await readFeatureRows(db, ids);
   const keys = new Set<string>(CORE_FEATURE_KEYS);
   const out = new Map<string, FeatureValues>();
   for (const [id, values] of pickAll(rows)) {
@@ -273,6 +284,9 @@ async function readFeatureValues(db: Db, ids: string[]): Promise<Map<string, Fea
   }
   return out;
 }
+
+/** The core features as v1 reads them (per-source values, else college_core_features). Exported for v2's fallback. */
+export { readFeatures };
 
 async function readCoreFeatures(db: Db, ids: string[]): Promise<Map<string, FeatureValues>> {
   const out = new Map<string, FeatureValues>();
@@ -299,15 +313,17 @@ async function readCoreFeatures(db: Db, ids: string[]): Promise<Map<string, Feat
 const PRIOR_WEIGHTS = Object.fromEntries(Object.entries(OPPORTUNITY_CATEGORIES).map(([key, c]) => [key, c.priorWeight]));
 
 /** Each candidate's best-matching opportunities (match_college_opportunities, as the caller). */
-async function readOpportunities(db: Db, ids: string[], vector: number[]): Promise<Map<string, OpportunityHit[]>> {
+async function readOpportunities(db: Db, ids: string[], vector: number[], topK: number = MATCH_CONFIG.topK): Promise<Map<string, OpportunityHit[]>> {
   const out = new Map<string, OpportunityHit[]>();
   const embedding = vectorText(vector);
-  for (const part of chunks(ids, OPPORTUNITY_CHUNK)) {
+  // Under PostgREST's 1,000-row cap: topK rows a college.
+  const perCall = topK === MATCH_CONFIG.topK ? OPPORTUNITY_CHUNK : Math.max(1, Math.min(OPPORTUNITY_CHUNK, Math.floor(1000 / topK)));
+  for (const part of chunks(ids, perCall)) {
     const { data, error } = await db.rpc("match_college_opportunities", {
       p_college_ids: part,
       p_embedding: embedding,
       p_weights: PRIOR_WEIGHTS,
-      p_top_k: MATCH_CONFIG.topK,
+      p_top_k: topK,
     });
     if (error) throw error;
     for (const r of (data ?? []) as Row[]) {
@@ -345,27 +361,44 @@ export async function loadListMatch(deps: MatchLoadDeps, studentId: string, coll
  */
 export type MatchRun = { inputs: Map<string, MatchInput>; weights: FeatureWeights; values: ReadonlyMap<string, FeatureValues> };
 
-export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, collegeIds: string[]): Promise<MatchRun | null> {
+/**
+ * List builder v2's options (v1 never passes any, so v1 is unchanged):
+ *   features: false     skip the core-feature read (v2 reads every attribute itself, counselor notes included)
+ *   opportunityPick     "weighted": rank each school's opportunities by cosine x category weight and average the top 3
+ *                       of THOSE (the spec), from the V2_OPPORTUNITY_CANDIDATES most similar; v1 ranks by cosine
+ *   extraInterest       the form's free text (programs they'd love, ideal college, interest areas), added to the
+ *                       interest paragraph (embedded in this process only)
+ */
+export type MatchRunOptions = {
+  features?: boolean;
+  opportunityPick?: "similarity" | "weighted";
+  extraInterest?: { wouldLove: string | null; idealCollege: string | null; interestAreas: readonly string[] } | null;
+};
+
+/** How many of each school's most similar opportunities v2 re-ranks by weighted score (the RPC allows up to 20). */
+export const V2_OPPORTUNITY_CANDIDATES = 10;
+
+export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, collegeIds: string[], opts: MatchRunOptions = {}): Promise<MatchRun | null> {
   const { db, log } = deps;
   const now = deps.now?.() ?? Date.now();
   const ids = [...new Set(collegeIds)];
   if (ids.length === 0) return null;
   try {
     // The schools' features don't depend on the student: read them while the student's record is read.
-    const features = now < pausedUntil.features
+    const features = opts.features === false || now < pausedUntil.features
       ? null
       : readFeatures(db, ids, now, log).catch((err: unknown) => {
           if (isSchemaMissing(err)) pause("features", now, log);
           else log.warn({ code: codeOf(err) }, "List match: core features couldn't be read");
           return null;
         });
-    const student = await readStudent(deps, studentId);
+    const student = await readStudent(deps, studentId, opts.extraInterest ?? null);
     const weights = studentWeights(student.ratings);
     const opportunities = now < pausedUntil.opportunities
       ? null
       : interestVector(deps, studentId, student.paragraph).then((vector) =>
           vector
-            ? readOpportunities(db, ids, vector).catch((err: unknown) => {
+            ? readOpportunities(db, ids, vector, opts.opportunityPick === "weighted" ? V2_OPPORTUNITY_CANDIDATES : MATCH_CONFIG.topK).catch((err: unknown) => {
                 if (isSchemaMissing(err)) pause("opportunities", now, log);
                 else log.warn({ code: codeOf(err) }, "List match: opportunities couldn't be read");
                 return null;
@@ -373,12 +406,13 @@ export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, c
             : null
         );
     const [values, hits] = await Promise.all([features, opportunities]);
-    if (!values && !hits) return null;
+    // Without the feature read (v2), the card weights alone are still worth returning.
+    if (!values && !hits && opts.features !== false) return null;
 
     const out = new Map<string, MatchInput>();
     for (const id of ids) {
       const core = values?.has(id) ? coreScore(weights, values.get(id)!) : null;
-      const opp = hits?.has(id) ? opportunityRaw(hits.get(id)!) : { raw: null, top: [] };
+      const opp = hits?.has(id) ? (opts.opportunityPick === "weighted" ? opportunityRawWeighted(hits.get(id)!) : opportunityRaw(hits.get(id)!)) : { raw: null, top: [] };
       if (core == null && opp.raw == null) continue;
       out.set(id, { core, opportunityRaw: opp.raw, topOpportunities: opp.top });
     }

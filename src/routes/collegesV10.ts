@@ -51,7 +51,7 @@ import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainPro
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { loadListV2 } from "../lib/listV2Load.js";
-import { loggedAttributes, SCORING_VERSION_V2, SCORING_VERSION_V2_PRIVATE, scoreV2, UNLOGGED_ATTRIBUTES, usesPrivateIncome, v2Values, v2Weights } from "../lib/listV2Score.js";
+import { planV2Scoring } from "../lib/listV2Plan.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
@@ -1486,26 +1486,20 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     let scoring: { version: string; weights: Record<string, number>; attributes: Map<string, Record<string, number>> } | null = null;
     let counts: Record<"reach" | "target" | "likely", number> | null = null;
     let loggedMatch: ReadonlyMap<string, MatchScore> | null = null;
+    let formFlags: { uniformAnswers: boolean } | null = null;
     if (v2) {
       const deps = await defaultMatchDeps(request.db, request.log);
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
-      const weights = v2Weights(load.match?.weights ?? studentWeights([]), load.student);
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
-      let values = new Map<string, Record<string, number | undefined>>();
-      // What is logged is scored WITHOUT the unlogged parameters (net cost), so a logged score, the logged weights and
-      // the other logged attributes can't be solved for the net cost and so the student's income range (review of #269).
-      const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));
-      const built = buildListV2(student.numbers, candidates, b.criteria as ListCriteria, load.ctx, (ids) => {
-        values = v2Values(load.student, ids.map((id) => load.schools.get(id)!).filter(Boolean));
-        loggedMatch = scoreV2(loggedWeights, values, opps, ids);
-        return scoreV2(weights, values, opps, ids);
-      });
+      // The scoring wiring is lib/listV2Plan.ts (shared with the evals): the 17 parameters when the student has form
+      // answers, else the card-sort path; what is logged leaves the private parameters out (review of #269).
+      const plan = planV2Scoring({ student: load.student, schools: load.schools, cardWeights: load.match?.weights ?? studentWeights([]), prefs: load.prefs, opportunities: opps });
+      const built = buildListV2(student.numbers, candidates, b.criteria as ListCriteria, load.ctx, plan.score);
+      loggedMatch = plan.loggedMatch();
       picks = built.picks;
       relaxed = built.relaxed;
-      // The shown schools and their order still follow the full score, net cost included; when the student's private
-      // income range priced them, the rows say so and are kept out of learning (lib/listV2Score.ts).
-      const version = usesPrivateIncome(load.student) ? SCORING_VERSION_V2_PRIVATE : SCORING_VERSION_V2;
-      scoring = { version, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
+      formFlags = load.prefs ? { uniformAnswers: load.prefs.uniform } : null;
+      scoring = { version: plan.version, weights: plan.loggedWeights, attributes: plan.loggedAttributes() };
       if (b.perTier === undefined) {
         const available = { reach: 0, target: 0, likely: 0 };
         for (const p of picks) available[p.fit]++;
@@ -1565,6 +1559,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       student: { id: b.studentId, fullName: student.fullName },
       // List builder v2 only, so a v1 answer is exactly what it was.
       ...(v2 ? { version: "v2" as const } : {}),
+      // v2 with form answers only: nearly every answer the same (shown to the counselor, never corrected).
+      ...(formFlags ? { form: formFlags } : {}),
       matched: picks.length,
       relaxed,
       aidNote:
