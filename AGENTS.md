@@ -177,6 +177,8 @@ src/
 │   ├── listV2Params.ts    # list builder v2: the 17 parameters, attributes, types, defaults, CIP credit, attribute-type scoring (pure)
 │   ├── listV2Form.ts      # list builder v2: the form answers' type and formAnswersToPreferences (weights, targets, slack, top 3, uniform) (pure)
 │   ├── listV2Plan.ts      # list builder v2: the scoring wiring the route and the evals share (form path / card path, what is logged, the version)
+│   ├── listV2Labels.ts    # list builder v2: may this student see reach/target/likely (their counselor's switch); one unlabelled list when not
+│   ├── majorSearch.ts     # list builder v2: major search (tracks, synonyms, CIP families and groups) for the form (pure)
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -239,6 +241,7 @@ src/
 │   ├── pipeline.ts        # /pipeline     Contact Pipeline + Payment Tracker
 │   ├── pipelineActivity.ts # /pipeline    contact timeline + follow-ups
 │   ├── collegeAccessibility.ts # /colleges/:id/accessibility (+ /research, /override)   disability services and learning support for a college
+│   ├── listForm.ts        # /students/:id/list-form (+ /private), /colleges/majors/search, /colleges/list-builder/settings, /colleges/:id/counselor-note   list builder v2's form and counselor pieces
 │   ├── learningSupport.ts # /students/:id/learning-support   a student's PRIVATE learning-support note: the student's own Consultant only
 │   ├── resume.ts          # /resume       the resume the student and their Consultant share: save, read, Polish, Import, draft bullets
 │   ├── pipelineSequences.ts # /pipeline   email sequences and enrollments
@@ -3832,7 +3835,7 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   `listFormAnswersSchema`, `version: 1`, strict: an income range or support pick in it makes it invalid = no form);
   `ListPrivateAnswers` is `student_list_private_answers`. `formAnswersToPreferences` gives a weight per parameter,
   targets, which attributes/factors count, the uniform flag, `budgetMax`, and `usesPrivateSupport`. **The form PR
-  stores and renders these; keep the option keys.** Form dealbreakers are marked, not yet applied to the list.
+  stores and renders these; keep the option keys.** Form dealbreakers are applied since phase 3 (below).
 - **Two paths** (`lib/listV2Plan.ts` `planV2Scoring`, called by the route AND `evals/list/pipeline.ts`): a usable form
   -> the 17 parameters (`v2FormValues`), version `v2-form-2026-12`; otherwise the phase 2 card-sort path, now with
   program availability, version `v2-cards-2026-12` (was `v2-official-2026-12`). Either ends `+private` when the income
@@ -3853,17 +3856,59 @@ Spec section "Parameters and attributes", with the review's defaults; every open
 - Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
   the evals' form personas and checks.
 
+## List builder v2: the form and counselor pieces (phase 3; `20261229200001`-`03`)
+
+Spec decision table, 2026-12-29 rows. **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED`
+on; v1 students see no change** (the labels switch acts on v2 students only).
+
+- **Routes** (`routes/listForm.ts`; a missing table or column answers 503 `list_form_unavailable`):
+  - `GET /students/:id/list-form` -> `{ answers | null, homeState, usable, updatedAt }`; `PUT` `{ answers:
+    ListFormAnswers, homeState?: "XX" | null }` (omitted keeps it). Counselor or student; `resolveStudentId` view /
+    edit, then the caller's client (`student_list_preferences`, `attach_student_policies`). An income range or support
+    pick in `answers` is a 400 (`listFormAnswersSchema` is strict, plus `assertNoSensitive`).
+  - `GET/PUT /students/:id/list-form/private` `{ incomeBand: '0-30k' | '30-48k' | '48-75k' | '75-110k' | '110k+' |
+    'prefer_not' | null, supportServices: ('first_gen' | 'disability' | 'tutoring' | 'mental_health' |
+    'career_coaching')[] }` -> the same plus `updatedAt`. **The student or their primary counselor only** (403
+    `private_answers_primary_only`; RLS agrees), `Cache-Control: no-store`, never logged.
+  - `GET /colleges/majors/search?q=` -> `{ results: [{ label, kind: major | family | track, cips, matched?, isTrack?,
+    trackNote?, relatedMajors? }] }` (`lib/majorSearch.ts`; any signed-in student or counselor).
+  - `GET/PUT /colleges/list-builder/settings` `{ studentsSeeLabels }` (counselor; own `profiles` row, caller's client).
+  - `GET /colleges/counselor-notes?collegeIds=a,b` (<= 100) -> `{ notes }`; `GET /colleges/:id/counselor-note` ->
+    `{ note | null }`; `PUT` `{ tag, note (1-500), featureKey?, value? (0-1; both or neither, key in
+    PARAM_FEATURE_KEYS) }` -> `{ note }`; `DELETE` -> 204. Note: `{ id, collegeId, tag, note, featureKey, value,
+    updatedAt, updatedBy }`. Counselor only; RLS shows only the caller's practice's note.
+- **Migrations**: `20261229200001` one note per practice per college (dedupe, newest kept; unique (scope_id,
+  college_id)); `20261229200002` `profiles.list_labels_for_students` (default false, column UPDATE grant);
+  `20261229200003` `list_v2_programs` also returns a 2-digit code's family rows. Deploy order: any; none in
+  `REQUIRED_SCHEMA` (without 01 a second tag gets its own row; without 02 labels read as hidden and settings 503; without
+  03 a broad major finds no programs and its schools are "not verified" on Majors).
+- **The labels switch** (`lib/listV2Labels.ts`): read from the student's primary counselor (service role, after the
+  route's own check; false on any error). Hidden: `POST /colleges/list-builder` answers one tier `{ fit: null, heading:
+  "Your list" }` best match first and `labelsHidden: true`; `/list-builder/add` and `GET /application/college-list`
+  null `fit` for the student.
+- **Form -> list** (`lib/listV2Load.ts`, `applyFormDealbreakers` in `lib/listV2.ts`): form dealbreakers fill only what the
+  request leaves open; Location joins Region; **Budget** (net price at the student's range, home state for public
+  schools) is relaxed last. `V2Load.criteria` is the effective criteria (passed to `buildListV2` and learning).
+  Tracks add opportunity text to the interest paragraph; free text stays in the embedded paragraph only.
+- **Candidates**: `catalogListCandidatesV2` (routes/collegesV10.ts) unions the strict search with searches without the
+  filters v2 relaxes. **Learning**: `perBand` counts, `net_price_avg` attribute.
+- **Exports**: `student_list_preferences` and `student_list_private_answers` are in `STUDENT_RECORD_TABLES`; RLS keeps
+  the private answers to the student's and the primary counselor's exports.
+- Tests: `test/unit/list-v2-phase3.test.ts`, `major-search.test.ts`, `cip-match.test.ts`, `list-v2.test.ts`,
+  `list-v2-load.test.ts`; `test/integration/list-v2-form-api.test.mjs` (every route as student, other student, primary
+  counselor, collaborator, other practice, pending counselor, anonymous), `college-counselor-notes.test.mjs`.
+
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 
 - **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 72 synthetic
-  schools (`fixture.ts`) and 14 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
+  schools (`fixture.ts`) and 20 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
   relax order, scoring, quotas), with a table per persona, a v1 vs v2 top 10, and pass/fail checks per persona. It
   exits 1 only on a failed check not marked "expected fail". CI runs `npm run typecheck:evals` and `npm run eval:list`
   in the build job, and `test/unit/list-v2-evals.test.ts` runs it in `npm test` plus one mutation test per main check.
 - **Keep `evals/list/pipeline.ts` in step with the route.** The scoring wiring is shared (`lib/listV2Plan.ts`); the
   pipeline still repeats the loader's shapes (`toV2School`, form -> preferences), the band quotas and the shown slice.
-- **Known gap, listed as "expected fail"**: no budget dealbreaker (phase 3). When fixed the run says "unexpected pass":
-  remove its `expectedFail` marker in `checks.ts`. (2-digit family credit is built: program availability.)
+- **No expected fails** since phase 3 (the budget dealbreaker is built; 2-digit family credit and the broad-major family
+  are real checks). A future known gap goes in as an `expectedFail` with its reason.
 - **Form personas** (`form` and `supportServices` on a persona) run the 17-parameter path; their checks (`FORM_CHECKS`)
   re-derive the spec's weights, defaults, uniform flag, closer and existence scores, Don't care, and the private
   support picks staying out of logged rows.

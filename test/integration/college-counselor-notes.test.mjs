@@ -50,7 +50,10 @@ for (const [who, u] of [["a student", studentA], ["a parent account", parent], [
 
 // ---- The rules on a note ----
 const dupe = await rest(a2.token, "POST", `/rest/v1/college_counselor_notes`, { firm_id: firmA, counselor_id: a2.id, college_id: college, tag: "great_aid", note: "Second of the same tag" });
-check("one note per practice, college and tag", dupe.status === 409, `${dupe.status}`);
+check("one note per practice and college (same tag)", dupe.status === 409, `${dupe.status}`);
+// 20261229200001: one row per practice per college (must-fix 1), whatever the tag.
+const dupeTag = await rest(a2.token, "POST", `/rest/v1/college_counselor_notes`, { firm_id: firmA, counselor_id: a2.id, college_id: college, tag: "culture_fit", note: "Another tag, same college" });
+check("one note per practice and college (another tag)", dupeTag.status === 409, `${dupeTag.status}`);
 const long = await rest(a1.token, "POST", `/rest/v1/college_counselor_notes`, { firm_id: firmA, counselor_id: a1.id, college_id: college, tag: "other", note: "x".repeat(501) });
 check("a note over 500 characters is refused", long.status >= 400, `${long.status}`);
 const badTag = await rest(a1.token, "POST", `/rest/v1/college_counselor_notes`, { firm_id: firmA, counselor_id: a1.id, college_id: college, tag: "prestige", note: "x" });
