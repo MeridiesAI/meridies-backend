@@ -12,18 +12,19 @@
  * learning skips the run.
  *
  * Learned weights (lib/listLearnedWeights.ts; env LIST_LEARNED_WEIGHTS and a stored row, else `learned` is null) are
- * applied HERE, on both paths, student first: applyLearned replaces only a parameter the student did not state, which
- * on the card path is every core feature a rated card maps to (statedFeatures; `cardStated` null = not readable, so no
- * learning), and on the form path every parameter the form answered (ListPreferences.stated: any importance, "Don't
- * care" included, plus Don't-care follow-ups and top priorities). They reach the full score, the logged score and the
- * logged weights; the version gains "+learned" only when one actually changed a weight ("+private" stays last).
- * Learning itself reads only card-path runs ("v2-cards-", LEARNING_CONFIG.learnableVersionPrefixes): a form run's
- * weights mean something else, so form-run learning is a later step.
+ * applied HERE, on the CARD path only, student first: applyLearned replaces only a core feature the student did not
+ * state (every core feature a rated card maps to is stated: statedFeatures; `cardStated` null = not readable, so no
+ * learning). They reach the full score, the logged score and the logged weights; the version gains "+learned" only when
+ * one actually changed a weight ("+private" stays last).
+ * Form runs ("v2-form-…") never use them (decided 2026-12-29, confirmed by Elvin): the weights are learned from card-sort
+ * runs only ("v2-cards-", LEARNING_CONFIG.learnableVersionPrefixes), and card features mean something else than the
+ * form's 17 parameters, so a form run is scored on its answers and the review's defaults alone. Form-run learning, with
+ * its own learned rows, is a later step.
  */
 
 import { applyLearned, type Learned } from "./listLearnedWeights.js";
 import { studentWeights, type FeatureWeights } from "./listMatch.js";
-import { formDefaultWeights, type ListPreferences } from "./listV2Form.js";
+import type { ListPreferences } from "./listV2Form.js";
 import {
   loggedAttributes,
   netPriceFor,
@@ -60,7 +61,10 @@ export type V2PlanInput = {
    * weight. Null or absent = what the student stated is unknown (nothing could be read), so no learned weight is used.
    */
   cardStated?: ReadonlySet<string> | null;
-  /** Stored learned weights (loadLearnedWeights); null or absent = none (flag off, no row, or a read error). */
+  /**
+   * Stored learned weights (loadLearnedWeights); null or absent = none (flag off, no row, or a read error). Used on the
+   * card path only: a form run (prefs set) ignores them.
+   */
   learned?: Learned | null;
 };
 
@@ -84,17 +88,14 @@ export type V2Plan = {
 export function planV2Scoring(input: V2PlanInput): V2Plan {
   const { student, schools, prefs, opportunities } = input;
   const path = prefs ? "form" : "cards";
-  const hasMajor = student.majors.some((m) => m.length > 0);
   const own: Record<string, number> = prefs ? v2FormWeights(prefs) : v2Weights(input.cardWeights, student);
-  // Student first: learned weights only for what the student didn't state, against what the same student would get
-  // with no answers at all (applyLearned also leaves any value off its default alone).
-  const withLearned = !input.learned
-    ? null
-    : prefs
-      ? applyLearned(own, formDefaultWeights({ hasMajor }), input.learned.weights, prefs.stated)
-      : input.cardStated
-        ? applyLearned(own, v2Weights(studentWeights([]), student), input.learned.weights, input.cardStated)
-        : null;
+  // Card path only (form runs ignore card-learned weights, see the header). Student first: learned weights only for what
+  // the student didn't state, against what the same student would get with no answers at all (applyLearned also leaves
+  // any value off its default alone).
+  const withLearned =
+    !input.learned || prefs || !input.cardStated
+      ? null
+      : applyLearned(own, v2Weights(studentWeights([]), student), input.learned.weights, input.cardStated);
   const weights = withLearned?.weights ?? own;
   const applied = withLearned?.applied ?? [];
   const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));

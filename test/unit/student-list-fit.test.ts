@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ListSchool } from "../../src/lib/collegesV10.js";
+import { applyCdsOdds, cdsOddsOverrides, OFFICIAL_ODDS_FALL } from "../../src/lib/cds/cdsOdds.js";
 import { fitsForSchools, stampFits } from "../../src/lib/studentListFit.js";
 
 // A student's Reach / Target / Safety tag is the server's, never the student's: the Builder's own rules
@@ -125,4 +126,31 @@ test("stampFits never throws: a failed write leaves the row without a tag and sa
 test("stampFits with no service client does nothing", async () => {
   const n = await stampFits(null, { studentId: "stu", numbers: mid, rows: [{ rowId: "row1", school: school() }], log: log() });
   assert.equal(n, 0);
+});
+
+// ---- v2: the reviewed CDS odds the v2 list used (lib/cds/cdsOdds.ts), so the tag matches the band shown ----
+
+test("stampFits, v2: a newer reviewed CDS admit rate moves the tag the same way it moved the list's band", async () => {
+  const s = school({ collegeId: "a", admit: 80 });
+  const v1 = fakeService();
+  await stampFits(v1.client as never, { studentId: "stu", numbers: mid, rows: [{ rowId: "row1", school: s }], log: log() });
+  assert.deepEqual(v1.calls[0]!.values, { fit: "likely" }, "v1 / no overrides: the official 80%");
+
+  const overrides = cdsOddsOverrides([{ collegeId: "a", featureKey: "admit_rate", sourceType: "cds", sourceYear: OFFICIAL_ODDS_FALL + 1, raw: 10 }]);
+  const v2 = fakeService();
+  await stampFits(v2.client as never, { studentId: "stu", numbers: mid, rows: [{ rowId: "row1", school: s }], log: log(), oddsOverrides: overrides });
+  assert.deepEqual(v2.calls[0]!.values, { fit: "reach" }, "v2: the CDS 10% wins, as in the list");
+  // The same school through the list's own path gives the same answer.
+  assert.equal(fitsForSchools(mid, applyCdsOdds([s], overrides)).get("a"), "reach");
+  assert.equal(s.admit, 80, "the caller's school is untouched");
+});
+
+test("stampFits, v2: an older CDS row doesn't replace the official number; an empty map changes nothing", async () => {
+  const s = school({ collegeId: "a", admit: 80 });
+  const older = cdsOddsOverrides([{ collegeId: "a", featureKey: "admit_rate", sourceType: "cds", sourceYear: OFFICIAL_ODDS_FALL - 1, raw: 10 }]);
+  for (const oddsOverrides of [older, new Map()]) {
+    const svc = fakeService();
+    await stampFits(svc.client as never, { studentId: "stu", numbers: mid, rows: [{ rowId: "row1", school: s }], log: log(), oddsOverrides });
+    assert.deepEqual(svc.calls[0]!.values, { fit: "likely" });
+  }
 });

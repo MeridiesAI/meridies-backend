@@ -261,22 +261,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       ? formRead.then((form) => loadListMatchRun(deps, studentId, ids, { features: false, opportunityPick: "weighted", extraInterest: interestWithTracks(form, criteria.majors) }))
       : Promise.resolve(null),
     readAttributes(db, log, ids),
-    Promise.all(
-      chunks(ids, STATS_CHUNK).map((part) =>
-        soft(
-          log,
-          "cds_odds",
-          db
-            .from("college_feature_values")
-            .select("college_id, feature_key, source_type, source_year, raw")
-            .in("college_id", part)
-            .in("feature_key", [...CDS_ODDS_KEYS])
-            .in("source_type", ["cds", "ipeds", "scorecard"])
-            .limit(1000),
-          []
-        )
-      )
-    ),
+    loadCdsOddsOverrides(db, log, ids),
   ]);
 
   const income = (privateRow as Row | null)?.income_band;
@@ -347,9 +332,36 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       : {}),
     ...(applied.places.length ? { places: applied.places } : {}),
   };
-  const oddsRows: OddsRow[] = [];
-  for (const part of oddsParts as unknown[])
+  return { student, ctx, schools, match, prefs, criteria: applied.criteria, oddsOverrides: oddsParts };
+}
+
+/**
+ * Per school, the reviewed CDS odds inputs (lib/cds/cdsOdds.ts cdsOddsOverrides) for `ids`: the CDS rows of admit
+ * rate / SAT middle / GPA middle and the official rows' years they are compared with. Shared by loadListV2 and the
+ * "Add to my list" tag (routes/collegesV10.ts, lib/studentListFit.ts), so the tag on the board reads the same odds as
+ * the v2 list did. A failed read is soft: that chunk has no overrides (the official numbers are used). Never throws.
+ */
+export async function loadCdsOddsOverrides(db: Pick<SupabaseClient, "from">, log: Log, ids: readonly string[]): Promise<Map<string, SchoolOddsOverrides>> {
+  if (!ids.length) return new Map();
+  const parts = await Promise.all(
+    chunks([...ids], STATS_CHUNK).map((part) =>
+      soft(
+        log,
+        "cds_odds",
+        db
+          .from("college_feature_values")
+          .select("college_id, feature_key, source_type, source_year, raw")
+          .in("college_id", part)
+          .in("feature_key", [...CDS_ODDS_KEYS])
+          .in("source_type", ["cds", "ipeds", "scorecard"])
+          .limit(1000),
+        []
+      )
+    )
+  );
+  const rows: OddsRow[] = [];
+  for (const part of parts as unknown[])
     for (const r of (Array.isArray(part) ? part : []) as Row[])
-      oddsRows.push({ collegeId: String(r.college_id), featureKey: String(r.feature_key), sourceType: String(r.source_type), sourceYear: num(r.source_year), raw: num(r.raw) });
-  return { student, ctx, schools, match, prefs, criteria: applied.criteria, oddsOverrides: cdsOddsOverrides(oddsRows) };
+      rows.push({ collegeId: String(r.college_id), featureKey: String(r.feature_key), sourceType: String(r.source_type), sourceYear: num(r.source_year), raw: num(r.raw) });
+  return cdsOddsOverrides(rows);
 }

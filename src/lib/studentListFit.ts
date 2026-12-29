@@ -10,10 +10,15 @@
  *
  * It is always read WITH scores, even when the student built a test-optional list: the tag on the board means
  * "your odds given your scores", and it can differ from the tier the Builder showed for a test-optional run.
+ *
+ * List builder v2 (the student's counselor has list_match_v2, lib/listMatchLoad.ts listMatchV2For): the caller passes
+ * the reviewed CDS odds overrides (lib/listV2Load.ts loadCdsOddsOverrides), applied exactly as the v2 list applies them
+ * (lib/cds/cdsOdds.ts applyCdsOdds), so the tag matches the band the list showed. v1: no overrides, unchanged.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fitFor, studentOdds, type Fit, type ListSchool, type StudentNumbers } from "./collegesV10.js";
+import { applyCdsOdds, type SchoolOddsOverrides } from "./cds/cdsOdds.js";
 
 /** Reach / Target / Safety by catalog college id, one answer per school. */
 export function fitsForSchools(numbers: StudentNumbers, schools: ListSchool[]): Map<string, Fit> {
@@ -36,12 +41,20 @@ type Log = { warn(obj: unknown, msg?: string): void };
  */
 export async function stampFits(
   svc: Pick<SupabaseClient, "from"> | null,
-  opts: { studentId: string; numbers: StudentNumbers; rows: { rowId: string; school: ListSchool | null }[]; log: Log }
+  opts: {
+    studentId: string;
+    numbers: StudentNumbers;
+    rows: { rowId: string; school: ListSchool | null }[];
+    log: Log;
+    /** v2 only: the reviewed CDS odds overrides the v2 list used. Absent or empty (v1) = the official numbers. */
+    oddsOverrides?: ReadonlyMap<string, SchoolOddsOverrides>;
+  }
 ): Promise<number> {
   if (!svc) return 0;
   let stamped = 0;
-  for (const { rowId, school } of opts.rows) {
-    if (!school) continue;
+  for (const { rowId, school: listed } of opts.rows) {
+    if (!listed) continue;
+    const school = opts.oddsOverrides?.size ? applyCdsOdds([listed], opts.oddsOverrides)[0]! : listed;
     const fit = fitFor(school, studentOdds(opts.numbers, school, true));
     try {
       const { error } = await svc

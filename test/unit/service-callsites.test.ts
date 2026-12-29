@@ -61,6 +61,9 @@ const REVIEWED = [
   // lib/studentListFit.ts, which sets ONE column, `fit`, on the rows that request just inserted (keyed on the row,
   // the student and added_by = the student). The tag is computed from the student's own numbers; nothing in the
   // request chooses it (the body is strict). The database refuses a student-set fit, which is why the server writes it.
+  // The same route also reads, with the service role, whether the student's own counselor has list builder v2 on
+  // (lib/listMatchLoad.ts listMatchV2For, the flag and approval of that one counselor), so a v2 tag uses the same
+  // reviewed CDS odds the v2 list did (read on the student's own RLS client).
   // lib/listLearning.ts: list-builder learning (20261119000001), inside the caller's own request after its route
   // authorized them (resolveStudentId, or the row their own RLS client just wrote or deleted). The service role only
   // reads the student's counselor's firm and its exclude_from_learning flag, reads that student's own impression rows,
