@@ -64,7 +64,19 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Review data (Niche or similar) | Skip for now |
 | Counselor notes format | A short note (≤ 500 characters) plus one tag, private to the practice |
 | Per-counselor learning threshold | 50 choices |
+| Learning: what counts as a choice (2026-12-28, build) | A keep (added or recommended) or a remove linked to a shown v2 list (`run_id`); the newest per list and school wins. Only these "usable" choices count toward the gates |
+| Learning: whose vote a choice is | The student's primary counselor (`profiles.counselor_id`), whoever clicked |
+| Learning: who joins the global fit | Only counselors with at least 50 usable choices (one vote each); smaller counselors wait |
+| Learning: per-counselor prior | The global learned weights when the global gate is met, else the hand-set prior; the ±0.2 cap is always measured from the hand-set prior |
+| Learning: which runs | Scoring versions starting `v2-` (v1 runs are left out), never `+private`; runs scored with learned weights (`+learned`) are kept |
+| Learning: coefficient to weight | target = prior + tanh(coef / 4), held to the range (universal 0..1, taste -1..1); moved by min(level share, feature share), both n/(n+50) |
+| Learning: time decay / position bias | Half-life 180 days, nothing older than 730 days; a keep at position p counts 1/(1 + 1/p) |
+| Learning: "student first" (fixed 2026-12-28, review of #273) | A learned weight replaces only a parameter the student said nothing about: no rated card maps to it. A parameter a card maps to is never replaced, even when its value equals the default (ratings are centred on the student's average, so all-equal ratings or a card at their average land on the default). Career and program quality stay 0 without a major. If nothing about the student could be read, no learned weight is used |
+| Learning: running the job | Prints the target database host first; `--write` also needs `--i-know-target=<host>` (or `LEARN_TARGET_HOST`) naming that host, because the job auto-loads `.env` |
+| Learning: switch | Env `LIST_LEARNED_WEIGHTS=true` (off by default) and a stored row; the ±0.2 cap stays until the team raises it in `LEARNING_CONFIG` |
 | Embedding model | Keep gte-small until the personas say otherwise |
+| IPEDS Completions year and counting (2026-12-28) | C2024_A (award year 2023-24, newest published); bachelor's (AWLEVEL 5) only; `awards` = first majors, second majors kept in their own column; a school's newest year is used; codes stored without the dot (`110701`) |
+| 6-digit CIP list for the major search (2026-12-28) | NCES CIP 2020, minus deleted/moved-away codes and the same non-major families as the 4-digit list (21, 32-37, 53, 60-61, 99): 1,734 programs |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
 | How the personas are checked (evals) | `npm run eval:list`, offline on 72 synthetic schools and 14 personas, in CI; known gaps (budget dealbreaker, 2-digit family credit) are "expected fail" until built (proposed by builder 2026-12-28, awaiting Elvin) |
 | "Strong student still gets reaches" | At least 3 reaches shown (quota 4) for a persona marked strong (proposed by builder 2026-12-28, awaiting Elvin) |

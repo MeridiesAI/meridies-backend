@@ -18,6 +18,7 @@ import {
   nextSendWindow,
   resolveAlertRecipients,
   runEscalationSweep,
+  settingsTimeZone,
 } from "../lib/accountability.js";
 import { badRequest, conflict, forbidden, fromPostgrest, HttpError, notFound } from "../lib/errors.js";
 import { isSchemaMissing } from "../lib/axis/failsafe.js";
@@ -120,7 +121,8 @@ export default async function accountabilityRoutes(app: FastifyInstance) {
           alertOnLowQuality: z.boolean().optional(),
           quietHoursStart: z.number().int().min(0).max(23).nullable().optional(),
           quietHoursEnd: z.number().int().min(0).max(23).nullable().optional(),
-          timezone: z.string().trim().max(60).optional(),
+          // A zone this server can read: quiet hours, held sends and reminders are all told in it.
+          timezone: settingsTimeZone.optional(),
           // The alert settings (20261111000003): null switches the inactivity alert off.
           inactiveAlertDays: z.number().int().min(1).max(90).nullable().optional(),
           notifyOnEssay: z.boolean().optional(),

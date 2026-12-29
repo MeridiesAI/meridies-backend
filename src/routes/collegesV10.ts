@@ -47,11 +47,12 @@ import { PHOTO_COLUMNS, isMissingPhotoSchema, loadCollegePhotos, toCollegePhoto,
 import { requireRole, requireRoleIn, resolveStudentId } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoices, logImpressions } from "../lib/listLearning.js";
-import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainProgram, type MatchScore } from "../lib/listMatch.js";
+import { reasonCitesOnlyOwn, SCORING_VERSION_V1, type ExplainProgram, type MatchScore } from "../lib/listMatch.js";
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { loadListV2 } from "../lib/listV2Load.js";
-import { loggedAttributes, SCORING_VERSION_V2, SCORING_VERSION_V2_PRIVATE, scoreV2, UNLOGGED_ATTRIBUTES, usesPrivateIncome, v2Values, v2Weights } from "../lib/listV2Score.js";
+import { loadLearnedWeights, v2RunWeights } from "../lib/listLearnedWeights.js";
+import { loggedAttributes, scoreV2, v2Values } from "../lib/listV2Score.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
 import { OPPORTUNITY_CATEGORIES } from "../lib/listContract.js";
 import { UNTRUSTED_DATA_RULE, wrapUntrusted } from "../lib/context/pack.js";
@@ -1489,12 +1490,13 @@ export default async function collegeV10Routes(app: FastifyInstance) {
     if (v2) {
       const deps = await defaultMatchDeps(request.db, request.log);
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
-      const weights = v2Weights(load.match?.weights ?? studentWeights([]), load.student);
+      // Learned weights (lib/listLearnedWeights.ts; LIST_LEARNED_WEIGHTS on AND a stored row): only for the parameters
+      // the student left at the default (student first). Off or nothing stored: exactly the student's weights.
+      const learned = await loadLearnedWeights(serviceClient(), b.studentId, request.log);
+      const run = v2RunWeights({ match: load.match, student: load.student, learned });
+      const { weights, loggedWeights } = run;
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
       let values = new Map<string, Record<string, number | undefined>>();
-      // What is logged is scored WITHOUT the unlogged parameters (net cost), so a logged score, the logged weights and
-      // the other logged attributes can't be solved for the net cost and so the student's income range (review of #269).
-      const loggedWeights = Object.fromEntries(Object.entries(weights).filter(([k]) => !UNLOGGED_ATTRIBUTES.has(k)));
       const built = buildListV2(student.numbers, candidates, b.criteria as ListCriteria, load.ctx, (ids) => {
         values = v2Values(load.student, ids.map((id) => load.schools.get(id)!).filter(Boolean));
         loggedMatch = scoreV2(loggedWeights, values, opps, ids);
@@ -1504,8 +1506,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       relaxed = built.relaxed;
       // The shown schools and their order still follow the full score, net cost included; when the student's private
       // income range priced them, the rows say so and are kept out of learning (lib/listV2Score.ts).
-      const version = usesPrivateIncome(load.student) ? SCORING_VERSION_V2_PRIVATE : SCORING_VERSION_V2;
-      scoring = { version, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
+      scoring = { version: run.version, weights: loggedWeights, attributes: new Map([...values].map(([id, v]) => [id, loggedAttributes(v)])) };
       if (b.perTier === undefined) {
         const available = { reach: 0, target: 0, likely: 0 };
         for (const p of picks) available[p.fit]++;

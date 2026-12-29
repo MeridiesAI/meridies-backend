@@ -26,7 +26,10 @@
     "seed:e2e": "node scripts/seed/e2e-stack.mjs",
     "seed:list-v2": "node scripts/seed/list-v2-students.mjs",
     "ingest:features": "tsx scripts/ingest/college-features.ts",
-    "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts"
+    "learn:list-weights": "tsx scripts/learn/list-weights.ts",
+    "ingest:accessibility": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-accessibility.ts",
+    "ingest:completions": "tsx --env-file-if-exists=.env scripts/ingest/ipeds-completions.ts",
+    "cip:titles": "tsx scripts/ingest/cip6-titles.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

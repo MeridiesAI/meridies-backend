@@ -8,6 +8,8 @@
  *   POST /match/unlink      Match: forget the link
  *   POST /match/leads       Match: create or refresh one lead
  *   POST /match/leads/remove  Match: a Connect ended or a card was deleted
+ *   POST /match/student-links/consent   Match: the student (or their parent) said yes to, or withdrew from, a link
+ *   POST /match/student-links/snapshot  Match: what it knows about a linked student, kept as a suggestion
  *
  * Match decides what a counselor may see; this side only stores what it is sent.
  */
@@ -16,7 +18,9 @@ import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { env } from "../env.js";
-import { fromPostgrest, unauthorized, unavailable } from "../lib/errors.js";
+import { HttpError, fromPostgrest, unauthorized, unavailable } from "../lib/errors.js";
+import { dataMayFlow } from "../lib/matchLink.js";
+import { COLUMNS as LINK_COLUMNS, matchLinkEnabled, stateOf, type Row as LinkRow } from "./matchLinks.js";
 import { requireRole } from "../lib/guards.js";
 import { serviceClient } from "../lib/supabase.js";
 import { crmError } from "../lib/crm.js";
@@ -72,6 +76,68 @@ const removeBody = z
     reason: z.enum(["connection_ended", "card_deleted"]),
   })
   .strict();
+
+const consentBody = z.object({ matchStudentId: uuid, matchConsultantId: uuid, consented: z.boolean() }).strict();
+
+// The only fields Match may send about a student. Everything else is refused (strict), so a new field is a decision.
+const snapshotBody = z
+  .object({
+    matchStudentId: uuid,
+    matchConsultantId: uuid,
+    profile: z
+      .object({
+        gradYear: z.number().int().min(2000).max(2100).nullable(),
+        gpaUnweighted: text(10),
+        gpaWeighted: text(10),
+        sat: z.number().int().min(400).max(1600).nullable(),
+        act: z.number().int().min(1).max(36).nullable(),
+        dreamSchool: text(120),
+        activities: z.array(text(100)).max(3),
+      })
+      .strict(),
+  })
+  .strict();
+
+/** The open student link Match is talking about: this consultant (by their Match id) and this Match student. */
+async function openStudentLink(matchConsultantId: string, matchStudentId: string): Promise<LinkRow | null> {
+  const svc = serviceClient();
+  if (!svc) throw unavailable("Student links need the service role key");
+  const c = await svc.from("match_links").select("profile_id").eq("match_consultant_id", matchConsultantId).maybeSingle();
+  if (c.error) throw fromPostgrest(c.error);
+  const counselorId = (c.data as { profile_id: string } | null)?.profile_id;
+  if (!counselorId) return null;
+  const l = await svc
+    .from("match_student_links")
+    .select(LINK_COLUMNS)
+    .eq("counselor_id", counselorId)
+    .eq("match_student_ref", matchStudentId)
+    .neq("status", "ended")
+    .maybeSingle();
+  if (l.error) throw fromPostgrest(l.error);
+  return (l.data as unknown as LinkRow | null) ?? null;
+}
+
+/**
+ * The Connect is gone (a parent ended it, or the card was deleted), so is the basis of any student link made from
+ * it: end them and drop what Match sent. A missing table (the migration isn't in) means there is nothing to end.
+ */
+async function endStudentLinks(matchStudentId: string, matchConsultantId: string | null): Promise<void> {
+  const svc = serviceClient();
+  if (!svc) return;
+  let q = svc.from("match_student_links").select("id, counselor_id").eq("match_student_ref", matchStudentId).neq("status", "ended");
+  if (matchConsultantId) {
+    const c = await svc.from("match_links").select("profile_id").eq("match_consultant_id", matchConsultantId).maybeSingle();
+    const counselorId = (c.data as { profile_id: string } | null)?.profile_id;
+    if (!counselorId) return;
+    q = q.eq("counselor_id", counselorId);
+  }
+  const { data, error } = await q;
+  if (error || !data?.length) return;
+  const ids = (data as { id: string }[]).map((r) => r.id);
+  const now = new Date().toISOString();
+  await svc.from("match_student_links").update({ status: "ended", ended_at: now, ended_by: "student", match_consented_at: null }).in("id", ids).neq("status", "ended");
+  await svc.from("match_student_snapshots").delete().in("link_id", ids);
+}
 
 export default async function matchSyncRoutes(app: FastifyInstance) {
   app.post(
@@ -138,6 +204,42 @@ export default async function matchSyncRoutes(app: FastifyInstance) {
       p_reason: b.reason,
     });
     if (error) throw crmError(error);
+    await endStudentLinks(b.matchStudentId, b.matchConsultantId);
     return { removed: data as number };
+  });
+  // The Match side's own consent for a link made here (the student, or their parent while a minor). Withdrawing it
+  // ends the link and drops what Match sent, so the workspace keeps nothing it no longer has a yes for.
+  app.post("/student-links/consent", machine, async (request) => {
+    if (!matchLinkEnabled()) throw new HttpError(404, "Not found", "match_link_off");
+    const b = consentBody.parse(request.body);
+    const svc = serviceClient();
+    if (!svc) throw unavailable("Student links need the service role key");
+    const link = await openStudentLink(b.matchConsultantId, b.matchStudentId);
+    if (!link) return { applied: false };
+    const now = new Date().toISOString();
+    const patch = b.consented
+      ? { match_consented_at: link.match_consented_at ?? now }
+      : { status: "ended", ended_at: now, ended_by: "student", match_consented_at: null };
+    const { error } = await svc.from("match_student_links").update(patch).eq("id", link.id).neq("status", "ended");
+    if (error) throw fromPostgrest(error);
+    if (!b.consented) await svc.from("match_student_snapshots").delete().eq("link_id", link.id);
+    return { applied: true };
+  });
+
+  // What Match knows about a linked student. Kept for a person to review; the sync never writes it into the record.
+  app.post("/student-links/snapshot", machine, async (request) => {
+    if (!matchLinkEnabled()) throw new HttpError(404, "Not found", "match_link_off");
+    const b = snapshotBody.parse(request.body);
+    const svc = serviceClient();
+    if (!svc) throw unavailable("Student links need the service role key");
+    const link = await openStudentLink(b.matchConsultantId, b.matchStudentId);
+    if (!link || !dataMayFlow(stateOf(link), { studentRef: b.matchStudentId, consentedAt: link.match_consented_at }, true)) {
+      throw new HttpError(409, "There is no active, consented link for that student.", "match_link_not_active");
+    }
+    const { error } = await svc
+      .from("match_student_snapshots")
+      .upsert({ link_id: link.id, payload: b.profile, received_at: new Date().toISOString() });
+    if (error) throw fromPostgrest(error);
+    return { stored: true };
   });
 }
