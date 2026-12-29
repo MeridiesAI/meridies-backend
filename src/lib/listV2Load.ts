@@ -15,7 +15,7 @@
  *                 card-sort path) and the support services picked (student_list_private_answers, the caller's client:
  *                 the student and their primary counselor only). Preferences are made here; nothing is logged.
  *   attributes    every 17-parameter feature key (lib/listV2Params.ts PARAM_FEATURE_KEYS) plus every core feature key
- *                 (the card path's), from college_feature_values in one list_v2_feature_rows call (20261229600002;
+ *                 (the card path's), from college_feature_values in one list_v2_feature_rows call (20261229800002;
  *                 plain selects before it), with the practice's counselor notes (college_counselor_notes, as the
  *                 caller, scoped to the caller's current workspace: the firm's notes, else the solo counselor's; a
  *                 student's own run reads none) through lib/featurePrecedence.ts pickFeature;
@@ -83,7 +83,7 @@ async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; e
 type SchoolPrograms = {
   totalAwards: number | null;
   programs: Map<string, { awards: number | null; earnings: number | null }>;
-  /** Every 2-digit family the school has (20261229600001); null before that migration. */
+  /** Every 2-digit family the school has (20261229800001); null before that migration. */
   families: Set<string> | null;
 };
 
@@ -110,7 +110,7 @@ export const V2_ATTRIBUTE_KEYS: readonly string[] = [...new Set<string>([...PARA
 const FEATURE_CALL_MAX = 2000;
 
 /**
- * Every per-source row for these colleges and keys, in one list_v2_feature_rows call per 2,000 colleges (20261229600002;
+ * Every per-source row for these colleges and keys, in one list_v2_feature_rows call per 2,000 colleges (20261229800002;
  * review of #278: the plain selects took about 50 requests a run). Before that function exists (PGRST202), the plain
  * selects (lib/listMatchLoad.ts readFeatureRows). Throws what the read throws; the caller decides.
  */

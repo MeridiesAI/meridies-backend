@@ -66,7 +66,7 @@ const FEATURE_ROWS: FeatureRowIn[] = [
   { college_id: A, feature_key: "greek_life", source_type: "scraped", source_year: null, value: 0.6, extracted_at: "2026-12-01T00:00:00Z" },
   { college_id: B, feature_key: "pct_need_met", source_type: "cds", source_year: 2025, value: 1, extracted_at: "2026-12-01T00:00:00Z" },
 ];
-/** list_v2_feature_rows' shape (20261229600002): per school, [key, source, year, value, extracted_at] rows. */
+/** list_v2_feature_rows' shape (20261229800002): per school, [key, source, year, value, extracted_at] rows. */
 const asRpc = (rows: FeatureRowIn[]) =>
   [...new Set(rows.map((r) => r.college_id))].map((c) => ({
     c,
