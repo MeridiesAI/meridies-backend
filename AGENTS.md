@@ -6351,7 +6351,7 @@ they meet through GitHub.
 - **A Claude Code hook** (`.claude/settings.json`) runs it on every `gh pr merge` and stops pushes straight to `main`.
   Never work around it. Merging on github.com skips the hook, so run the check by hand first.
 - **Conflicts:** keep everyone's changes. If two really disagree, ask; never drop someone else's work.
-- The script is the same file in `meridies-match`, `meridies-app`, `meridies-backend` and `meridies-landing`. Change it in
+- The script is the same file in `meridies-match`, `meridies-app`, `meridies-backend`, `meridies-landing` and `meridies-demo`. Change it in
   `meridies-match`, where its tests are, then copy it. It names each repo's CI jobs: renaming a job means updating it.
 
 ## Signed platform terms (20261207000001)

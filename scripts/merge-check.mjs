@@ -6,8 +6,8 @@
 // Blocks: PR not built on the latest main, checks not green, bad migration numbers.
 // Only warns: another recent open PR that touches the same files.
 //
-// The same file is in meridies-match, meridies-app, meridies-backend and meridies-landing, because one session often
-// works across them. Its tests are in meridies-match (lib/merge-check.test.ts): change it there, then copy it.
+// The same file is in meridies-match, meridies-app, meridies-backend, meridies-landing and meridies-demo, because one
+// session often works across them. Its tests are in meridies-match (lib/merge-check.test.ts): change it there, then copy it.
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -20,6 +20,7 @@ const REPOS = {
   "meridies-match": { checks: ["types", "lint", "tests", "build", "migrations"] },
   "meridies-landing": { checks: ["types", "lint", "tests", "build"] },
   "meridies-app": { checks: ["Typecheck, lint, build, E2E + a11y (signed out)"], docsSkip: true },
+  "meridies-demo": { checks: ["Typecheck, lint, checks", "Cloudflare Pages"], docsSkip: true }, // only Cloudflare builds it
   "meridies-backend": {
     checks: ["Typecheck, build, unit tests, workflow lint", "Migrations + RLS persona suite (local Supabase)"],
     docsSkip: true,
