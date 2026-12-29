@@ -3813,6 +3813,28 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
+## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
+
+- **`npm run eval:list`** (offline, deterministic, no database, network or model; `evals/list/README.md`): 72 synthetic
+  schools (`fixture.ts`) and 14 golden personas (`personas.ts`) through the real v2 functions (odds, dealbreakers,
+  relax order, scoring, quotas), with a table per persona, a v1 vs v2 top 10, and pass/fail checks per persona. It
+  exits 1 only on a failed check not marked "expected fail". CI runs `npm run typecheck:evals` and `npm run eval:list`
+  in the build job, and `test/unit/list-v2-evals.test.ts` runs it in `npm test` plus one mutation test per main check.
+- **Keep `evals/list/pipeline.ts` in step with the route.** It repeats the wiring of the `if (v2)` branch of
+  `POST /colleges/list-builder` (weights, logged weights without net cost, the score callback, the scoring version,
+  band quotas, the shown slice). A change there needs the same change here (or move that glue into a lib function both
+  call). The decisions themselves are the library's.
+- **Known gaps, listed as "expected fail"**: no budget dealbreaker (phase 3), and 2-digit CIP family credit not wired
+  into scoring (`majorCredit` exists; `list_v2_programs` returns only the student's own groups). When one is fixed the
+  run says "unexpected pass": remove its `expectedFail` marker in `checks.ts`.
+- **Adding:** a persona is one object in `PERSONAS`; a check one entry in `CHECKS` (re-derive the spec's answer from
+  the fixture, don't call the code under test for it) plus a mutation test proving it can fail.
+- **Test students** (`npm run seed:list-v2`): LOCAL only by default (`local-only.mjs`, via `e2e-stack.mjs`): an
+  approved counselor with `list_match_v2`, a firm, and 8 fake students (academics, majors, home state, ordinary and
+  private list answers). For production a PERSON runs `node scripts/seed/list-v2-students.mjs --print-sql
+  --counselor-id <test counselor id>`, reviews the one-transaction SQL and runs it in the SQL editor (passwordless
+  `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production.
+
 ## Anthropic / AI rules
 
 **All product AI goes through Anthropic.** No other providers unless the team

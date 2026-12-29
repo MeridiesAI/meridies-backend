@@ -49,6 +49,9 @@ jobs:
       # The import parser's child process, from dist/ (the unit tests run the source).
       - run: node scripts/smoke/parse-worker.mjs
       - run: npm test
+      # List builder v2 evals: synthetic schools and personas, no database or network (evals/list/README.md).
+      - run: npm run typecheck:evals
+      - run: npm run eval:list
       # Was its own job; a step here saves a runner spin-up (billed as a whole minute).
       # actionlint 1.7.7, checked against the release's published sha256; the
       # runner's own shellcheck lints the run: scripts.
