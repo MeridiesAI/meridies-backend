@@ -73,6 +73,7 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | CDS: which year derives features | Only each college's newest imported year; an older import never replaces a newer year's `cds` rows |
 | CDS: AI budget | The PDF read reuses the existing "college-features" job/module and budget (Haiku), so no ai_runs constraint change |
 | CDS: review | Every field of every college is a review row (pending / ok / drop / missing); the import refuses a file with any pending row. Ambiguous two-column Excel rows are left for the reviewer, never guessed |
+| CDS: effect on v1 | Accepted (review of #277): the import's `cds` rows for `small_classes`, `greek_life` and `residential` outrank scraped values and counselor notes in v1's own read too, so v1 match scores change for the imported colleges once the import runs. Elvin is told before the first production import |
 
 ### Build order (replaces the original order)
 

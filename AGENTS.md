@@ -3817,7 +3817,13 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 ## List builder v2: Common Data Set (phase 4; `20261229000001`)
 
 Pipeline for official CDS numbers of the top ~75 colleges. **Offline only:** nothing here runs in a request except the
-odds feed below, which is behind the same v2 switches (`profiles.list_match_v2` and `LIST_MATCH_ENABLED`); v1 is unchanged.
+odds feed below, which is behind the same v2 switches (`profiles.list_match_v2` and `LIST_MATCH_ENABLED`). v1's **code** is
+unchanged, but **v1's scores change once the import runs** (review of #277): `small_classes`, `greek_life` and
+`residential` are core features, and v1's own read (`loadListMatchRun` -> `readFeatureValues` -> `pickAll`, whenever
+`LIST_MATCH_ENABLED=true`) already reads `college_feature_values`, where `cds` is official (tier 4) and beats `scraped`
+whatever the year, and a practice's counselor note too. So for each imported college v1's match score and its logged
+`scoring.attributes` (which feed learning) move from the scraped AI judgement to the fixed CDS anchors. This is the
+spec's intent ("official > scraped" for everyone); tell Elvin before the first production import.
 
 - **Table** `college_cds` (`20261229000001`): one number per (college, CDS fall, field), with unitid, section, method
   (`xlsx` | `pdf-ai` | `manual`), the quote it came from and the https source. Any signed-in user reads it; only the
@@ -3846,8 +3852,12 @@ odds feed below, which is behind the same v2 switches (`profiles.list_match_v2` 
   CDS admit rate, SAT mid and GPA mid replace a school's official ones when the CDS fall is newer than the official row
   (`OFFICIAL_ODDS_FALL` = 2023 when the row has no year), or fill a missing one. The read soft-fails to no overrides.
 - **Running it.** Scripts import `src/env.ts`, which loads `.env` (PRODUCTION) unless `DOTENV_CONFIG_PATH` points
-  elsewhere: always set it. Extract needs only `ANTHROPIC_API_KEY` (or `--no-ai` for Excel only):
-  `DOTENV_CONFIG_PATH=<file with the key> npx tsx scripts/ingest/cds-extract.ts --out ~/cds-review.csv [--unitid N]`
+  elsewhere: always set it. `env.ts` refuses to start without `SUPABASE_URL` and `SUPABASE_ANON_KEY`, so the extract's
+  env file holds three lines: `ANTHROPIC_API_KEY` (not needed with `--no-ai`, Excel only), `SUPABASE_URL=http://127.0.0.1:54321`
+  and `SUPABASE_ANON_KEY=<local anon key from "supabase status">`. Never point it at `.env`: with prod Supabase the
+  ai_runs rows and the budget would go to production. With no service-role key the budget is kept in memory and no
+  ai_runs row is written. Then
+  `DOTENV_CONFIG_PATH=<that file> npx tsx scripts/ingest/cds-extract.ts --out ~/cds-review.csv [--unitid N]`
   (one local file: `--file x.pdf --unitid N --cds-year 2025-2026 --url https://...`). Review in a spreadsheet, then
   `DOTENV_CONFIG_PATH=<env> npx tsx scripts/ingest/cds-import.ts --file ~/cds-review.csv --dry-run`, then without
   `--dry-run` (plus `--confirm-remote` for production, a person's step after `20261229000001` is applied).

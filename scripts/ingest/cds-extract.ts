@@ -15,6 +15,10 @@
  * the budget and ai_runs row need SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY (without them the budget is kept in memory
  * and no ai_runs row is written). Downloads: one at a time, https only, 25 MB at most each.
  *
+ * ALWAYS set DOTENV_CONFIG_PATH (src/env.ts otherwise loads .env, which is PRODUCTION). src/env.ts also requires
+ * SUPABASE_URL and SUPABASE_ANON_KEY, so the file needs: ANTHROPIC_API_KEY=..., SUPABASE_URL=http://127.0.0.1:54321
+ * and SUPABASE_ANON_KEY=<local anon key from `supabase status`>.
+ *
  * Every row of the output is `pending` (or `missing`). Open it in a spreadsheet, compare each value with the college's
  * CDS (`quote` says where it came from), set status to ok or drop, type in any missing value you can read (status ok),
  * then run cds-import.ts with --dry-run.
