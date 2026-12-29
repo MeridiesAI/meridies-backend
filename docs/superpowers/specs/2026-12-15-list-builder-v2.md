@@ -66,6 +66,13 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Per-counselor learning threshold | 50 choices |
 | Embedding model | Keep gte-small until the personas say otherwise |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
+| Crawl v2: pages extracted per college | 60 by default (`--max-pages`, up to 200) |
+| Crawl v2: relevance floor | gte-small cosine >= 0.8 to "an academic program or opportunity students can join" (unfitted; tune on dry runs) |
+| Crawl v2: pages fetched per college | 300 (`--max-fetches`), links up to 3 steps from the home page |
+| Crawl v2: headless tier | Not built (no browser in the repo); thin pages are counted and a `render` hook is left |
+| Crawl v2: refresh | By-hand workflow; weekly (Mar-Aug) / monthly cron written but commented out until a person turns it on; a college is due after 6 days (Mar-Aug) or 27 |
+| Crawl v2: queue for counselor-added colleges | Computed at run time: listed colleges never crawled go first (no database trigger) |
+| Crawl v2: major-name corrections | Any approved counselor, applied at once and kept; history in `college_major_alias_corrections`; no editor review step |
 
 ### Build order (replaces the original order)
 

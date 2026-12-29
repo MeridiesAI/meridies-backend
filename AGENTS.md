@@ -3338,6 +3338,7 @@ them, naming all three). A real run holds the `college-features` job lease (6 ho
 | Weekly (cron) | Colleges' upcoming events and visit pages | automatic | `POST /internal/events/discover` |
 | Monthly (cron) | Campus photos (Wikimedia Commons via Wikidata) | automatic; the team edits the picks CSV | `POST /internal/ingest/college-photos` |
 | By hand, when roster lists grow (a re-run skips unchanged sites) | Colleges' own pages: core features and opportunities | engineer | `npm run ingest:features -- --limit N` |
+| By hand (cron written, commented out) | Crawl v2: scraped values, programs, major names | engineer | Actions "Crawl v2 refresh" or `npm run ingest:crawl-v2` |
 | When NCES publishes (usually late summer) | IPEDS Admissions (`ADM<year>.zip`) | engineer | `scripts/ingest/ipeds-admissions.ts --year <year>` |
 | August | Common App requirements grid (new cycle) | counselor team compiles, engineer loads | `curated-csv.ts --dataset requirements` |
 | August–October | UC application, Cal State Apply (dates, requirements) | counselor team | `requirements`, and update the library rows' `opens_on`/`closes_on`/`cycle` in a migration |
@@ -3812,6 +3813,68 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Deploy order:** either; `20261227000001` is the programs function only (not in `REQUIRED_SCHEMA`); without it and
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
+
+## List builder v2: crawl v2 (phase 5; `20261229100001`)
+
+Spec "Data pipeline" -> "Crawl: three stages" and "Refresh". **A script and a by-hand workflow, never a request path:**
+nothing a counselor or student sees changes until the scoring reads the new rows (v2 users only, behind
+`profiles.list_match_v2` + `LIST_MATCH_ENABLED`). v1 is untouched: crawl v2 never writes `college_core_features`.
+
+- **Files.** `lib/ingest/crawlV2Wide.ts` (stages 1-2), `crawlV2Extract.ts` (stage 3: schema, prompt, alias grounding,
+  merge, alias plan), `crawlV2.ts` (one college, the run, cost, yield report), `crawlV2Run.ts` (store, queue, lease,
+  summary), `scripts/ingest/crawl-v2.ts` (`npm run ingest:crawl-v2`), `.github/workflows/crawl-v2-refresh.yml`,
+  `routes/majorAliases.ts`. `lib/links.ts` gained `fetchSitePageConditional` (If-None-Match / If-Modified-Since, 304);
+  `siteCrawl.ts`'s robots/guard logic is now `siteAccess`, shared with v1's `crawlCollege` (behaviour unchanged).
+- **Stage 1, wide, no AI** (`crawlWide`): sitemaps (robots.txt's, else /sitemap.xml; up to 10 children of an index,
+  never news/events) + internal links up to 3 steps from the home page, own domain only, robots.txt and Crawl-delay via
+  `siteAccess`, one request a second per host (`HostThrottle`, shared across concurrent colleges). At most
+  `--max-fetches` (300) pages a college, best first (more include words, shallower). Pages stored last time are fetched
+  conditionally; a 304 is `notModified` (no body; its links aren't followed that run). **Tiered fetch:** there is no
+  headless browser in this repo; a page under 500 characters is counted `thin`, and `WideFetchers.render` is the hook
+  (wire a browser there; it must go through `beforeRequest`).
+- **Stage 2, free filter.** `urlVerdict`: an INCLUDE_WORDS path word (programs, centers, institutes, research,
+  fellowships, scholars, honors, abroad, internships, co-op, labs, majors...) and no EXCLUDE_WORDS word (news, events,
+  scores, schedules, directories, people, admissions, graduate...), no dated segment, no news/athletics/grad subdomain.
+  Only passing addresses are fetched. Then `scoreRelevance`: gte-small cosine of title + first paragraph to "an academic
+  program or opportunity students can join" >= `--min-similarity` (default **0.8, not fitted**: tune with `--dry-run`,
+  whose report shows kept/dropped samples). The best `--max-pages` (default **60**, max 200) by relevance are the
+  college's page set (`kept`).
+- **Stage 3, Haiku** (`FAST_MODEL`, module and budget `college-features`, shared with `ingest:features`, 1,500 calls a
+  month): only kept pages whose content hash differs from `extracted_hash` (the hash they were last sent at), 10 pages
+  a call. v1's `groundExtraction` rules unchanged for features and opportunities, plus `major_aliases` (`groundAliases`:
+  a CIP 2020 4-digit group in `cipCodes.ts`, a verbatim quote on its page naming the local name). Calls merged
+  (`mergeGrounded`: first per feature key / `opportunityKey` / `aliasKey`, best page first). Any failure but the budget
+  fails the college and writes nothing (next run re-extracts); a 429 stops the run.
+- **Storage.** Features -> `college_feature_values` `source_type = 'scraped'` (upsert; a scraped row whose page was
+  re-read and not confirmed is deleted). Official rows are other rows and `featurePrecedence` keeps them on top.
+  **Caveat:** v1's `ingest:features` still writes `college_core_features`, whose trigger overwrites the same `scraped`
+  row; don't run both on one college (v2 replaces v1 for the colleges it covers). Opportunities -> v1's
+  `planOpportunities` (new / seen / missed only when the page was re-extracted; two misses in a row -> inactive, never
+  deleted; a page that left the set -> "gone"). Aliases -> `college_major_aliases`; a row with `corrected_at` keeps its
+  code forever (only quote/page/last_seen move; the update is guarded `corrected_at is null` against a race). Every
+  fetched page -> `college_source_pages` (etag, last_modified, title, relevance, kept, extracted_hash). Note v1 skips a
+  page whose `content_hash` matches, so a page v2 fetched but didn't extract looks "unchanged" to v1.
+- **Queue** (`pickQueue`): with no `--college`, colleges on any student's list with no `college_crawl_status` line
+  (never crawled: "a college a counselor adds joins the queue") first, most-listed first; then lines older than
+  `dueAfterDays` (6 days March-August, else 27), oldest first; `--max-colleges` (20). No trigger on `student_colleges`.
+- **Report.** Before anything is fetched: the ceiling (colleges x max pages x Haiku price, `runCeiling`). Per college:
+  addresses seen, past the filter, fetched, 304, relevant, kept, extracted, calls, found, estimated and spent dollars,
+  thin pages, low-yield reason (`lowYieldV2`: nothing past the filter, nothing relevant, mostly thin, nothing found, or
+  under 3 opportunities from 10+ pages). A real run writes one `ai_runs` row (`input.kind = "crawl-v2-summary"`) and a
+  `college_crawl_status` line per college; **a dry run writes nothing and calls no model** (embeddings are local).
+- **Corrections** (`routes/majorAliases.ts`): `GET /colleges/:id/major-aliases` (any signed-in user; column grant hides
+  `corrected_by`) and `POST /colleges/:id/major-aliases/:aliasId/correct { cipCode, note? }` (approved counselor, 60 an
+  hour): `public.correct_major_alias` (SECURITY DEFINER, checks `private.is_counselor`, locks the row) records
+  `college_major_alias_corrections` (append-only; readable by its author and catalog editors) and re-points the alias at
+  once. Any approved counselor can correct any college (global catalog data): the history is the audit trail; a catalog
+  editor revert route is not built. No app UI yet.
+- **Workflow** `crawl-v2-refresh.yml`: `workflow_dispatch` only (dry run on by default), `production-db` environment,
+  keys from the Management API like `college-photos.yml`; **needs an `ANTHROPIC_API_KEY` secret on `production-db`** for
+  a real run. The weekly/monthly crons are written and commented out: a person turns them on.
+- **Deploy order:** either; `20261229100001` is additive (columns on `college_source_pages`, three tables, one
+  function), not in `REQUIRED_SCHEMA`; without it the routes answer 503 `major_aliases_unavailable` and the script
+  refuses to start. Tests: `test/unit/crawl-v2.test.ts`, `major-aliases-route.test.ts` (no integration test yet: the
+  RLS of the new tables follows the existing catalog-table pattern and `approval-db.test.mjs` checks the gate).
 
 ## Anthropic / AI rules
 

@@ -259,6 +259,12 @@ const REVIEWED = [
   // public pages, and writes only catalog tables no client can write (college_core_features, college_opportunities,
   // college_source_pages) plus its ai_runs summary row. Nothing about a student or counselor is written.
   "lib/ingest/collegeFeaturesRun.ts",
+  // lib/ingest/crawlV2Run.ts: crawl v2 (npm run ingest:crawl-v2, the by-hand workflow) acts for no counselor. Same
+  // reads as the features ingest (listed college ids, catalog rows, public pages, college_crawl_status); writes only
+  // catalog tables no client can write (college_feature_values 'scraped' rows, college_opportunities,
+  // college_major_aliases without touching a counselor-corrected code, college_source_pages, college_crawl_status)
+  // plus its ai_runs summary row. Nothing about a student or counselor is written.
+  "lib/ingest/crawlV2Run.ts",
   // routes/calendarIcal.ts: the subscribed calendar feed. GET /calendar/ical/:token.ics is public: the hashed token
   // decides, and lib/calendarIcal.ts (handed the client) asks approvedCounselorIds for the token's counselor before
   // building anything, then names that counselor's own caseload (fullCaseloadStudentIds) in every student-spanning

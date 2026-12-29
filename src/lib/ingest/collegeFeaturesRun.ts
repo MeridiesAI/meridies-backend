@@ -173,7 +173,7 @@ export function supabaseFeatureStore(svc: SupabaseClient): FeatureStore {
 }
 
 /** Prices from `private.ai_prices` (the budget's table), or null when they can't be read: the report says "unpriced". */
-async function loadPrices(svc: SupabaseClient, log: Log): Promise<PriceOf | null> {
+export async function loadPrices(svc: SupabaseClient, log: Log): Promise<PriceOf | null> {
   try {
     const { data, error } = await svc.rpc("ai_budget_prices", {});
     if (error) throw new Error(error.message);
@@ -201,7 +201,7 @@ async function missingSchema(svc: SupabaseClient): Promise<string | null> {
 }
 
 /** The live model call: one Haiku call on the job's system budget, its ai_runs row written by runSystemStructured. */
-function liveExtract(log: Log): ExtractCall {
+export function liveExtract(log: Log): ExtractCall {
   return async (req) => {
     let usage: ExtractUsage | null = null;
     const raw = await runSystemStructured<unknown>({
