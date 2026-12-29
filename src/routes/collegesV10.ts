@@ -52,6 +52,7 @@ import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, t
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { hideLabels, studentHidesFit, studentsSeeLabels } from "../lib/listV2Labels.js";
 import { loadListV2 } from "../lib/listV2Load.js";
+import { applyCdsOdds } from "../lib/cds/cdsOdds.js";
 import { loadLearnedWeights } from "../lib/listLearnedWeights.js";
 import { planV2Scoring } from "../lib/listV2Plan.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
@@ -1556,7 +1557,8 @@ export default async function collegeV10Routes(app: FastifyInstance) {
         learned,
       });
       usedCriteria = load.criteria;
-      const built = buildListV2(student.numbers, candidates, load.criteria, load.ctx, plan.score);
+      // Reviewed CDS admit rate / SAT / GPA middles replace older official ones for v2 odds only (lib/cds/cdsOdds.ts).
+      const built = buildListV2(student.numbers, applyCdsOdds(candidates, load.oddsOverrides), load.criteria, load.ctx, plan.score);
       loggedMatch = plan.loggedMatch();
       picks = built.picks;
       relaxed = built.relaxed;

@@ -184,6 +184,9 @@ src/
 │   ├── majorSearch.ts     # list builder v2: major search (tracks, synonyms, CIP families and groups) for the form (pure)
 │   ├── cip6Titles.ts, cip6.ts # list builder v2: every 6-digit CIP 2020 program (generated) and its lookup/search (pure)
 │   ├── listV2Completions.ts # list builder v2: 6-digit bachelor's programs per school (IPEDS Completions) in one list_v2_completions call; not wired in yet
+
+│   ├── listV2Load.ts      # list builder v2: its reads (answers as the caller, stats, programs in one list_v2_programs call) on top of v1's loader
+│   ├── cds/               # list builder v2: Common Data Set fields, Excel read, PDF verbatim check, review CSV, derive, import plan, odds overrides, links file
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -4063,6 +4066,56 @@ in phase 2. v1 never reads any of it.
 - **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.
+
+## List builder v2: Common Data Set (phase 4; `20261229840001`)
+
+Pipeline for official CDS numbers of the top ~75 colleges. **Offline only:** nothing here runs in a request except the
+odds feed below, which is behind the same v2 switches (`profiles.list_match_v2` and `LIST_MATCH_ENABLED`). v1's **code** is
+unchanged, but **v1's scores change once the import runs** (review of #277): `small_classes`, `greek_life` and
+`residential` are core features, and v1's own read (`loadListMatchRun` -> `readFeatureValues` -> `pickAll`, whenever
+`LIST_MATCH_ENABLED=true`) already reads `college_feature_values`, where `cds` is official (tier 4) and beats `scraped`
+whatever the year, and a practice's counselor note too. So for each imported college v1's match score and its logged
+`scoring.attributes` (which feed learning) move from the scraped AI judgement to the fixed CDS anchors. This is the
+spec's intent ("official > scraped" for everyone); tell Elvin before the first production import.
+
+- **Table** `college_cds` (`20261229840001`): one number per (college, CDS fall, field), with unitid, section, method
+  (`xlsx` | `pdf-ai` | `manual`), the quote it came from and the https source. Any signed-in user reads it; only the
+  service role writes; RLS + approval gate. Not in `REQUIRED_SCHEMA`; deploy order either (nothing reads it at request time).
+- **Fields** (`lib/cds/cdsFields.ts`, `CDS_FIELDS`): C1 applied/admitted, C9 SAT/ACT 25/50/75 and submit %, C11 GPA bands,
+  C12 average GPA, C21/C22 early plans, F1 Greek life and housing, H2/H2A need met, packages and merit, I-3 class sections.
+  Each has a kind with a range (`fieldProblem`). Add a field there first.
+- **Links** `scripts/ingest/data/cds-links.csv`: keyed by IPEDS unitid (never by name), official college pages only, url
+  blank rather than guessed, with where (`source_page`) and when (`checked_on`) each was found. 51 colleges, 31 with a
+  direct file (2026-12-28).
+- **Extract** (`scripts/ingest/cds-extract.ts`): downloads one file at a time (https, 25 MB cap). Excel is read directly
+  (`lib/cds/cdsXlsx.ts`, zip-guarded). A PDF becomes text (150 pages) and Haiku fills a fixed template
+  (`lib/cds/cdsPdf.ts`); **every number must appear verbatim in the PDF's text and in its quote, or it is dropped**
+  (`verifyAnswer`); the model is told never to compute. It writes a review CSV and **never touches the database**.
+- **Review** (`lib/cds/cdsReview.ts`): every field is a row: `pending` (found), `missing` (not found), and the reviewer
+  sets `ok` or `drop` (or types a value and `ok` for a missing one). The import refuses any `pending` row, out-of-range
+  values and duplicates. Cells are formula-safe.
+- **Import** (`scripts/ingest/cds-import.ts`, `lib/cds/cdsImport.ts`): idempotent plan (inserts, updates, deletes of
+  fields no longer ok), printed before anything is written; `--dry-run` writes nothing; a non-local database needs
+  `--confirm-remote`. It writes `college_cds` and the `cds` rows of `college_feature_values` only (`CDS_DERIVED_KEYS`:
+  `small_classes`, `greek_life`, `residential`, `financial_aid`, `pct_need_met`, `merit_share`, `merit_avg_award`,
+  `admit_rate`, `sat_mid`, `gpa_mid`), **never `college_core_features`**. Only each college's newest year derives
+  features. Anchors are fixed (`CDS_ANCHORS`, see the spec's decision table). `cdsWarnings` flags 25 > 75, admitted >
+  applied and C11 not summing to 100.
+- **Odds feed** (`lib/cds/cdsOdds.ts`, read in `listV2Load.ts`, applied in the v2 branch of `routes/collegesV10.ts`): the
+  CDS admit rate, SAT mid and GPA mid replace a school's official ones when the CDS fall is newer than the official row
+  (`OFFICIAL_ODDS_FALL` = 2023 when the row has no year), or fill a missing one. The read soft-fails to no overrides.
+- **Running it.** Scripts import `src/env.ts`, which loads `.env` (PRODUCTION) unless `DOTENV_CONFIG_PATH` points
+  elsewhere: always set it. `env.ts` refuses to start without `SUPABASE_URL` and `SUPABASE_ANON_KEY`, so the extract's
+  env file holds three lines: `ANTHROPIC_API_KEY` (not needed with `--no-ai`, Excel only), `SUPABASE_URL=http://127.0.0.1:54321`
+  and `SUPABASE_ANON_KEY=<local anon key from "supabase status">`. Never point it at `.env`: with prod Supabase the
+  ai_runs rows and the budget would go to production. With no service-role key the budget is kept in memory and no
+  ai_runs row is written. Then
+  `DOTENV_CONFIG_PATH=<that file> npx tsx scripts/ingest/cds-extract.ts --out ~/cds-review.csv [--unitid N]`
+  (one local file: `--file x.pdf --unitid N --cds-year 2025-2026 --url https://...`). Review in a spreadsheet, then
+  `DOTENV_CONFIG_PATH=<env> npx tsx scripts/ingest/cds-import.ts --file ~/cds-review.csv --dry-run`, then without
+  `--dry-run` (plus `--confirm-remote` for production, a person's step after `20261229840001` is applied).
+- Tests: `test/unit/cds.test.ts` (fixture text `test/fixtures/cds/example-cds.txt`, a built xlsx, a stubbed model),
+  `test/integration/college-cds.test.mjs`.
 
 ## List builder v2: crawl v2 (phase 5; `20261229830001`)
 

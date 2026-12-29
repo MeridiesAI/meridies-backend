@@ -11,6 +11,9 @@
  *                 candidate, list_v2_programs (20261227000001): each school's total bachelor's degrees and the rows for
  *                 the student's own CIP groups only (degrees awarded, earnings). A school with no bachelor's rows is
  *                 absent (unknown); before the migration every school's programs are unknown.
+ *   CDS odds      the 'cds' (and official) college_feature_values rows admit_rate / sat_mid / gpa_mid, as the caller, in
+ *                 parts of 100 colleges (lib/cds/cdsOdds.ts): the route applies them to the v2 candidates' odds inputs
+ *                 where the CDS is newer than the official data. Absent before 20261222000001 or any import (none used).
  *   the form      student_list_preferences.answers (lib/listV2Form.ts parseFormAnswers; no usable form = the
  *                 card-sort path) and the support services picked (student_list_private_answers, the caller's client:
  *                 the student and their primary counselor only). Preferences are made here; nothing is logged.
@@ -39,6 +42,8 @@ import { applyFormDealbreakers, type V2Context } from "./listV2.js";
 import { formAnswersToPreferences, formInterestText, parseFormAnswers, parsePrivateAnswers, type ListFormAnswers, type ListPreferences } from "./listV2Form.js";
 import { PARAM_FEATURE_KEYS } from "./listV2Params.js";
 import { netPriceFor, type V2School, type V2Student } from "./listV2Score.js";
+import { CDS_ODDS_KEYS } from "./cds/cdsDerive.js";
+import { cdsOddsOverrides, type OddsRow, type SchoolOddsOverrides } from "./cds/cdsOdds.js";
 
 type Row = Record<string, unknown>;
 type Db = Pick<SupabaseClient, "from" | "rpc">;
@@ -64,6 +69,8 @@ export type V2Load = {
   prefs: ListPreferences | null;
   /** The request's criteria with the form's dealbreakers filled in where the request left them open (applyFormDealbreakers). */
   criteria: ListCriteria;
+  /** Per school, the reviewed CDS odds inputs (lib/cds/cdsOdds.ts); empty when none were read. */
+  oddsOverrides: ReadonlyMap<string, SchoolOddsOverrides>;
 };
 
 async function soft<T>(log: Log, part: string, q: PromiseLike<{ data: unknown; error: unknown }>, fallback: T): Promise<T | unknown> {
@@ -233,7 +240,7 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
   const formRead = prefsRead.then((row) => parseFormAnswers((row as Row | null)?.answers));
   // The request's majors (the Build College Lists criteria) come first; without any, the form's ranked majors.
   const rankedRead = formRead.then((form) => (criteria.majors.length ? majors : (form?.majors ?? []).slice(0, MAX_RANKED_MAJORS).map(majorToCips)));
-  const [privateRow, prefsRow, stats, programs, match, attributes] = await Promise.all([
+  const [privateRow, prefsRow, stats, programs, match, attributes, oddsParts] = await Promise.all([
     soft(log, "private_answers", db.from("student_list_private_answers").select("income_band, support_services").eq("student_id", studentId).maybeSingle(), null),
     prefsRead,
     Promise.all(
@@ -254,6 +261,22 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       ? formRead.then((form) => loadListMatchRun(deps, studentId, ids, { features: false, opportunityPick: "weighted", extraInterest: interestWithTracks(form, criteria.majors) }))
       : Promise.resolve(null),
     readAttributes(db, log, ids),
+    Promise.all(
+      chunks(ids, STATS_CHUNK).map((part) =>
+        soft(
+          log,
+          "cds_odds",
+          db
+            .from("college_feature_values")
+            .select("college_id, feature_key, source_type, source_year, raw")
+            .in("college_id", part)
+            .in("feature_key", [...CDS_ODDS_KEYS])
+            .in("source_type", ["cds", "ipeds", "scorecard"])
+            .limit(1000),
+          []
+        )
+      )
+    ),
   ]);
 
   const income = (privateRow as Row | null)?.income_band;
@@ -324,5 +347,9 @@ export async function loadListV2(deps: MatchLoadDeps, studentId: string, criteri
       : {}),
     ...(applied.places.length ? { places: applied.places } : {}),
   };
-  return { student, ctx, schools, match, prefs, criteria: applied.criteria };
+  const oddsRows: OddsRow[] = [];
+  for (const part of oddsParts as unknown[])
+    for (const r of (Array.isArray(part) ? part : []) as Row[])
+      oddsRows.push({ collegeId: String(r.college_id), featureKey: String(r.feature_key), sourceType: String(r.source_type), sourceYear: num(r.source_year), raw: num(r.raw) });
+  return { student, ctx, schools, match, prefs, criteria: applied.criteria, oddsOverrides: cdsOddsOverrides(oddsRows) };
 }

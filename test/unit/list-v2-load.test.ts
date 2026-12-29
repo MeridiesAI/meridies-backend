@@ -141,14 +141,17 @@ test("no usable form: no preferences (the card-sort path); attributes through pr
   assert.ok(!db.seen.some((q) => q.table === "college_core_features"));
   const opp = db.rpcs.filter((r) => r.name === "match_college_opportunities");
   for (const r of opp) assert.equal(r.args.p_top_k, V2_OPPORTUNITY_CANDIDATES);
-  // One list_v2_feature_rows call for every candidate, no plain selects.
-  assert.ok(!db.seen.some((q) => q.table === "college_feature_values"));
+  // One list_v2_feature_rows call for every candidate, no plain selects (the CDS odds read, filtered by source, apart).
+  assert.ok(!db.seen.some((q) => q.table === "college_feature_values" && !isCdsOddsRead(q)));
   const calls = db.rpcs.filter((r) => r.name === "list_v2_feature_rows");
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0]!.args.p_college_ids, [A, B]);
   const keys = calls[0]!.args.p_keys as string[];
   assert.ok(keys.includes("pct_need_met") && keys.includes("airport_access") && keys.includes("residential"));
 });
+
+/** lib/listV2Load.ts's CDS odds read (admit rate / SAT / GPA, filtered by source_type): not the attribute read. */
+const isCdsOddsRead = (q: { filters: unknown[][] }) => q.filters.some((f) => f[1] === "source_type");
 
 test("every core (card-sort) feature key is read and reaches school.core (review of #278: preprofessional was dropped)", async () => {
   assert.ok(CORE_FEATURE_KEYS.every((k) => V2_ATTRIBUTE_KEYS.includes(k)));
@@ -166,7 +169,7 @@ test("before list_v2_feature_rows exists (PGRST202): the plain selects, same ans
   const load = await loadListV2(deps(db), STUDENT, criteria(), [listSchool(A), listSchool(B)]);
   assert.equal(load.schools.get(A)!.features?.residential, 0.9);
   assert.equal(load.schools.get(B)!.features?.pct_need_met, 1);
-  const values = db.seen.filter((q) => q.table === "college_feature_values");
+  const values = db.seen.filter((q) => q.table === "college_feature_values" && !isCdsOddsRead(q));
   assert.ok(values.length >= 1);
   const keys = values[0]!.filters.find((f) => f[1] === "feature_key")![2] as string[];
   assert.ok(keys.includes("preprofessional"));
