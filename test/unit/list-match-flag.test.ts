@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { env } from "../../src/env.js";
-import { listMatchV2For, resetListMatchV2ForTest } from "../../src/lib/listMatchLoad.js";
+import { listMatchV2For, listMatchV2ForUser, resetListMatchV2ForTest } from "../../src/lib/listMatchLoad.js";
 
 // The per-counselor v2 switch (lib/listMatchLoad.ts listMatchV2For; spec must-fix 5). Fake service client only.
 
@@ -67,4 +67,31 @@ test("any other read error is v1 and never throws", async () => {
   assert.equal(await listMatchV2For(fakeSvc({ student: { data: null, error: { code: "57014" } } }).client, STUDENT, log), false);
   const throwing = { from: () => { throw new Error("socket hang up"); } } as never;
   assert.equal(await listMatchV2For(throwing, STUDENT, log), false);
+});
+
+// ---- GET /auth/me's listMatchV2 (listMatchV2ForUser) ----
+
+test("auth/me switch: a student gets their own counselor's flag; a counselor their own; a parent false", async () => {
+  const log = { warn: () => {} };
+  assert.equal(await listMatchV2ForUser(fakeSvc({ counselor: counselor() }).client, { id: STUDENT, role: "student" }, log), true);
+  assert.equal(await listMatchV2ForUser(fakeSvc({ counselor: counselor({ list_match_v2: false }) }).client, { id: STUDENT, role: "student" }, log), false);
+  // A counselor's own row (id COUNSELOR): read directly, same rules.
+  const own = fakeSvc({ counselor: counselor() });
+  assert.equal(await listMatchV2ForUser(own.client, { id: COUNSELOR, role: "counselor" }, log), true);
+  assert.equal(own.reads(), 1, "one read: no student row to go through");
+  assert.equal(await listMatchV2ForUser(fakeSvc({ counselor: counselor({ counselor_approved_at: null }) }).client, { id: COUNSELOR, role: "counselor" }, log), false, "pending counselor");
+  assert.equal(await listMatchV2ForUser(fakeSvc({ counselor: counselor({ list_match_v2: false }) }).client, { id: COUNSELOR, role: "counselor" }, log), false);
+  const parent = fakeSvc({ counselor: counselor() });
+  assert.equal(await listMatchV2ForUser(parent.client, { id: COUNSELOR, role: "parent" }, log), false);
+  assert.equal(parent.reads(), 0, "a parent: nothing read");
+  setFlag("false");
+  assert.equal(await listMatchV2ForUser(fakeSvc({ counselor: counselor() }).client, { id: COUNSELOR, role: "counselor" }, log), false, "kill switch");
+});
+
+test("auth/me switch never throws: read errors and a missing column are false", async () => {
+  const log = { warn: () => {} };
+  const throwing = { from: () => { throw new Error("socket hang up"); } } as never;
+  assert.equal(await listMatchV2ForUser(throwing, { id: COUNSELOR, role: "counselor" }, log), false);
+  assert.equal(await listMatchV2ForUser(fakeSvc({ counselor: { data: null, error: { code: "42703" } } }).client, { id: COUNSELOR, role: "counselor" }, log), false);
+  assert.equal(await listMatchV2ForUser(null, { id: STUDENT, role: "student" }, log), false);
 });

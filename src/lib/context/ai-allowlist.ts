@@ -15,7 +15,8 @@ export const AI_ALLOWLIST = {
   awards: ["name", "level", "year", "grade_levels", "recognition_levels", "uc_criteria", "uc_earned"],
   courses: ["name", "type", "grade", "status", "school_year", "source"],
   test_scores: ["exam", "kind", "score", "taken_on", "source"],
-  student_colleges: ["name", "round", "fit", "status"],
+  // `id` only to put `fit` back (no client reads `fit`, 20261230100001; lib/fitColumns.ts); never in the text.
+  student_colleges: ["id", "name", "round", "fit", "status"],
   intake_responses: ["answers"],
   meeting_notes: ["meeting_date", "title", "summary", "tags"],
   meetings: ["title", "starts_at", "status", "agenda"],

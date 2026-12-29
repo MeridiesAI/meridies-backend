@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ListSchool } from "../../src/lib/collegesV10.js";
+import { applyCdsOdds, cdsOddsOverrides, OFFICIAL_ODDS_FALL } from "../../src/lib/cds/cdsOdds.js";
+import type { ListCriteria } from "../../src/lib/collegesV10.js";
+import type { MatchScore } from "../../src/lib/listMatch.js";
+import { buildListV2 } from "../../src/lib/listV2.js";
 import { fitsForSchools, stampFits } from "../../src/lib/studentListFit.js";
 
 // A student's Reach / Target / Safety tag is the server's, never the student's: the Builder's own rules
@@ -125,4 +129,70 @@ test("stampFits never throws: a failed write leaves the row without a tag and sa
 test("stampFits with no service client does nothing", async () => {
   const n = await stampFits(null, { studentId: "stu", numbers: mid, rows: [{ rowId: "row1", school: school() }], log: log() });
   assert.equal(n, 0);
+});
+
+// ---- v2: the tag is the band the v2 list shows (lib/listV2.ts buildListV2: oddsV2 + fitV2, after the reviewed CDS odds) ----
+
+const noCriteria: ListCriteria = {
+  majors: [],
+  sizes: [],
+  settings: [],
+  testOptional: null,
+  miles: 3000,
+  origin: null,
+  aid: "No preference",
+  diversity: "No preference",
+};
+/** The band the v2 list itself gives this school, through buildListV2 (with scores, no filters). */
+const v2ListBand = (numbers: typeof mid, s: ListSchool, overrides?: Parameters<typeof applyCdsOdds>[1]) => {
+  const { picks } = buildListV2(numbers, applyCdsOdds([s], overrides ?? new Map()), noCriteria, { cips: [], schoolCips: new Map() }, () => new Map<string, MatchScore>());
+  return picks.find((p) => p.school.collegeId === s.collegeId)!.fit;
+};
+const stampOne = async (numbers: typeof mid, s: ListSchool, extra: { v2?: boolean; oddsOverrides?: Parameters<typeof applyCdsOdds>[1] } = {}) => {
+  const svc = fakeService();
+  await stampFits(svc.client as never, { studentId: "stu", numbers, rows: [{ rowId: "row1", school: s }], log: log(), ...extra });
+  return (svc.calls[0]!.values as { fit: string }).fit;
+};
+
+test("stampFits, v2: the tag uses v2's odds and bands, the same as the v2 list, even with no CDS data", async () => {
+  const strong = { sat: 1480, gpaUnweighted: 3.9 };
+  // 50% admitted, student above both middles: v1 says likely (odds 94), the v2 list says target (odds ~67).
+  const half = school({ collegeId: "a", admit: 50, satMid: 1400, gpaMid: 3.7 });
+  assert.equal(await stampOne(strong, half), "likely", "v1 unchanged");
+  assert.equal(v2ListBand(strong, half), "target");
+  assert.equal(await stampOne(strong, half, { v2: true }), "target");
+  assert.equal(await stampOne(strong, half, { v2: true, oddsOverrides: new Map() }), "target", "an empty CDS map is still v2");
+  // 20% admitted: v1 says target (under 15% is v1's reach line), v2 says reach (under 25% admitted).
+  const hard = school({ collegeId: "b", admit: 20, satMid: 1400, gpaMid: 3.7 });
+  assert.equal(await stampOne(strong, hard), "target", "v1 unchanged");
+  assert.equal(v2ListBand(strong, hard), "reach");
+  assert.equal(await stampOne(strong, hard, { v2: true }), "reach");
+  // No admit rate: reach on both.
+  const none = school({ collegeId: "c", admit: null });
+  assert.equal(await stampOne(strong, none, { v2: true }), v2ListBand(strong, none));
+});
+
+test("stampFits, v2: a newer reviewed CDS admit rate moves the tag exactly as it moves the v2 list's band", async () => {
+  const strong = { sat: 1480, gpaUnweighted: 3.9 };
+  // The CDS rate (20%) sits where v1 and v2 split: v1's rules would say target, the v2 list says reach.
+  const s = school({ collegeId: "a", admit: 80, satMid: 1400, gpaMid: 3.7 });
+  const overrides = cdsOddsOverrides([{ collegeId: "a", featureKey: "admit_rate", sourceType: "cds", sourceYear: OFFICIAL_ODDS_FALL + 1, raw: 20 }]);
+  assert.equal(await stampOne(strong, s), "likely", "v1 / no overrides: the official 80%");
+  assert.equal(fitsForSchools(strong, applyCdsOdds([s], overrides)).get("a"), "target", "v1's rules would split from the list here");
+  assert.equal(v2ListBand(strong, s, overrides), "reach");
+  assert.equal(await stampOne(strong, s, { v2: true, oddsOverrides: overrides }), "reach", "v2: the CDS 20% wins, as in the list");
+  assert.equal(s.admit, 80, "the caller's school is untouched");
+});
+
+test("stampFits, v2: an older CDS row doesn't replace the official number", async () => {
+  const s = school({ collegeId: "a", admit: 80 });
+  const older = cdsOddsOverrides([{ collegeId: "a", featureKey: "admit_rate", sourceType: "cds", sourceYear: OFFICIAL_ODDS_FALL - 1, raw: 10 }]);
+  assert.equal(await stampOne(mid, s, { v2: true, oddsOverrides: older }), v2ListBand(mid, s));
+  assert.equal(await stampOne(mid, s, { v2: true, oddsOverrides: older }), "likely");
+});
+
+test("stampFits, v1: CDS overrides are ignored without the v2 flag (v1 sees zero change)", async () => {
+  const s = school({ collegeId: "a", admit: 80 });
+  const overrides = cdsOddsOverrides([{ collegeId: "a", featureKey: "admit_rate", sourceType: "cds", sourceYear: OFFICIAL_ODDS_FALL + 1, raw: 10 }]);
+  assert.equal(await stampOne(mid, s, { oddsOverrides: overrides }), "likely");
 });

@@ -14,7 +14,7 @@
  * Build) live in routes/applicationAi.ts under the same prefix.
  */
 
-import { studentHidesFit } from "../lib/listV2Labels.js";
+import { CLIENT_COLUMNS, hiddenFiller, type HiddenFiller } from "../lib/fitColumns.js";
 import { serviceClient } from "../lib/supabase.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -122,7 +122,7 @@ async function listRows(request: FastifyRequest, studentId: string): Promise<Row
     .order("created_at", { ascending: true })
     .limit(200);
   if (error) throw fromPostgrest(error);
-  return (data ?? []) as Row[];
+  return (data ?? []) as unknown as Row[];
 }
 
 /** The College list board's rows: the list, the open recommendations not on it, and what each school shows. */
@@ -149,11 +149,11 @@ const SCHOOL_MEDIA = `photo:college_photos(${PHOTO_COLUMNS}), logo:college_logos
 const LIST_READ = (): StudentRead => ({
   name: "college-list",
   select: [
-    ofStudent("rows", "student_colleges", `*, college:colleges(${LIST_COLLEGE_COLUMNS}, ${SCHOOL_MEDIA}, supplements:college_supplements(college_id))`),
+    ofStudent("rows", "student_colleges", `${CLIENT_COLUMNS.student_colleges}, college:colleges(${LIST_COLLEGE_COLUMNS}, ${SCHOOL_MEDIA}, supplements:college_supplements(college_id))`),
     ofStudent(
       "recs",
       "student_college_recommendations",
-      `*, by:profiles!student_college_recommendations_recommended_by_fkey(id, full_name), college:colleges(${SCHOOL_MEDIA})`
+      `${CLIENT_COLUMNS.student_college_recommendations}, by:profiles!student_college_recommendations_recommended_by_fkey(id, full_name), college:colleges(${SCHOOL_MEDIA})`
     ),
   ].join(", "),
   shape: (q) =>
@@ -193,7 +193,7 @@ async function boardRows(request: FastifyRequest, studentId: string): Promise<Bo
     listRows(request, studentId),
     request.db
       .from("student_college_recommendations")
-      .select("*")
+      .select(CLIENT_COLUMNS.student_college_recommendations)
       .eq("student_id", studentId)
       .eq("status", "open")
       .order("created_at", { ascending: true })
@@ -241,7 +241,7 @@ const ESSAYS_READ: StudentRead = {
   name: "application-essays",
   select: [
     `layout:profile->>${LAYOUT_PROFILE_KEY}`,
-    ofStudent("colleges", "student_colleges"),
+    ofStudent("colleges", "student_colleges", CLIENT_COLUMNS.student_colleges),
     ofStudent("essays", "essays", ESSAY_SELECT),
     ofStudent("docs", "supplement_docs"),
   ].join(", "),
@@ -332,7 +332,7 @@ async function loadListRow(request: FastifyRequest, id: string): Promise<Row> {
   const { data, error } = await request.db.from("student_colleges").select(LIST_SELECT).eq("id", id).maybeSingle();
   if (error) throw fromPostgrest(error);
   if (!data) throw notFound("That school isn't on the list");
-  return data as Row;
+  return data as unknown as Row;
 }
 
 /**
@@ -342,24 +342,26 @@ async function loadListRow(request: FastifyRequest, id: string): Promise<Row> {
  */
 async function serializeOne(request: FastifyRequest, row: Row) {
   const ids = row.college_id ? [String(row.college_id)] : [];
-  const [counts, photos, logos, mask] = await Promise.all([
+  const [counts, photos, logos, fill] = await Promise.all([
     supplementCounts(request, ids),
     loadCollegePhotos(request.db, ids, request.log),
     collegeLogoUrls(request.db, ids, request.log),
-    fitMask(request),
+    fitFill(request),
   ]);
-  return mask(toListCollege(row, counts, photos, logos));
+  const [withFit] = await fill("student_colleges", [row]);
+  return toListCollege(withFit ?? row, counts, photos, logos);
 }
 
 /**
- * List builder v2: a student of a v2 counselor sees Reach / Target / Safety only when that counselor lets students see
- * labels (default hidden; lib/listV2Labels.ts studentHidesFit). Everyone else, v1 included, gets rows unchanged. Used
- * by every answer a student can get with list rows or recommendations (the recommendation routes themselves refuse
- * students).
+ * The `fit` of list rows and recommendations, which no client reads from the database (20261230100001,
+ * lib/fitColumns.ts): put back with the service role on rows the caller's own client just returned. List builder v2:
+ * a student of a v2 counselor gets it only when that counselor lets students see labels (default hidden;
+ * lib/listV2Labels.ts studentHidesFit), otherwise null. Everyone else, v1 included, gets the stored tag. Used by every
+ * answer with list rows or recommendations (the recommendation routes themselves refuse students). A student only
+ * ever reads their own rows, so their own id is the student in question.
  */
-async function fitMask(request: FastifyRequest): Promise<<T extends { fit: unknown }>(x: T) => T> {
-  const hide = await studentHidesFit(serviceClient(), request.profile.role, request.auth.userId, request.log);
-  return <T extends { fit: unknown }>(x: T): T => (hide ? { ...x, fit: null } : x);
+async function fitFill(request: FastifyRequest): Promise<HiddenFiller> {
+  return hiddenFiller(serviceClient(), request.profile.role, request.auth.userId, request.log);
 }
 
 /** The student's name and email, for a Doc's title and who it is shared with. */
@@ -446,9 +448,9 @@ export async function addToList(
   const { data, error } = await request.db.from("student_colleges").insert(insert).select(LIST_SELECT).single();
   if (error) throw fromPostgrest(error);
   if (opts.choice !== null) {
-    void logChoice(request, { studentId, collegeId: (data as Row).college_id as string | null, action: "added", source: opts.choice ?? "manual" });
+    void logChoice(request, { studentId, collegeId: (data as unknown as Row).college_id as string | null, action: "added", source: opts.choice ?? "manual" });
   }
-  return data as Row;
+  return data as unknown as Row;
 }
 
 /** Record that a draft moved, as records.ts does: the accountability engine reads it. */
@@ -639,11 +641,15 @@ export default async function applicationRoutes(app: FastifyInstance) {
       const q = studentQuery.parse(request.query);
       const row = await readViewableStudent(request, studentInQuestion(request, q.studentId), LIST_READ());
       const board = row ? boardFrom(row) : await boardRows(request, await resolveStudentId(request, q.studentId, "view"));
-      const noFit = await fitMask(request);
+      const fill = await fitFill(request);
+      const [rows, recs] = await Promise.all([
+        fill("student_colleges", board.rows),
+        fill("student_college_recommendations", board.openRecs),
+      ]);
       return {
-        rows: board.rows.map((r) => noFit(toListCollege(r, board.counts, board.photos, board.logos))),
-        recommendations: board.openRecs.map((r) =>
-          noFit(toRecommendation({ ...r, recommended_by_name: board.names.get(String(r.recommended_by)) ?? null }, board.photos, board.logos))
+        rows: rows.map((r) => toListCollege(r, board.counts, board.photos, board.logos)),
+        recommendations: recs.map((r) =>
+          toRecommendation({ ...r, recommended_by_name: board.names.get(String(r.recommended_by)) ?? null }, board.photos, board.logos)
         ),
       };
     }
@@ -740,7 +746,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
         .maybeSingle();
       if (error) throw (b.decisionDate !== undefined ? resultsUnavailable(error) : null) ?? fromPostgrest(error);
       if (!data) throw notFound("That school isn't on the list");
-      return serializeOne(request, data as Row);
+      return serializeOne(request, data as unknown as Row);
     }
   );
 
@@ -792,20 +798,22 @@ export default async function applicationRoutes(app: FastifyInstance) {
 
       const { data: existing } = await request.db
         .from("student_college_recommendations")
-        .select("*")
+        .select(CLIENT_COLUMNS.student_college_recommendations)
         .eq("student_id", studentId)
         .ilike("name", name.replace(/[%_\\]/g, (c) => `\\${c}`))
         .maybeSingle();
       if (existing) {
         const { data, error } = await request.db
           .from("student_college_recommendations")
-          .update({ status: "open", fit: b.fit ?? existing.fit, why: b.why ?? existing.why })
+          // `fit` isn't client-readable (20261230100001): a new tag replaces it, none keeps the stored one.
+          .update({ status: "open", ...(b.fit ? { fit: b.fit } : {}), why: b.why ?? existing.why })
           .eq("id", existing.id)
-          .select("*")
+          .select(CLIENT_COLUMNS.student_college_recommendations)
           .single();
         if (error) throw fromPostgrest(error);
         void logChoice(request, { studentId, collegeId: b.collegeId ?? null, action: "recommended", source: "manual" });
-        return reply.code(200).send(toRecommendation(data as Row));
+        const [withFit] = await (await fitFill(request))("student_college_recommendations", [data as unknown as Row]);
+        return reply.code(200).send(toRecommendation(withFit!));
       }
 
       const { data, error } = await request.db
@@ -819,11 +827,12 @@ export default async function applicationRoutes(app: FastifyInstance) {
           suggested_by: "counselor",
           recommended_by: request.auth.userId,
         })
-        .select("*")
+        .select(CLIENT_COLUMNS.student_college_recommendations)
         .single();
       if (error) throw fromPostgrest(error);
       void logChoice(request, { studentId, collegeId: b.collegeId ?? null, action: "recommended", source: "manual" });
-      return reply.code(201).send(toRecommendation(data as Row));
+      const [withFit] = await (await fitFill(request))("student_college_recommendations", [data as unknown as Row]);
+      return reply.code(201).send(toRecommendation(withFit!));
     }
   );
 
@@ -847,10 +856,11 @@ export default async function applicationRoutes(app: FastifyInstance) {
         .from("student_college_recommendations")
         .update(update)
         .eq("id", id)
-        .select("*")
+        .select(CLIENT_COLUMNS.student_college_recommendations)
         .single();
       if (error) throw fromPostgrest(error);
-      return toRecommendation(data as Row);
+      const [withFit] = await (await fitFill(request))("student_college_recommendations", [data as unknown as Row]);
+      return toRecommendation(withFit!);
     }
   );
 
@@ -864,10 +874,12 @@ export default async function applicationRoutes(app: FastifyInstance) {
         .object({ stage: z.enum(STAGES).optional(), intendedMajor: trimmed(200).nullable().optional() })
         .strict()
         .parse(request.body ?? {});
-      const { data: rec } = await request.db.from("student_college_recommendations").select("*").eq("id", id).maybeSingle();
-      if (!rec) throw notFound();
-      const studentId = await resolveStudentId(request, String(rec.student_id), "edit");
+      const { data: read } = await request.db.from("student_college_recommendations").select(CLIENT_COLUMNS.student_college_recommendations).eq("id", id).maybeSingle();
+      if (!read) throw notFound();
+      const studentId = await resolveStudentId(request, String((read as Row).student_id), "edit");
       if (isStudent(request)) throw forbidden("Your counselor manages recommendations");
+      const [rec] = await (await fitFill(request))("student_college_recommendations", [read as unknown as Row]);
+      if (!rec) throw notFound();
 
       const row = await addToList(request, studentId, {
         collegeId: (rec.college_id as string | null) ?? null,

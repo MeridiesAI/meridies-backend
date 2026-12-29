@@ -128,9 +128,13 @@ for (const [path, label] of [["/students", "the roster"], ["/me/guardians", "a s
   const r = await call(pTok, "GET", path);
   check(`API: a parent gets 403 parent_account on ${label}`, r.status === 403 && r.body?.code === "parent_account", `${r.status} ${JSON.stringify(r.body).slice(0, 80)}`);
 }
+// student_colleges has column grants (20261230100001: `fit` isn't client-readable), so `select=*` is refused (42501)
+// before RLS is asked at all. Name granted columns and require the empty answer, so this still tests the row rules.
+const GRANTED_ONLY = { student_colleges: "id,name" };
 for (const table of ["deliverables", "essays", "student_colleges", "meetings", "guardians", "student_private_notes", "inbound_messages", "parent_invites", "colleges"]) {
-  const r = await rest(pTok, "GET", `/rest/v1/${table}?select=*&limit=5`);
-  check(`PostgREST: a parent reads no ${table} rows`, Array.isArray(r.body) ? r.body.length === 0 : r.status >= 400, `${r.status} ${JSON.stringify(r.body).slice(0, 80)}`);
+  const r = await rest(pTok, "GET", `/rest/v1/${table}?select=${GRANTED_ONLY[table] ?? "*"}&limit=5`);
+  const ok = GRANTED_ONLY[table] ? r.status === 200 && Array.isArray(r.body) && r.body.length === 0 : Array.isArray(r.body) ? r.body.length === 0 : r.status >= 400;
+  check(`PostgREST: a parent reads no ${table} rows`, ok, `${r.status} ${JSON.stringify(r.body).slice(0, 80)}`);
 }
 const profs = await rest(pTok, "GET", `/rest/v1/profiles?select=id`);
 check("PostgREST: a parent's profiles are their own row only", Array.isArray(profs.body) && profs.body.length === 1 && profs.body[0].id === pid, JSON.stringify(profs.body));

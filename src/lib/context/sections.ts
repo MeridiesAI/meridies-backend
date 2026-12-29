@@ -16,6 +16,7 @@
  * (meetings, notes, the strength profile) never is.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { HiddenFiller } from "../fitColumns.js";
 import { fromPostgrest } from "../errors.js";
 import { gpaLabel } from "../gpa.js";
 import { columns } from "./ai-allowlist.js";
@@ -34,6 +35,8 @@ export type LoaderOptions = {
   practiceReadsDocuments: boolean;
   /** Only what a counselor wrote: the profile's name and class year, the counselor's own tasks. */
   trustedOnly?: boolean;
+  /** Puts back the columns no client reads (the list's `fit`, lib/fitColumns.ts); without it they stay null. */
+  fill?: HiddenFiller;
 };
 export type LoaderResult = {
   section: Section | null;
@@ -215,10 +218,12 @@ const testScores: Loader = async (db, studentId) => {
     anyLong(rows.flatMap((t) => [t.exam, t.score, t.kind, t.taken_on, t.source])));
 };
 
-const colleges: Loader = async (db, studentId) => {
-  const rows = await many(db.from("student_colleges")
-    .select(columns("student_colleges", ["name", "round", "fit", "status"]))
+const colleges: Loader = async (db, studentId, opts) => {
+  // `fit` isn't client-readable (20261230100001): read the rest as the caller, then put it back for those rows.
+  const read = await many(db.from("student_colleges")
+    .select(columns("student_colleges", ["id", "name", "round", "status"]))
     .eq("student_id", studentId).order("sort_order").limit(40));
+  const rows = opts.fill ? await opts.fill("student_colleges", read) : read;
   return textSection("colleges", "College list", "college-list",
     rows.map((c) => compact([str(c.name), kv("round", c.round), kv("fit", c.fit), kv("status", c.status)]).join("; ")),
     anyLong(rows.flatMap((c) => [c.name, c.round, c.fit, c.status])));
