@@ -3990,9 +3990,10 @@ database (no impression or learning row), no HTTP and no model call.
   (git-ignored: it holds student first names). CSV cells go through `lib/csv.ts` (formula-safe).
 - **Blinding** (`sheet.ts`): A/B per student = low bit of sha256(salt, student key). `--seed <text>` sets the salt; without
   it a random one is made and written into the key, so `--seed <that salt>` reproduces the labels exactly.
-  **Sizes:** by default (`--sizes matched`) v1 shows as many schools per band as v2 does (its own first ones in that
-  band), because v1's 4/4/4 against v2's 4/5/4 would give the answer away; `--sizes as-shown` is exactly what the route
-  shows. Nothing else that differs between the versions (relax notes, "not verified", odds, reasons) is on the sheet.
+  **Sizes:** by default (`--sizes matched`) both lists show min(v1's count, v2's count) schools in each band (each its
+  own first ones in that band), so the two lists are always the same length band by band: v1's 4/4/4 against v2's
+  4/5/4, or a v1 short of schools in a band, would otherwise give the answer away. v2 loses its last target (4/4/4 on
+  both sides) and, where v1 is short, its tail in that band. `--sizes as-shown` is exactly what the route shows. Nothing else that differs between the versions (relax notes, "not verified", odds, reasons) is on the sheet.
 - **Private data:** the writers copy two fields per school (name, band) whatever the objects carry; the income range and
   support picks are read only inside `loadListV2` / `planV2Scoring`, as in the route, and never leave them. Tests:
   `test/unit/list-compare.test.ts` (blinding and key, leaky objects, every offline persona's income range and support

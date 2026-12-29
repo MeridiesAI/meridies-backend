@@ -12,8 +12,8 @@
  * Options:
  *   --out <dir>              where to write (default list-compare/<UTC date-time>, git-ignored)
  *   --seed <text>            the A/B salt; the same salt reproduces the same labels (default: random, written to the key)
- *   --sizes matched|as-shown matched (default): v1 shows as many schools per band as v2, so the count can't give the
- *                            answer away; as-shown: exactly what the route shows (v1 4 a band, v2 the 4/5/4 quotas)
+ *   --sizes matched|as-shown matched (default): both lists show min(v1, v2) schools per band, so the count can't give
+ *                            the answer away; as-shown: exactly what the route shows (v1 4 a band, v2 the 4/5/4 quotas)
  *   --v1-match               v1 ordered by list matching (as users see it with LIST_MATCH_ENABLED on); default plain v1
  *   --embeddings             run the in-process gte-small model for opportunity scores (default off: none on either side)
  *   --i-know-target=<host>   allow a non-local database (a PERSON's step; also COMPARE_TARGET_HOST=<host>)

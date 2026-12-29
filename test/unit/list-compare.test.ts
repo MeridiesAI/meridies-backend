@@ -105,7 +105,7 @@ test("offline personas: private answers set, none of them in any output; every p
   assert.deepEqual(blind(offlineStudents("matched"), "demo"), { sheet, key });
 });
 
-test("matched sizes: v1 shows as many schools per band as v2 (from its own top of that band); as-shown keeps 4 a band", () => {
+test("matched sizes: both lists show min(v1, v2) schools per band (each from its own top of that band); as-shown keeps 4 a band", () => {
   const v1All = lists("old", 7);
   const v2Shown = [...lists("new", 4).filter((s) => s.fit !== "target"), ...lists("new", 5).filter((s) => s.fit === "target")];
   const m = pickShown(v1All, v2Shown, "matched");
@@ -114,8 +114,17 @@ test("matched sizes: v1 shows as many schools per band as v2 (from its own top o
   const a = pickShown(v1All, v2Shown, "as-shown");
   assert.equal(a.v1.length, 12);
   assert.equal(a.v2.length, 13);
-  // In the offline run every persona's two lists are the same length per band whenever v1 has the schools.
-  for (const s of offlineStudents("matched")) for (const f of ["reach", "target", "likely"] as const) assert.ok(s.v1.filter((x) => x.fit === f).length <= s.v2.filter((x) => x.fit === f).length);
+  // v1 short in a band: v2 is cut to v1's count there too (its own first ones), so the longer list never means v2.
+  const v1Short = v1All.filter((s) => s.fit !== "target" || s.name.endsWith("1") || s.name.endsWith("2"));
+  const ms = pickShown(v1Short, v2Shown, "matched");
+  for (const f of ["reach", "target", "likely"] as const) assert.equal(ms.v1.filter((s) => s.fit === f).length, ms.v2.filter((s) => s.fit === f).length, f);
+  assert.deepEqual(ms.v2.filter((s) => s.fit === "target").map((s) => s.name), v2Shown.filter((s) => s.fit === "target").slice(0, ms.v1.filter((s) => s.fit === "target").length).map((s) => s.name));
+  // as-shown leaves v2 alone even when v1 is short.
+  assert.equal(pickShown(v1Short, v2Shown, "as-shown").v2.length, 13);
+  // In the offline run every persona's two lists are exactly the same length per band (and so in all).
+  for (const s of offlineStudents("matched")) {
+    for (const f of ["reach", "target", "likely"] as const) assert.equal(s.v1.filter((x) => x.fit === f).length, s.v2.filter((x) => x.fit === f).length, `${s.displayName} ${f}`);
+  }
 });
 
 test("rows line up by band, and the CSV and HTML are safe", () => {

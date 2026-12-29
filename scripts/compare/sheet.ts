@@ -178,14 +178,23 @@ export function answerKeyCsv(key: readonly AnswerKeyEntry[]): string {
 
 /**
  * Which schools each version shows. "as-shown": exactly what the route shows (v1 4 a band, v2 the 4/5/4 quotas).
- * "matched" (the default): v1 shows as many schools in each band as v2 does (its own first ones in that band, what a
- * bigger page would show), so a count difference doesn't give away which list is which.
+ * "matched" (the default): in each band both lists show min(v1's count, v2's count) schools, each its own first ones in
+ * that band (what a smaller page would show), so neither the band counts nor the list length give away which is which.
  */
 export function pickShown<T extends { fit: Band }>(v1All: readonly T[], v2Shown: readonly T[], sizes: RunInfo["sizes"], v1PerTier = 4): { v1: T[]; v2: T[] } {
-  const v2 = BANDS.flatMap((f) => v2Shown.filter((p) => p.fit === f));
-  const v1 = BANDS.flatMap((f) => {
-    const n = sizes === "matched" ? v2Shown.filter((p) => p.fit === f).length : v1PerTier;
-    return v1All.filter((p) => p.fit === f).slice(0, n);
-  });
+  const v1: T[] = [];
+  const v2: T[] = [];
+  for (const f of BANDS) {
+    const v2Band = v2Shown.filter((p) => p.fit === f);
+    const v1Band = v1All.filter((p) => p.fit === f);
+    if (sizes === "matched") {
+      const n = Math.min(v1Band.length, v2Band.length);
+      v1.push(...v1Band.slice(0, n));
+      v2.push(...v2Band.slice(0, n));
+    } else {
+      v1.push(...v1Band.slice(0, v1PerTier));
+      v2.push(...v2Band);
+    }
+  }
   return { v1, v2 };
 }
