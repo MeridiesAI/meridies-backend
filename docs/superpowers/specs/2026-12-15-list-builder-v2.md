@@ -75,6 +75,8 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Learning: running the job | Prints the target database host first; `--write` also needs `--i-know-target=<host>` (or `LEARN_TARGET_HOST`) naming that host, because the job auto-loads `.env` |
 | Learning: switch | Env `LIST_LEARNED_WEIGHTS=true` (off by default) and a stored row; the ±0.2 cap stays until the team raises it in `LEARNING_CONFIG` |
 | Embedding model | Keep gte-small until the personas say otherwise |
+| IPEDS Completions year and counting (2026-12-28) | C2024_A (award year 2023-24, newest published); bachelor's (AWLEVEL 5) only; `awards` = first majors, second majors kept in their own column; a school's newest year is used; codes stored without the dot (`110701`) |
+| 6-digit CIP list for the major search (2026-12-28) | NCES CIP 2020, minus deleted/moved-away codes and the same non-major families as the 4-digit list (21, 32-37, 53, 60-61, 99): 1,734 programs |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
 
 ### Build order (replaces the original order)
