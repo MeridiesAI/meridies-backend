@@ -178,6 +178,17 @@ const noteDto = (r: Row) => ({
   updatedBy: typeof r.updated_by === "string" ? r.updated_by : null,
 });
 
+/**
+ * Notes of the caller's CURRENT practice only: the firm's, else their own solo notes. RLS (crm_can_access) also shows a
+ * firm counselor their old solo notes (firm_id null) beside the firm's; without this a counselor who wrote notes solo
+ * and then joined a firm would get two rows per college (maybeSingle errors) and could edit the stale solo note.
+ */
+type NoteFilter = { eq(c: string, v: unknown): NoteFilter; is(c: string, v: null): NoteFilter };
+function inWorkspace<Q>(q: Q, ws: { firmId: string | null }, userId: string): Q {
+  const f = q as unknown as NoteFilter;
+  return (ws.firmId ? f.eq("firm_id", ws.firmId) : f.is("firm_id", null).eq("counselor_id", userId)) as unknown as Q;
+}
+
 export async function collegeListV2Routes(app: FastifyInstance) {
   const counselor = [app.authenticate, requireRole("counselor")];
 
@@ -208,7 +219,10 @@ export async function collegeListV2Routes(app: FastifyInstance) {
     const { collegeIds } = z.object({ collegeIds: z.string().max(8000).optional() }).strict().parse(request.query);
     const ids = collegeIds ? [...new Set(collegeIds.split(",").map((x) => x.trim()).filter(Boolean))] : [];
     if (ids.some((x) => !z.string().uuid().safeParse(x).success) || ids.length > 100) throw new HttpError(400, "collegeIds: up to 100 ids", "bad_request");
-    let q = request.db.from("college_counselor_notes").select(NOTE_SELECT).order("updated_at", { ascending: false }).limit(500);
+    const ws = await loadWorkspace(request);
+    let q = inWorkspace(request.db.from("college_counselor_notes").select(NOTE_SELECT), ws, request.auth.userId)
+      .order("updated_at", { ascending: false })
+      .limit(500);
     if (ids.length) q = q.in("college_id", ids);
     const { data, error } = await q;
     if (error) throw fail(error);
@@ -217,7 +231,10 @@ export async function collegeListV2Routes(app: FastifyInstance) {
 
   app.get("/:id/counselor-note", { preHandler: [...counselor, limit("colleges:note-read", 240, 60)] }, async (request) => {
     const { id } = idParam.parse(request.params);
-    const { data, error } = await request.db.from("college_counselor_notes").select(NOTE_SELECT).eq("college_id", id).maybeSingle();
+    const ws = await loadWorkspace(request);
+    const { data, error } = await inWorkspace(request.db.from("college_counselor_notes").select(NOTE_SELECT), ws, request.auth.userId)
+      .eq("college_id", id)
+      .maybeSingle();
     if (error) throw fail(error);
     return { note: data ? noteDto(data as Row) : null };
   });
@@ -226,8 +243,11 @@ export async function collegeListV2Routes(app: FastifyInstance) {
     const { id } = idParam.parse(request.params);
     const b = counselorNoteBody.parse(request.body);
     const values = { tag: b.tag, note: b.note, feature_key: b.featureKey ?? null, value: b.value ?? null };
-    // RLS shows only this practice's note, so this finds the practice's row (one per practice and college).
-    const existing = await request.db.from("college_counselor_notes").select("id").eq("college_id", id).maybeSingle();
+    // The current practice's row (one per practice and college; inWorkspace leaves out an old solo note).
+    const ws = await loadWorkspace(request);
+    const findExisting = () =>
+      inWorkspace(request.db.from("college_counselor_notes").select("id"), ws, request.auth.userId).eq("college_id", id).maybeSingle();
+    const existing = await findExisting();
     if (existing.error) throw fail(existing.error);
     const update = (noteId: string) => request.db.from("college_counselor_notes").update(values).eq("id", noteId).select(NOTE_SELECT).single();
     if (existing.data) {
@@ -235,7 +255,6 @@ export async function collegeListV2Routes(app: FastifyInstance) {
       if (error) throw fail(error);
       return { note: noteDto(data as unknown as Row) };
     }
-    const ws = await loadWorkspace(request);
     const ins = await request.db
       .from("college_counselor_notes")
       .insert({ firm_id: ws.firmId, counselor_id: request.auth.userId, college_id: id, ...values })
@@ -244,7 +263,7 @@ export async function collegeListV2Routes(app: FastifyInstance) {
     if (ins.error?.code === "23503") throw notFound("College not found");
     if (ins.error?.code === "23505") {
       // A colleague saved one a moment ago: write over it.
-      const again = await request.db.from("college_counselor_notes").select("id").eq("college_id", id).maybeSingle();
+      const again = await findExisting();
       if (again.error || !again.data) throw fail(again.error ?? ins.error);
       const { data, error } = await update(String((again.data as Row).id));
       if (error) throw fail(error);
@@ -256,7 +275,8 @@ export async function collegeListV2Routes(app: FastifyInstance) {
 
   app.delete("/:id/counselor-note", { preHandler: [...counselor, limit("colleges:note-write", 60, 60)] }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
-    const { error } = await request.db.from("college_counselor_notes").delete().eq("college_id", id);
+    const ws = await loadWorkspace(request);
+    const { error } = await inWorkspace(request.db.from("college_counselor_notes").delete(), ws, request.auth.userId).eq("college_id", id);
     if (error) throw fail(error);
     return reply.code(204).send();
   });

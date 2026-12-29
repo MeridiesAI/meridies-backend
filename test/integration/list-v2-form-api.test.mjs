@@ -113,4 +113,38 @@ const sLab = await call(S.token, "PUT", "/colleges/list-builder/settings", { stu
 check("a student can't use the switch", sLab.status === 403, `${sLab.status}`);
 await call(P.token, "PUT", "/colleges/list-builder/settings", { studentsSeeLabels: false });
 
+// ---- Solo -> firm: a counselor's old solo note stays theirs and never mixes into the firm's (review of #281) ----
+{
+  const Q = await user("lf-solo-then-firm");
+  const QO = await user("lf-new-firm-owner");
+  const soloPut = await call(Q.token, "PUT", NOTE, { tag: "weak_program", note: "Written while solo.", featureKey: "pct_need_met", value: 0.2 });
+  check("a solo counselor writes a note", soloPut.status === 200 && soloPut.body.note?.tag === "weak_program", `${soloPut.status}`);
+  await firmWith(QO, [Q]);
+  const g = await call(Q.token, "GET", NOTE);
+  check("after joining a firm, the firm's note (none yet) is read, not a 500 on two rows", g.status === 200 && g.body.note === null, `${g.status} ${JSON.stringify(g.body)}`);
+  const firmPut = await call(Q.token, "PUT", NOTE, { tag: "great_aid", note: "Written in the firm." });
+  check("a save writes a new firm note, not over the old solo one", firmPut.status === 200 && firmPut.body.note?.id !== soloPut.body.note?.id && firmPut.body.note?.tag === "great_aid", `${firmPut.status}`);
+  check("...the solo note is untouched", (await sql(`select tag from public.college_counselor_notes where id = '${soloPut.body.note?.id}'`)) === "weak_program");
+  const list = await call(Q.token, "GET", `/colleges/counselor-notes?collegeIds=${college}`);
+  check("the list shows the firm's note only", list.status === 200 && list.body.notes.length === 1 && list.body.notes[0].id === firmPut.body.note?.id, JSON.stringify(list.body));
+  const ownerSees = await call(QO.token, "GET", NOTE);
+  check("the firm owner sees the firm's note", ownerSees.body.note?.id === firmPut.body.note?.id, JSON.stringify(ownerSees.body));
+  const del = await call(Q.token, "DELETE", NOTE);
+  check("a delete removes the firm's note only", del.status === 204 && (await sql(`select count(*) from public.college_counselor_notes where college_id = '${college}' and counselor_id = '${Q.id}'`)) === "1", `${del.status}`);
+  await sql(`delete from public.college_counselor_notes where counselor_id in ('${Q.id}', '${QO.id}')`);
+}
+
+// ---- The kill switch: v2 flag on, LIST_MATCH_ENABLED off (CI's persona API): a student's board keeps the tag ----
+if (process.env.LIST_MATCH_ENABLED !== "true") {
+  const K = await user("lf-killswitch");
+  const KS = await studentOf(K, "lf-killswitch-student");
+  await sql(`update public.profiles set list_match_v2 = true where id = '${K.id}'`);
+  const added = await call(K.token, "POST", "/application/college-list", { studentId: KS.id, collegeId: college, fit: "reach" });
+  const sb = await call(KS.token, "GET", "/application/college-list");
+  check("with LIST_MATCH_ENABLED off a flagged counselor's student still sees fit (v1 unchanged)", added.status === 201 && sb.status === 200 && sb.body.rows?.[0]?.fit === "reach", `${added.status} ${JSON.stringify(sb.body.rows?.map((r) => r.fit))}`);
+  const lb = await call(KS.token, "POST", "/colleges/list-builder", { studentId: KS.id, criteria: { majors: [], sizes: [], settings: [], testOptional: null, miles: 3000, origin: null, aid: "No preference", diversity: "No preference" } });
+  check("...and their list-builder answer has no version or labelsHidden", lb.status !== 200 || (lb.body.version === undefined && !("labelsHidden" in lb.body)), `${lb.status}`);
+  await sql(`update public.profiles set list_match_v2 = false where id = '${K.id}'`);
+}
+
 await sql(`delete from public.college_counselor_notes where college_id = '${college}' and counselor_id in ('${P.id}', '${P2.id}', '${X.id}')`);

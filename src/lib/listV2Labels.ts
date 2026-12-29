@@ -9,10 +9,18 @@
  *                                       band, no `fit`, no `oddsLabel`, so neither the grouping nor the order tells
  *                                       the band
  *
- * Enforced on v2 answers only (v1 users see no change).
+ *   studentHidesFit(svc, role, id)      THE one decision for every API answer a student gets with list rows (the
+ *                                       board, add, update, list-builder add): role student AND LIST_MATCH_ENABLED AND
+ *                                       the counselor has v2 AND the counselor's switch is off. Counselors: false,
+ *                                       with no read at all.
+ *
+ * Enforced on v2 answers only (v1 users see no change). This is API-level hiding: a student who reads
+ * student_colleges.fit straight through PostgREST (their own rows under RLS) still sees the stored tag. See the spec's
+ * decision table ("Labels switch").
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { listMatchEnabled, listMatchV2For } from "./listMatchLoad.js";
 
 type Row = Record<string, unknown>;
 type Log = { warn(obj: unknown, msg?: string): void };
@@ -35,6 +43,13 @@ export async function studentsSeeLabels(svc: Pick<SupabaseClient, "from"> | null
     log.warn({ code: codeOf(err) }, "List builder v2: the students-see-labels switch couldn't be read; labels hidden");
     return false;
   }
+}
+
+/** Hide Reach / Target / Safety from this caller? Only a v2 student whose counselor keeps labels hidden. */
+export async function studentHidesFit(svc: Pick<SupabaseClient, "from"> | null, role: string | null | undefined, studentId: string, log: Log): Promise<boolean> {
+  if (role !== "student" || !listMatchEnabled()) return false;
+  if (!(await listMatchV2For(svc, studentId, log))) return false;
+  return !(await studentsSeeLabels(svc, studentId, log));
 }
 
 type Tier<S> = { fit: string; heading: string; total: number; schools: S[] };

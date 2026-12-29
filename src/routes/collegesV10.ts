@@ -50,7 +50,7 @@ import { logChoices, logImpressions } from "../lib/listLearning.js";
 import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainProgram, type MatchScore } from "../lib/listMatch.js";
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
-import { hideLabels, studentsSeeLabels } from "../lib/listV2Labels.js";
+import { hideLabels, studentHidesFit, studentsSeeLabels } from "../lib/listV2Labels.js";
 import { loadListV2 } from "../lib/listV2Load.js";
 import { planV2Scoring } from "../lib/listV2Plan.js";
 import { reasonMentionsSensitive } from "../lib/listPrivacy.js";
@@ -1688,11 +1688,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
         : { data: [] as Row[] };
       const stored = new Map(((data ?? []) as Row[]).map((r) => [String(r.id), r]));
       // v2: the student sees the Reach / Target / Safety tag only when their counselor lets students see labels.
-      const hideFit =
-        added.length > 0 &&
-        listMatchEnabled() &&
-        (await listMatchV2For(serviceClient(), studentId, request.log)) &&
-        !(await studentsSeeLabels(serviceClient(), studentId, request.log));
+      const hideFit = added.length > 0 && (await studentHidesFit(serviceClient(), request.profile.role, studentId, request.log));
       return {
         added: added.map((a) => ({
           id: a.rowId,

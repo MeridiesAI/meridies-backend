@@ -3899,8 +3899,17 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   03 a broad major finds no programs and its schools are "not verified" on Majors).
 - **The labels switch** (`lib/listV2Labels.ts`): read from the student's primary counselor (service role, after the
   route's own check; false on any error). Hidden: `POST /colleges/list-builder` answers one tier `{ fit: null, heading:
-  "Your list" }` best match first and `labelsHidden: true`; `/list-builder/add` and `GET /application/college-list`
-  null `fit` for the student.
+  "Your list" }` best match first and `labelsHidden: true`; `/list-builder/add`, `GET /application/college-list` and
+  every list-row answer (`serializeOne`: add, update, accept) null `fit` for the student. **One decision:**
+  `studentHidesFit(svc, role, studentId)` (role student AND `LIST_MATCH_ENABLED` AND the counselor's v2 flag AND the
+  switch off); `fitMask(request)` in `routes/application.ts`. A new route that returns a student's list rows must use it.
+  API-level only: PostgREST reads of `student_colleges.fit` still show it (spec decision table).
+  Test: `test/integration/list-v2-labels.test.mjs`, which runs only with `LIST_V2_SUITE=1` against an API started with
+  `LIST_MATCH_ENABLED=true` (CI: its own step, a third API on :4102).
+- **Counselor notes are scoped to the caller's current workspace** (`inWorkspace` in `routes/listForm.ts`,
+  `noteWorkspace` in `lib/listV2Load.ts`): `firm_id = ws.firmId`, else `firm_id is null and counselor_id = self`. RLS
+  (`crm_can_access`) also shows a firm counselor their old solo notes; without the filter, `.maybeSingle()` errored on
+  two rows and list runs mixed the solo value in. A student's own run reads no notes (no workspace).
 - **Form -> list** (`lib/listV2Load.ts`, `applyFormDealbreakers` in `lib/listV2.ts`): form dealbreakers fill only what the
   request leaves open; Location joins Region; **Budget** (net price at the student's range, home state for public
   schools) is relaxed last. `V2Load.criteria` is the effective criteria (passed to `buildListV2` and learning).

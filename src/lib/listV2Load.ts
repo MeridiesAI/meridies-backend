@@ -17,7 +17,8 @@
  *   attributes    every 17-parameter feature key (lib/listV2Params.ts PARAM_FEATURE_KEYS) plus every core feature key
  *                 (the card path's), from college_feature_values in one list_v2_feature_rows call (20261229600002;
  *                 plain selects before it), with the practice's counselor notes (college_counselor_notes, as the
- *                 caller: RLS shows only the caller's practice, so a student's own run sees none) through lib/featurePrecedence.ts pickFeature;
+ *                 caller, scoped to the caller's current workspace: the firm's notes, else the solo counselor's; a
+ *                 student's own run reads none) through lib/featurePrecedence.ts pickFeature;
  *                 before that table exists, the core features as v1 reads them
  *   the rest      v1's loader (lib/listMatchLoad.ts loadListMatchRun) WITHOUT its feature read: card weights and the
  *                 opportunity scores, the top 3 by cosine x category weight (the spec), with the form's free text in
@@ -137,6 +138,20 @@ async function readV2FeatureRows(db: Db, ids: string[], keys: readonly string[])
   return rows;
 }
 
+/** The caller's practice workspace (crm_my_workspace), or null for a non-counselor or on any error (then no notes). */
+async function noteWorkspace(db: Db, log: Log): Promise<{ firmId: string | null } | null> {
+  try {
+    const { data, error } = await db.rpc("crm_my_workspace");
+    if (error) throw error;
+    const row = (Array.isArray(data) ? data[0] : data) as Row | null | undefined;
+    if (!row) return null;
+    return { firmId: typeof row.firm_id === "string" ? row.firm_id : null };
+  } catch (err) {
+    log.warn({ part: "crm_my_workspace", code: codeOf(err) }, "List builder v2: a read failed; that part is unknown");
+    return null;
+  }
+}
+
 /**
  * Every attribute value for these colleges: per (college, key) the winner among its sources and this practice's newest
  * counselor note value (lib/featurePrecedence.ts). Before college_feature_values exists, the core features as v1 reads
@@ -161,18 +176,19 @@ async function readAttributes(db: Db, log: Log, ids: string[]): Promise<Map<stri
     }
     return out;
   }
-  // The caller's practice's notes that carry a value (RLS: no other practice, no student, no parent).
+  // The caller's CURRENT practice's notes that carry a value. RLS already hides other practices, students and parents,
+  // but a firm counselor still sees their own old solo notes (firm_id null) beside the firm's; only the current
+  // workspace counts (crm_my_workspace: the firm, else solo). No workspace (a student's own run): no notes.
   const notes = new Map<string, { value: number; at: string }>();
-  const noteRows = await Promise.all(
-    chunks(ids, STATS_CHUNK).map((part) =>
-      soft(
-        log,
-        "college_counselor_notes",
-        db.from("college_counselor_notes").select("college_id, feature_key, value, updated_at").in("college_id", part).not("feature_key", "is", null),
-        []
+  const ws = await noteWorkspace(db, log);
+  const noteRows = ws
+    ? await Promise.all(
+        chunks(ids, STATS_CHUNK).map((part) => {
+          const q = db.from("college_counselor_notes").select("college_id, feature_key, value, updated_at").in("college_id", part).not("feature_key", "is", null);
+          return soft(log, "college_counselor_notes", ws.firmId ? q.eq("firm_id", ws.firmId) : q.is("firm_id", null), []);
+        })
       )
-    )
-  );
+    : [];
   for (const part of noteRows) {
     for (const r of (Array.isArray(part) ? part : []) as Row[]) {
       const value = num(r.value);

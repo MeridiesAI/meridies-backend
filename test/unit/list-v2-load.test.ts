@@ -19,6 +19,7 @@ function fakeDb(answer: (q: Query) => Answer, rpc: (name: string, args: Record<s
       eq: (c: string, v: unknown) => (q.filters.push(["eq", c, v]), b),
       in: (c: string, v: unknown) => (q.filters.push(["in", c, v]), b),
       not: (c: string, op: string, v: unknown) => (q.filters.push(["not", c, [op, v]]), b),
+      is: (c: string, v: unknown) => (q.filters.push(["is", c, v]), b),
       order: () => b,
       limit: () => b,
       maybeSingle: () => Promise.resolve(answer(q)),
@@ -72,7 +73,9 @@ const asRpc = (rows: FeatureRowIn[]) =>
     r: rows.filter((r) => r.college_id === c).map((r) => [r.feature_key, r.source_type, r.source_year, r.value, r.extracted_at]),
   }));
 
-function world(opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[]; featureRows?: FeatureRowIn[]; noFeatureRpc?: boolean } = {}) {
+function world(
+  opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[]; featureRows?: FeatureRowIn[]; noFeatureRpc?: boolean; workspace?: Record<string, unknown>[] } = {}
+) {
   const featureRows = opts.featureRows ?? FEATURE_ROWS;
   return fakeDb(
     (q) => {
@@ -102,6 +105,7 @@ function world(opts: { answers?: unknown; support?: unknown; notes?: Record<stri
     (name) => {
       if (name === "list_v2_feature_rows")
         return opts.noFeatureRpc ? { data: null, error: { code: "PGRST202" } } : { data: asRpc(featureRows), error: null };
+      if (name === "crm_my_workspace") return { data: opts.workspace ?? [{ firm_id: null, is_admin: true }], error: null };
       if (name === "list_v2_programs")
         return { data: [{ college_id: A, total_awards: 500, programs: [{ cip: "1409", awards: 40, earnings: 90000 }], families: ["14", "52", "x"] }, { college_id: B, total_awards: 300, programs: [] }], error: null };
       return { data: [], error: null };
@@ -191,6 +195,24 @@ test("a counselor note's value sits between official data and scrapes; the newes
   assert.equal(load.schools.get(A)!.features?.greek_life, 0.3, "the newest note beats the scrape");
   assert.equal(load.schools.get(A)!.features?.residential, 0.9, "official beats the note");
   assert.equal(load.schools.get(B)!.features?.honors_program, 0.7, "a note alone counts; an out-of-range value is ignored");
+});
+
+test("counselor notes: only the caller's current workspace (firm, else solo); a student's own run reads none", async () => {
+  const FIRM = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const notesQuery = (db: ReturnType<typeof fakeDb>) => db.seen.filter((q) => q.table === "college_counselor_notes");
+
+  const solo = world();
+  await loadListV2(deps(solo), STUDENT, criteria(), [listSchool(A)]);
+  assert.deepEqual(notesQuery(solo)[0]!.filters.find((f) => f[1] === "firm_id"), ["is", "firm_id", null], "solo: firm_id null only");
+
+  const firm = world({ workspace: [{ firm_id: FIRM, is_admin: false }] });
+  await loadListV2(deps(firm), STUDENT, criteria(), [listSchool(A)]);
+  assert.deepEqual(notesQuery(firm)[0]!.filters.find((f) => f[1] === "firm_id"), ["eq", "firm_id", FIRM], "firm: the firm's notes, not old solo ones");
+
+  const student = world({ workspace: [], notes: [{ college_id: A, feature_key: "greek_life", value: 0.3, updated_at: "2026-12-05T00:00:00Z" }] });
+  const load = await loadListV2(deps(student), STUDENT, criteria(), [listSchool(A)]);
+  assert.equal(notesQuery(student).length, 0, "no workspace: the notes table isn't read");
+  assert.equal(load.schools.get(A)!.features?.greek_life, 0.6, "the scrape stands");
 });
 
 test("a form: preferences made here, the form's majors when the request has none, its free text in the interest paragraph", async () => {

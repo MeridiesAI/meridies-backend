@@ -306,8 +306,9 @@ const REVIEWED = [
   // only the OLD address the trigger recorded, which the card held a moment before. Acts for no counselor: no approval
   // check needed (the edit that queued it already passed the gate, or was a direct edit through it). It is handed the
   // service client by routes/pipeline.ts and routes/communication.ts, so it isn't listed itself.
-  // routes/application.ts: GET /college-list, a student's own call only (role student, request.auth.userId), after the
-  // route's own read of their board. lib/listMatchLoad.ts listMatchV2For + lib/listV2Labels.ts studentsSeeLabels read the
+  // routes/application.ts: fitMask (GET /college-list and every serializeOne answer: add, update, accept), a student's own
+  // call only (role student, request.auth.userId; counselors return before any read), after the route's own access
+  // check. lib/listV2Labels.ts studentHidesFit -> listMatchLoad.ts listMatchV2For + studentsSeeLabels read the
   // student's counselor's two profile flags (list_match_v2, list_labels_for_students) to decide whether to hide the
   // Reach / Target / Safety tag. Reads two booleans, writes nothing; listMatchV2For checks the counselor is approved.
   "routes/application.ts",
