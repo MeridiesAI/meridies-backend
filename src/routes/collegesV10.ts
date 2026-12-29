@@ -1693,13 +1693,15 @@ export default async function collegeV10Routes(app: FastifyInstance) {
             listMatchEnabled() ? listMatchV2For(serviceClient(), studentId, request.log) : Promise.resolve(false),
           ]);
           const bySchool = new Map(schools.map((sc) => [sc.collegeId, sc]));
-          // v2: the same reviewed CDS odds the v2 list used (loadListV2), so the tag matches the band shown. v1: none.
+          // v2: v2's odds and bands over the same reviewed CDS odds the v2 list used (loadListV2), so the tag matches
+          // the band shown. v1: v1's rules, no overrides.
           const oddsOverrides = v2 ? await loadCdsOddsOverrides(request.db, request.log, ids) : undefined;
           await stampFits(serviceClient(), {
             studentId,
             numbers,
             rows: added.map((a) => ({ rowId: a.rowId, school: bySchool.get(a.collegeId) ?? null })),
             log: request.log,
+            v2,
             ...(oddsOverrides ? { oddsOverrides } : {}),
           });
         } catch (err) {

@@ -12,13 +12,17 @@
  * "your odds given your scores", and it can differ from the tier the Builder showed for a test-optional run.
  *
  * List builder v2 (the student's counselor has list_match_v2, lib/listMatchLoad.ts listMatchV2For): the caller passes
- * the reviewed CDS odds overrides (lib/listV2Load.ts loadCdsOddsOverrides), applied exactly as the v2 list applies them
- * (lib/cds/cdsOdds.ts applyCdsOdds), so the tag matches the band the list showed. v1: no overrides, unchanged.
+ * `v2: true` and the reviewed CDS odds overrides (lib/listV2Load.ts loadCdsOddsOverrides). The tag is then worked out
+ * exactly as the v2 list bands a school (lib/listV2.ts buildListV2): the CDS overrides applied
+ * (lib/cds/cdsOdds.ts applyCdsOdds), then v2's odds and bands (lib/listV2Odds.ts oddsV2 + fitV2: odds ratio capped at
+ * 90, under 25% admitted is a reach). So the tag matches the band the list showed, with scores (a test-optional v2 run
+ * can still differ, as in v1). v1 (no `v2` flag): v1's rules, overrides ignored, unchanged.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fitFor, studentOdds, type Fit, type ListSchool, type StudentNumbers } from "./collegesV10.js";
 import { applyCdsOdds, type SchoolOddsOverrides } from "./cds/cdsOdds.js";
+import { fitV2, oddsV2 } from "./listV2Odds.js";
 
 /** Reach / Target / Safety by catalog college id, one answer per school. */
 export function fitsForSchools(numbers: StudentNumbers, schools: ListSchool[]): Map<string, Fit> {
@@ -46,7 +50,9 @@ export async function stampFits(
     numbers: StudentNumbers;
     rows: { rowId: string; school: ListSchool | null }[];
     log: Log;
-    /** v2 only: the reviewed CDS odds overrides the v2 list used. Absent or empty (v1) = the official numbers. */
+    /** The student's lists use list builder v2: tag with v2's odds and bands, as the v2 list does. Absent = v1. */
+    v2?: boolean;
+    /** v2 only (ignored without `v2`): the reviewed CDS odds overrides the v2 list used. Absent or empty = official. */
     oddsOverrides?: ReadonlyMap<string, SchoolOddsOverrides>;
   }
 ): Promise<number> {
@@ -54,8 +60,13 @@ export async function stampFits(
   let stamped = 0;
   for (const { rowId, school: listed } of opts.rows) {
     if (!listed) continue;
-    const school = opts.oddsOverrides?.size ? applyCdsOdds([listed], opts.oddsOverrides)[0]! : listed;
-    const fit = fitFor(school, studentOdds(opts.numbers, school, true));
+    let fit: Fit;
+    if (opts.v2) {
+      const school = opts.oddsOverrides?.size ? applyCdsOdds([listed], opts.oddsOverrides)[0]! : listed;
+      fit = fitV2(school, oddsV2(opts.numbers, school, true)).fit;
+    } else {
+      fit = fitFor(listed, studentOdds(opts.numbers, listed, true));
+    }
     try {
       const { error } = await svc
         .from("student_colleges")

@@ -4120,8 +4120,13 @@ spec's intent ("official > scraped" for everyone); **confirmed by Elvin 2026-12-
   `test/integration/college-cds.test.mjs`.
 - **"Add to my list" tag** (2026-12-29, decided by Elvin): for a v2 student, `POST /colleges/list-builder/add` reads
   the same overrides (`loadCdsOddsOverrides` in `lib/listV2Load.ts`, shared with `loadListV2`, on the student's own
-  client) and hands them to `stampFits` (`lib/studentListFit.ts`), which applies them with `applyCdsOdds` before
-  `fitFor`, so the stored tag matches the band the v2 list showed. v1 students: no read, no overrides, unchanged.
+  client) and hands them, with `v2: true`, to `stampFits` (`lib/studentListFit.ts`), which applies them with
+  `applyCdsOdds` and then bands the school with v2's own `oddsV2` + `fitV2` (`lib/listV2Odds.ts`, exactly what
+  `buildListV2` does, with scores), so the stored tag matches the band the v2 list showed. v1's `studentOdds` +
+  `fitFor` would split from the list even with no CDS row (v2: odds ratio capped at 90, reach under 25% admitted; v1:
+  reach under 15%), so never use them for a v2 student (using v2's rules: proposed by builder 2026-12-29, awaiting
+  Elvin). Without `v2` the overrides are ignored. v1 students: no read, no overrides, v1's rules, unchanged.
+  Tests compare the tag with `buildListV2`'s own band (`test/unit/student-list-fit.test.ts`).
   The evals mirror the route's `applyCdsOdds` step (`evals/list/pipeline.ts`, fixture `cds`, check `cds-odds`).
 
 ## List builder v2: crawl v2 (phase 5; `20261229830001`)
@@ -4257,7 +4262,7 @@ Elvin accepted these on 2026-12-29; spec decision-table rows "Learned weights on
 CDS odds", "Evals and CDS odds", "`listMatchV2` on `GET /auth/me`". **v1 users see no change.**
 - **Form runs ignore card-learned weights** (`lib/listV2Plan.ts` planV2Scoring): see the 17-parameters and learning
   sections above.
-- **The "Add to my list" tag uses the v2 CDS odds** for v2 students: see the Common Data Set section above.
+- **The "Add to my list" tag uses v2's odds, bands and CDS odds** for v2 students: see the Common Data Set section above.
 - **`listMatchV2` on `GET /auth/me`** (`lib/listMatchLoad.ts` listMatchV2ForUser, service client): true only when
   `LIST_MATCH_ENABLED` is on AND the relevant counselor has `list_match_v2` AND is approved. A student reads their own
   (primary, `profiles.counselor_id`) counselor's switch, exactly what their lists use (`listMatchV2For`); a counselor
