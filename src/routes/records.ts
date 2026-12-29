@@ -190,7 +190,7 @@ export default async function recordRoutes(app: FastifyInstance) {
     // says null, never a made-up tag.
     path: "student-colleges", table: "student_colleges", body: collegeBody,
     toDto: (r) => (r[FIT_HIDDEN] ? { ...toCollege(r), fit: null } : toCollege(r)),
-    // `fit` isn't client-readable (20261229850001, lib/fitColumns.ts): read the rest, put it back from the service
+    // `fit` isn't client-readable (20261230100001, lib/fitColumns.ts): read the rest, put it back from the service
     // role for the rows the caller's own client returned, null for a v2 student whose labels are hidden.
     columns: CLIENT_COLUMNS.student_colleges,
     withRows: async (request, studentId, rows) => {

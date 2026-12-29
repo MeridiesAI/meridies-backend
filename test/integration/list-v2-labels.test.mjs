@@ -5,7 +5,7 @@
 //
 // Checked: a v2 student with the switch off gets one unlabelled tier and `fit` null on every list answer (the board,
 // add, update); the switch on gives three bands and the stored fit; the counselor always sees bands and fit; a v1
-// student's answers are unchanged (no version, no labelsHidden, fit shown). Since 20261229850001 also: the hidden
+// student's answers are unchanged (no version, no labelsHidden, fit shown). Since 20261230100001 also: the hidden
 // student's recommendations, own record, older /student-colleges list and data export, and PostgREST with their own
 // login (list-fit-db.test.mjs checks the grants for everyone).
 import { call, check, rest, sql, user } from "./harness.mjs";
@@ -90,7 +90,7 @@ check("...and a v1 counselor does the same", add1.status === 201 && add1.body.fi
   check("...and their board keeps the tag", sb.status === 200 && sb.body.rows[0]?.fit === "reach", JSON.stringify(sb.body.rows?.map((r) => r.fit)));
 }
 
-// ---- The other paths a student reads list rows on, and the database (20261229850001, lib/fitColumns.ts) ----
+// ---- The other paths a student reads list rows on, and the database (20261230100001, lib/fitColumns.ts) ----
 // Switch off again (the block above turned it back off). Every answer is null for the hidden student, the counselor
 // keeps the tag, and the student's own login can't read the band straight from PostgREST either.
 {
@@ -122,6 +122,24 @@ check("...and a v1 counselor does the same", add1.status === 201 && add1.body.fi
   check("...while the other columns of their row still read", cols.status === 200 && cols.body.length === 1, `${cols.status}`);
   const s1 = await call(S1.token, "GET", "/student-colleges");
   check("a v1 student's /student-colleges keeps the tag", s1.status === 200 && (s1.body ?? []).some((r) => r.fit === "reach"), `${s1.status}`);
+}
+
+// ---- "Add to my list" from the list builder: tagged by the server, shown only when labels are ----
+{
+  const idOf = (slug) => sql(`select id from public.colleges where slug = '${slug}'`);
+  const caltech = await idOf("caltech"); // 2.7% admitted: a reach for anyone, by v1's rules and v2's
+  const ithaca = await idOf("ithaca-college"); // 80% admitted, no scores on file: a safety
+  const addAs = (u, collegeId) => call(u.token, "POST", "/colleges/list-builder/add", { collegeIds: [collegeId] });
+  const stored = (u, collegeId) => sql(`select fit from public.student_colleges where student_id = '${u.id}' and college_id = '${collegeId}'`);
+  const hidden = await addAs(S, caltech);
+  check("hidden: adding from the list builder answers with the school and fit null", hidden.status === 200 && hidden.body.added?.length === 1 && hidden.body.added[0].fit === null && Boolean(hidden.body.added[0].name), `${hidden.status} ${JSON.stringify(hidden.body).slice(0, 200)}`);
+  check("...while the tag is stored for the counselor", (await stored(S, caltech)) === "reach");
+  await call(C.token, "PUT", "/colleges/list-builder/settings", { studentsSeeLabels: true });
+  const shown = await addAs(S, ithaca);
+  check("switch on: the add answers with the stored tag", shown.status === 200 && shown.body.added?.[0]?.fit === "likely" && (await stored(S, ithaca)) === "likely", `${shown.status} ${JSON.stringify(shown.body).slice(0, 200)}`);
+  await call(C.token, "PUT", "/colleges/list-builder/settings", { studentsSeeLabels: false });
+  const v1 = await addAs(S1, caltech);
+  check("a v1 student's add keeps its tag", v1.status === 200 && v1.body.added?.[0]?.fit === "reach", `${v1.status} ${JSON.stringify(v1.body).slice(0, 200)}`);
 }
 
 await sql(`update public.profiles set list_match_v2 = false where id = '${C.id}'`);

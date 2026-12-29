@@ -53,6 +53,6 @@ grant select (
 ) on public.student_college_fit to authenticated;
 
 comment on column public.student_colleges.fit is
-  'Reach / Target / Safety. No client reads it (20261229850001): the API serves it, null for a v2 student whose counselor keeps labels hidden (lib/fitColumns.ts).';
+  'Reach / Target / Safety. No client reads it (20261230100001): the API serves it, null for a v2 student whose counselor keeps labels hidden (lib/fitColumns.ts).';
 comment on column public.student_college_recommendations.fit is
-  'Reach / Target / Safety. No client reads it (20261229850001); the API serves it (lib/fitColumns.ts).';
+  'Reach / Target / Safety. No client reads it (20261230100001); the API serves it (lib/fitColumns.ts).';

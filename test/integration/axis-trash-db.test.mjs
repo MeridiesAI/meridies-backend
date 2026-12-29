@@ -274,7 +274,7 @@ for (const [label, insert, path] of [
 {
   const a = await sql(`insert into public.student_colleges (student_id, name, status) values ('${s.id}', 'First choice ${Date.now()}', 'enrolled') returning id`).then((o) => o.split("\n")[0]);
   const action = randomUUID();
-  // `select=id`: the deleted row comes back with the columns a client may read (no `fit`, 20261229850001).
+  // `select=id`: the deleted row comes back with the columns a client may read (no `fit`, 20261230100001).
   await del(c.token, `student_colleges?id=eq.${a}&select=id`, action);
   const b = await sql(`insert into public.student_colleges (student_id, name, status) values ('${s.id}', 'Second choice ${Date.now()}', 'enrolled') returning id`).then((o) => o.split("\n")[0]);
   const back = await restore(c.token, action);

@@ -1,4 +1,4 @@
-// Reach / Target / Safety is served by the API only (20261229850001, lib/fitColumns.ts; spec decision table "Labels
+// Reach / Target / Safety is served by the API only (20261230100001, lib/fitColumns.ts; spec decision table "Labels
 // switch, database"). Straight through PostgREST no client (student, counselor) can read a band column on the four
 // list tables, while every other column still reads, and the API (persona API, LIST_MATCH_ENABLED off: everyone is
 // v1 here) still shows the stored tag to the counselor and to the student on every path that showed it before: the

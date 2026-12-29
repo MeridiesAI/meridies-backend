@@ -107,7 +107,7 @@ async function studentBrief(request: FastifyRequest, studentId: string): Promise
     db.from("student_academics").select("gpa_unweighted, gpa_weighted, gpa_scale, sat_superscore, act_composite, rigor_count, strength_areas, strength_subjects").eq("student_id", studentId).maybeSingle(),
     db.from("activities").select("organization, name, position, category, hours_per_week, description").eq("student_id", studentId).order("sort_order").limit(30),
     db.from("awards").select("name, level, recognition_levels").eq("student_id", studentId).order("sort_order").limit(30),
-    // `fit` isn't client-readable (20261229850001): put back below for these rows (null for a v2 student whose labels
+    // `fit` isn't client-readable (20261230100001): put back below for these rows (null for a v2 student whose labels
     // are hidden, so a student's own AI tool can't name the band either).
     db.from("student_colleges").select("id, name, round, status").eq("student_id", studentId).order("sort_order").limit(60),
   ]);
@@ -361,7 +361,7 @@ export default async function applicationAiRoutes(app: FastifyInstance) {
       if (rows.length === 0) return { recommendations: [] };
       const { data, error } = await request.db.from("student_college_recommendations").insert(rows).select(CLIENT_COLUMNS.student_college_recommendations);
       if (error) throw fromPostgrest(error);
-      // `fit` isn't client-readable (20261229850001): the tags just written, read back by these rows' ids.
+      // `fit` isn't client-readable (20261230100001): the tags just written, read back by these rows' ids.
       const fill = await hiddenFiller(serviceClient(), request.profile.role, studentId, request.log);
       const saved = await fill("student_college_recommendations", (data ?? []) as unknown as Row[]);
       return { recommendations: saved.map((r) => toRecommendation(r)) };

@@ -353,7 +353,7 @@ async function serializeOne(request: FastifyRequest, row: Row) {
 }
 
 /**
- * The `fit` of list rows and recommendations, which no client reads from the database (20261229850001,
+ * The `fit` of list rows and recommendations, which no client reads from the database (20261230100001,
  * lib/fitColumns.ts): put back with the service role on rows the caller's own client just returned. List builder v2:
  * a student of a v2 counselor gets it only when that counselor lets students see labels (default hidden;
  * lib/listV2Labels.ts studentHidesFit), otherwise null. Everyone else, v1 included, gets the stored tag. Used by every
@@ -805,7 +805,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
       if (existing) {
         const { data, error } = await request.db
           .from("student_college_recommendations")
-          // `fit` isn't client-readable (20261229850001): a new tag replaces it, none keeps the stored one.
+          // `fit` isn't client-readable (20261230100001): a new tag replaces it, none keeps the stored one.
           .update({ status: "open", ...(b.fit ? { fit: b.fit } : {}), why: b.why ?? existing.why })
           .eq("id", existing.id)
           .select(CLIENT_COLUMNS.student_college_recommendations)
