@@ -68,6 +68,17 @@ export const SCORING_VERSION_V2_FORM = "v2-form-2026-12";
 export const SCORING_VERSION_V2_PRIVATE = `${SCORING_VERSION_V2}+private`;
 export const SCORING_VERSION_V2_FORM_PRIVATE = `${SCORING_VERSION_V2_FORM}+private`;
 
+/**
+ * The version an impression row logs: the path's base (card sort "v2-cards-…", or form "v2-form-…"), then "+learned"
+ * when stored learned weights (lib/listLearnedWeights.ts) changed any of the student's weights, then "+private" when a
+ * private answer shaped the list (the student's own income range priced the schools, or, on the form path, the support
+ * services picked count). "+private" is always last, so isLearnableScoringVersion keeps refusing it.
+ */
+export function scoringVersionV2(o: { path?: "cards" | "form"; learned: boolean; privateIncome: boolean; privateSupport?: boolean }): string {
+  const base = o.path === "form" ? SCORING_VERSION_V2_FORM : SCORING_VERSION_V2;
+  return `${base}${o.learned ? "+learned" : ""}${o.privateIncome || o.privateSupport ? "+private" : ""}`;
+}
+
 /** Whether learning may use an impression row of this scoring version: never one priced by a private income range. */
 export const isLearnableScoringVersion = (version: string | null | undefined): boolean => !!version && !version.endsWith("+private");
 

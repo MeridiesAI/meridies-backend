@@ -29,6 +29,7 @@ import {
   opportunityRaw,
   opportunityRawWeighted,
   parseVector,
+  statedFeatures,
   studentWeights,
   vectorText,
   type CardRating,
@@ -359,7 +360,13 @@ export async function loadListMatch(deps: MatchLoadDeps, studentId: string, coll
  * One run's match data plus what produced it, for the learning log (lib/listLearning.ts `ImpressionRun.scoring`): the
  * student's weights, and each candidate's known feature values. Null when nothing could be read. Never throws.
  */
-export type MatchRun = { inputs: Map<string, MatchInput>; weights: FeatureWeights; values: ReadonlyMap<string, FeatureValues> };
+export type MatchRun = {
+  inputs: Map<string, MatchInput>;
+  weights: FeatureWeights;
+  /** The core features the student rated a card for (statedFeatures): never replaced by learned weights. */
+  stated: ReadonlySet<CoreFeatureKey>;
+  values: ReadonlyMap<string, FeatureValues>;
+};
 
 /**
  * List builder v2's options (v1 never passes any, so v1 is unchanged):
@@ -416,7 +423,7 @@ export async function loadListMatchRun(deps: MatchLoadDeps, studentId: string, c
       if (core == null && opp.raw == null) continue;
       out.set(id, { core, opportunityRaw: opp.raw, topOpportunities: opp.top });
     }
-    return { inputs: out, weights, values: values ?? new Map() };
+    return { inputs: out, weights, stated: statedFeatures(student.ratings), values: values ?? new Map() };
   } catch (err) {
     log.warn({ code: codeOf(err) }, "List match: scores couldn't be loaded; the list is ordered by odds");
     return null;

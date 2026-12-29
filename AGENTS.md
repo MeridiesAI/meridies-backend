@@ -126,6 +126,7 @@ src/
 │   ├── polygonEstimate.ts # Estimate with AI: the scoring prompt (anchored to the admitted-student polygon's scale), the schema, cleanEstimate (pure)
 │   ├── resume.ts          # resume builder: the older bullet drafting prompt and the checks on its answer
 │   ├── collegeAccessibility.ts # Accessibility & Support: the shared record, a practice's override on top, the 180-day stale rule, the research job (every field quote-checked, sourced; never the IPEDS percent)
+│   ├── ingest/ipedsCompletions.ts # IPEDS Completions (C<year>_A): bachelor's degrees per 6-digit CIP into college_completions (list builder v2)
 │   ├── ingest/ipedsAccessibility.ts # the IPEDS percent registered with disability services: CSV, row reading, the insert/update plan (the variable name is an argument, never guessed)
 │   ├── resumeImport.ts    # resume import: an existing resume's lines sorted into the builder's document; every value must be a piece of the resume's own text, lines left out come back as unplaced
 │   ├── resumeDoc.ts       # resume builder v2: the 8-format document schema (strict, 60000 bytes) and Polish (prompt, schema, the number guard)
@@ -165,6 +166,7 @@ src/
 │   ├── studentListFit.ts   # the Reach / Target / Safety tag on a school a student added from Build College Lists (server-computed)
 │   ├── listLearning.ts    # list-builder learning: what Build College Lists showed and what was added/removed/recommended (service role, never awaited)
 │   ├── listContract.ts    # the list-match contract: core features, opportunity categories, card -> feature map, match and learning numbers (definitions only)
+│   ├── listLearnedWeights.ts # list builder v2 learning: samples, logistic fit, guards, the offline job's store, the read path (LIST_LEARNED_WEIGHTS)
 │   ├── listMatch.ts       # list matching (LIST_MATCH_ENABLED): student weights, core/opportunity/final scores, order inside a band, the explain check (pure)
 │   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC; the per-counselor v2 switch
 │   ├── featurePrecedence.ts # list builder v2: which source's value a college attribute takes (official > counselor note > licensed > scraped) (pure)
@@ -177,6 +179,8 @@ src/
 │   ├── listV2Params.ts    # list builder v2: the 17 parameters, attributes, types, defaults, CIP credit, attribute-type scoring (pure)
 │   ├── listV2Form.ts      # list builder v2: the form answers' type and formAnswersToPreferences (weights, targets, slack, top 3, uniform) (pure)
 │   ├── listV2Plan.ts      # list builder v2: the scoring wiring the route and the evals share (form path / card path, what is logged, the version)
+│   ├── cip6Titles.ts, cip6.ts # list builder v2: every 6-digit CIP 2020 program (generated) and its lookup/search (pure)
+│   ├── listV2Completions.ts # list builder v2: 6-digit bachelor's programs per school (IPEDS Completions) in one list_v2_completions call; not wired in yet
 │   ├── embeddings.ts      # in-process text embeddings (Supabase/gte-small, 384, fp32) for college_opportunities; model downloaded on first use
 │   ├── studentToolPrompts.ts # the student-addressed system prompts and filters for the AI tools a student may run (the counselor's are asserted unchanged)
 │   ├── heartbeat.ts       # job_heartbeats: each cron's last clean run, for /internal/status
@@ -3664,7 +3668,7 @@ later. **Nothing here changes a ranking**; nothing reads these tables yet.
   `universal` ones only help a match, `taste` ones follow the student's preference), `OPPORTUNITY_CATEGORIES` with prior
   weights, `CARD_FEATURE_MAP` (preference card key -> feature and sign; the sign follows the card's situation, so the
   `housing` card, "guaranteed for one year only", is -1 on `residential`), `MATCH_CONFIG` and `LEARNING_CONFIG`.
-  Definitions only; nothing reads them yet. Keys are stored, so add, never rename. `test/unit/list-contract.test.ts`
+  `LEARNING_CONFIG` is read by v2 learning (below). Keys are stored, so add, never rename. `test/unit/list-contract.test.ts`
   checks every mapped card exists in the seed (`20261105000006`).
 - **Embeddings** (`lib/embeddings.ts`): `embed(texts)` runs `Supabase/gte-small` in process with
   `@huggingface/transformers` (mean pooling, unit length, 384 numbers, the `college_opportunities.embedding` size).
@@ -3802,10 +3806,10 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 - **Quotas** (`bandCounts`): without `perTier`, 4 reach / 5 target / 4 likely, a short band topped up from the nearest.
 - **Privacy:** the income range and home state are read on the CALLER's client (`lib/listV2Load.ts`), so for anyone
   but the student and their primary counselor they are unknown and the average price is used. The range never leaves
-  the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"`), the weights and each school's
+  the process: impression rows log `SCORING_VERSION_V2` (`"v2-official-2026-12"` in phase 2, now `"v2-cards-2026-12"`), the weights and each school's
   attributes **without `net_cost`** (`UNLOGGED_ATTRIBUTES`), and `assertNoSensitive` runs on every row. **Which
   schools were shown, and their order, still follow the full score**, so when the student's own range priced them
-  (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (`"v2-official-2026-12+private"`): **learning must
+  (`usesPrivateIncome`) the rows log `SCORING_VERSION_V2_PRIVATE` (now `"v2-cards-2026-12+private"`): **learning must
   skip every version ending `+private`** (`isLearnableScoringVersion`) (review of #269: the shown set and positions across runs could otherwise hint
   at the range). The residual signal is readable only with service-role access, which can read the range itself. Written
   reasons that mention income or a support need are dropped (`reasonMentionsSensitive` in `explainPicks`, v1 too).
@@ -3836,7 +3840,8 @@ Spec section "Parameters and attributes", with the review's defaults; every open
 - **Two paths** (`lib/listV2Plan.ts` `planV2Scoring`, called by the route AND `evals/list/pipeline.ts`): a usable form
   -> the 17 parameters (`v2FormValues`), version `v2-form-2026-12`; otherwise the phase 2 card-sort path, now with
   program availability, version `v2-cards-2026-12` (was `v2-official-2026-12`). Either ends `+private` when the income
-  range or the support picks shaped the list. The parameter key is **`support`**, never `support_services` (that is a
+  range or the support picks shaped the list; `+learned` (before `+private`) when a learned weight changed a weight
+  (`scoringVersionV2({ path, learned, privateIncome, privateSupport })`). The parameter key is **`support`**, never `support_services` (that is a
   sensitive answer name the privacy guard refuses). Logged weights drop `net_cost` and `support`; logged attributes drop
   `net_price` and `support_programs` (`UNLOGGED_ATTRIBUTES`).
 - **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every key in
@@ -3859,12 +3864,11 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   newest applied one. This PR's `20261229600001`-`02` sort after every other open v2 PR's (#277 `…000001`, #276
   `…100001`, #275 `…300001`, #273 `…500001`), so apply them LAST; if this PR has to go first, rename the still-waiting
   files of those PRs to timestamps after `20261229600002` before they merge. Never `migration repair`.
-- **Merging with the learning PR (#273)**: both edit the v2 branch of POST /colleges/list-builder and `listV2Score.ts`,
-  so expect a conflict. Whichever goes second resolves it: #273's learning must call `planV2Scoring` and learn only from
-  `v2-cards-` rows (or fit `v2-form-` rows separately): their weights are keyed differently (card features vs the 17
-  parameters) and e.g. `graduation` / `program_quality` are computed differently on the two paths, so one regression
-  over both mixes meanings. Proposed: #273 first (its migration sorts first), then this PR, rebased on it, restricting
-  the learning to `v2-cards-` rows in the same PR.
+- **Learning (#273) is merged in** (2026-12-28): `planV2Scoring` is the ONE weights / scoring-version step and applies
+  the learned weights on both paths, student first (see the learning section below). Learning reads only `v2-cards-`
+  rows: the two paths' weights are keyed differently (card features vs the 17 parameters) and e.g. `graduation` /
+  `program_quality` are computed differently, so one regression over both would mix meanings. Learning from form runs
+  (a separate fit on `v2-form-` rows) is a later step.
 
 ## List builder v2: evals and test students (`evals/list`, `scripts/seed/list-v2-students.mjs`)
 
@@ -3890,6 +3894,97 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
   Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
 - The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
+
+## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
+
+Data and a reader only: **nothing in the v2 build reads it yet** (v2 still matches 4-digit groups from
+`college_fields_of_study`). A later PR moves majors to the spec's 6-digit levels (same 6-digit code 1.0, same 4-digit
+group 0.7, same 2-digit family 0.4) using what is below.
+
+- **Table** `college_completions` (`20261229400001`): one row per (college, `cip6`, `data_year`); `cip6` is the NCES code
+  without the dot (`110701`, like `college_fields_of_study`'s `1107`); `awards` = first-major bachelor's degrees
+  (`CTOTALT`, `MAJORNUM` 1; 0 = reported with no graduates, still offered), `second_major_awards` = `MAJORNUM` 2 (null
+  when none). `data_year` is the year the award year ends (2024 = July 2023 to June 2024, NCES's file name). Older
+  years are kept; readers use each college's newest. Catalog data: authenticated reads, service role writes, approval
+  gate attached.
+- **Reader** `public.list_v2_completions(college_ids, cips)` (`20261229400002`, SECURITY INVOKER, authenticated +
+  service_role, at most 2,000 colleges and 50 codes): per school with rows, `{ college_id, data_year, total_awards,
+  programs: [{ cip, awards, second_major_awards }] }` for its newest year, only the codes asked for; a school with no
+  rows is absent (unknown). TypeScript: `readCompletions` in `lib/listV2Completions.ts` (never throws; missing function
+  or error = unknown, logged by code).
+- **Load** (a person runs it, never CI): `npm run ingest:completions -- --year 2024 --dry-run`, check the counts, then
+  without `--dry-run`. Source `https://nces.ed.gov/ipeds/datacenter/data/C<year>_A.zip` (C2024_A is the newest on
+  2026-12-28; C2025_A answered 404). `--csv <file>` reads a downloaded CSV instead. Only schools already in the catalog
+  (by `unitid`) are written; idempotent upsert on the primary key. The 2024 file has 81,872 bachelor's school-programs
+  at 2,440 schools. Rules in `lib/ingest/ipedsCompletions.ts`. Needs `20261229400001` applied first.
+- **The 6-digit CIP list** for the form's major search: `lib/cip6Titles.ts` (1,734 programs, GENERATED from NCES
+  `CIPCode2020.csv` by `npm run cip:titles -- ./CIPCode2020.csv > src/lib/cip6Titles.ts`; same left-out families as
+  `cipCodes.ts`) and its loader `lib/cip6.ts` (`cip6Title`, `cip6Group`, `cip6InGroup`, `searchCip6`). The nickname
+  list (CS, poli sci...) stays in `cipMatch.ts` at 4 digits for now.
+- **Deploy order:** `…0001` then `…0002` (the function reads the table), either relative to the code. Not in
+  `REQUIRED_SCHEMA`. Tests: `test/unit/ipeds-completions.test.ts` (fixture `test/fixtures/completions-sample.csv`),
+  `test/integration/college-completions.test.mjs`.
+- **Merge order with the other v2 PRs (2026-12-28):** the production workflow runs `supabase db push --linked` without
+  `--include-all`, so a migration file that sorts before production's newest applied one is refused. Merge and apply
+  in timestamp order: `20261229300001` (official data, #275), then `20261229400001`-`02` (this), then `20261229500001`
+  (learning, #273). If a later one has already been applied, rename the waiting files to a timestamp after it before
+  merging (only comments and docs mention them; update those too). Never `migration repair`.
+
+## List builder v2: learning (`20261229500001`; `lib/listLearnedWeights.ts`, `scripts/learn/list-weights.ts`)
+
+Spec "Learning" and the review's "Learning gate"; defaults in the spec's decision table. **Changes no list today**:
+learned weights reach a list only when the offline job has stored a row (a gate met) AND `LIST_LEARNED_WEIGHTS=true` on
+the API (off by default). Either missing: nothing is read (flag off) or nothing applies (no row), and v2 scores exactly as
+in phase 2. v1 never reads any of it.
+
+- **Every number is in `LEARNING_CONFIG`** (`lib/listContract.ts`): global gate 10 counselors x 50 usable choices
+  (`minFirms` dropped), per-counselor 50, shrinkage k 50, 30 choices of evidence per feature, cap ±0.2, half-life 180
+  days (nothing older than 730), position bias alpha 1, learnable versions `v2-cards-` (card-sort runs only), the fit settings and `version`
+  (stored on each row; a reader ignores rows of another version, so **bump it when a change alters what a weight means**).
+- **Usable choice** (`samplesFrom`): a `list_builder_choices` row with a `run_id` whose impression (same run and school)
+  has a learnable `scoring_version` (`isLearnableVersion`: starts `v2-cards-`, never ends `+private`). **Form runs
+  (`v2-form-…`) are not learned from**: their weights are the 17 parameters and mean something else (a parameter of
+  the same name, e.g. `graduation`, is computed differently); learning from form runs is a later step (a separate fit).
+  Rows logged `v2-official-…` (phase 2, before #278; v2 was off for everyone, so none in production) are not read. added / recommended =
+  kept, removed = removed; the newest per (run, school, student) wins. Its counselor is the student's primary
+  counselor; a student whose counselor isn't approved, or whose counselor or counselor's firm has `exclude_from_learning` (or can't be read), is left out
+  at fit time too (`clearedCounselors`), so flagging an account later also drops its history from the next run.
+- **Model** (`fitLogistic`): weighted logistic regression, pure TS, inputs the logged attributes centred at 0.5 (unknown
+  = 0, so a feature moves only on samples that know it). Weights per sample: time decay x position discount on keeps,
+  then each counselor's sum scaled to 1 (one counselor, one vote). `learnedFromFit`: target prior + tanh(coef / 4),
+  moved by min(n/(n+k), evidence/(evidence+k)), capped ±0.2 from the hand-set `PRIOR_WEIGHTS` (universal 0.5, taste 0),
+  universal kept 0..1. Net cost is never logged, so never learned (`LEARNABLE_KEYS`).
+- **Levels** (`learnAll`): global from the qualifying counselors only (n = their count); per-counselor (n = their
+  choices) fitted with the global weights as prior. Only moved parameters are stored.
+- **Storage** `list_learned_weights`: service role only (RLS, no client grants, approval gate), one row per level, a
+  run inserts a new `batch_id` then deletes every other batch (`storeLearnedWeights`), so a gate no longer met loses its
+  row. `learnedRows` runs `assertNoSensitive`.
+- **The job**: `npm run learn:list-weights` (dry run, prints counts and moved parameter names, never an id) and
+  `-- --write --i-know-target=<host>` to store. **It auto-loads `.env` from the folder it runs in** (`src/env.ts`
+  imports `dotenv/config`), and the main checkout's `.env` is PRODUCTION Supabase: run from a laptop it reads prod
+  choice data. So it first prints `Target database: <host>`, and `--write` refuses unless `--i-know-target=` (or env
+  `LEARN_TARGET_HOST`) names exactly that host. Point it elsewhere with `DOTENV_CONFIG_PATH=<file>`. Claude never runs it
+  against prod; a person does. No model calls. Not scheduled yet: run it by hand (or add a Railway cron) once the gate
+  is near.
+- **Read path** (`POST /colleges/list-builder`, v2 branch): `loadLearnedWeights(svc, studentId, log)` (counselor's own
+  row, else global, else null; never throws; a missing table pauses it 5 minutes), passed as `learned` to
+  `planV2Scoring` (`lib/listV2Plan.ts`, pure, shared with the evals: the route's whole weights / logged weights /
+  scoring version step), which calls `applyLearned(own, defaults, learned, stated)`: **student first**, a parameter the
+  student stated is never replaced, **whatever its value**.
+  - Card path: `stated` = `MatchRun.stated` (`statedFeatures(ratings)`, every core feature a rated card maps to),
+    defaults = `v2Weights(studentWeights([]))`. Card ratings are centred on the student's average, so a rated card can
+    land exactly on the default (all cards rated the same, a card at the average, cards that cancel). Do not go back to
+    "equals the default" as the test. `cardStated` null (nothing read) applies nothing.
+  - Form path: `stated` = `ListPreferences.stated` (every parameter the form answered at ANY importance, "Don't care"
+    included, plus a follow-up that made one Don't care and every top priority), defaults = `formDefaultWeights`
+    (universal 0.5, taste 0, major parameters 0 without a mapped major). Only keys both sides share can move
+    (`graduation`, `career_outcomes`, `program_quality` today).
+  - A universal default of 0 (major parameters without a major) stays 0. Learned weights reach the full score, the
+    logged score and the logged weights. When anything changed, the version gains `+learned` (`v2-cards-2026-12+learned`,
+    `v2-form-2026-12+learned`), and `+private` stays last, still unlearnable.
+- **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
+  one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
+  client reads or writes the table.
 
 ## Anthropic / AI rules
 

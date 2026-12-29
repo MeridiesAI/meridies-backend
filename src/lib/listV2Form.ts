@@ -153,6 +153,12 @@ export type ListPreferences = {
   maxMilesFromHome: number | null;
   /** True when a private answer (support services picked) shapes the scores: the run is logged "+private". */
   usesPrivateSupport: boolean;
+  /**
+   * The parameters the student stated on the form: every importance answered (any level, "Don't care" included), every
+   * follow-up that turned a parameter to Don't care (all options picked), and every top priority. Learned weights
+   * (lib/listLearnedWeights.ts applyLearned, via lib/listV2Plan.ts) never replace one of these (student first).
+   */
+  stated: ReadonlySet<ParamKey>;
 };
 
 /** Options -> targets. Closer attributes are on a 0-1 scale; setting and size use ordinal indexes. */
@@ -193,6 +199,7 @@ export function formAnswersToPreferences(answers: ListFormAnswers, privateAnswer
   const dontCare = (k: ParamKey) => {
     params[k].weight = 0;
     params[k].dealbreaker = false;
+    said.add(k);
   };
   const env = params.academic_environment;
   if (allPicked(answers.classSize, CLASS_SIZE_OPTIONS) && !answers.honors) dontCare("academic_environment");
@@ -273,11 +280,14 @@ export function formAnswersToPreferences(answers: ListFormAnswers, privateAnswer
     params.academic_flexibility.weight = Math.min(1, params.academic_flexibility.weight + FORM_CONFIG.undecidedFlexibilityRaise);
   }
 
+  // What the student stated (for learned weights' student-first rule): every importance answered, any level.
+  const stated = new Set<ParamKey>([...PARAM_KEYS.filter((k) => imp[k] !== undefined), ...said, ...(answers.topPriorities ?? [])]);
+
   // 25% slack toward the student's own average answered weight; zero stays zero.
-  const answeredNonZero = PARAM_KEYS.filter((k) => said.has(k) && params[k].weight > 0).map((k) => params[k].weight);
+  const answeredNonZero = PARAM_KEYS.filter((k) => imp[k] !== undefined && params[k].weight > 0).map((k) => params[k].weight);
   if (answeredNonZero.length) {
     const avg = answeredNonZero.reduce((a, b) => a + b, 0) / answeredNonZero.length;
-    for (const k of PARAM_KEYS) if (said.has(k) && params[k].weight > 0) params[k].weight = (1 - FORM_CONFIG.slack) * params[k].weight + FORM_CONFIG.slack * avg;
+    for (const k of PARAM_KEYS) if (imp[k] !== undefined && params[k].weight > 0) params[k].weight = (1 - FORM_CONFIG.slack) * params[k].weight + FORM_CONFIG.slack * avg;
   }
 
   // Top-3 priorities: boosted (only those with a weight; a boosted 0 is still 0).
@@ -299,8 +309,16 @@ export function formAnswersToPreferences(answers: ListFormAnswers, privateAnswer
     places,
     maxMilesFromHome: answers.maxMilesFromHome ?? null,
     usesPrivateSupport,
+    stated,
   };
 }
+
+/**
+ * The weights the same student gets with no form answer at all (the review's defaults; the major parameters 0 without a
+ * mapped major): learned weights' "default" on the form path, so applyLearned can tell a default from an answer.
+ */
+export const formDefaultWeights = (opts: { hasMajor: boolean }): Record<ParamKey, number> =>
+  Object.fromEntries(PARAM_KEYS.map((k) => [k, !opts.hasMajor && MAJOR_PARAMS.has(k) ? 0 : DEFAULT_WEIGHTS[PARAMS[k].kind]])) as Record<ParamKey, number>;
 
 /** The weights alone (parameter -> weight), what scoring and the logs use. */
 export const preferenceWeights = (p: ListPreferences): Record<ParamKey, number> =>
