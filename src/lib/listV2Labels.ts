@@ -15,7 +15,7 @@
  *                                       with no read at all.
  *
  * Enforced on v2 answers only (v1 users see no change). The database agrees: no client reads `fit` straight from
- * PostgREST (20261229850001); the API puts it back through lib/fitColumns.ts (hiddenFiller), which asks this module.
+ * PostgREST (20261230100001); the API puts it back through lib/fitColumns.ts (hiddenFiller), which asks this module.
  * See the spec's decision table ("Labels switch", "Labels switch, database").
  */
 

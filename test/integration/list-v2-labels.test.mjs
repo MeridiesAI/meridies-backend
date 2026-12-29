@@ -5,7 +5,7 @@
 //
 // Checked: a v2 student with the switch off gets one unlabelled tier and `fit` null on every list answer (the board,
 // add, update); the switch on gives three bands and the stored fit; the counselor always sees bands and fit; a v1
-// student's answers are unchanged (no version, no labelsHidden, fit shown). Since 20261229850001 also: the hidden
+// student's answers are unchanged (no version, no labelsHidden, fit shown). Since 20261230100001 also: the hidden
 // student's recommendations, own record, older /student-colleges list and data export, and PostgREST with their own
 // login (list-fit-db.test.mjs checks the grants for everyone).
 import { call, check, rest, sql, user } from "./harness.mjs";
@@ -90,7 +90,7 @@ check("...and a v1 counselor does the same", add1.status === 201 && add1.body.fi
   check("...and their board keeps the tag", sb.status === 200 && sb.body.rows[0]?.fit === "reach", JSON.stringify(sb.body.rows?.map((r) => r.fit)));
 }
 
-// ---- The other paths a student reads list rows on, and the database (20261229850001, lib/fitColumns.ts) ----
+// ---- The other paths a student reads list rows on, and the database (20261230100001, lib/fitColumns.ts) ----
 // Switch off again (the block above turned it back off). Every answer is null for the hidden student, the counselor
 // keeps the tag, and the student's own login can't read the band straight from PostgREST either.
 {

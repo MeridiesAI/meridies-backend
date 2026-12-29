@@ -181,7 +181,7 @@ src/
 │   ├── listV2Form.ts      # list builder v2: the form answers' type and formAnswersToPreferences (weights, targets, slack, top 3, uniform) (pure)
 │   ├── listV2Plan.ts      # list builder v2: the scoring wiring the route and the evals share (form path / card path, what is logged, the version)
 │   ├── listV2Labels.ts    # list builder v2: may this student see reach/target/likely (their counselor's switch); one unlabelled list when not
-│   ├── fitColumns.ts      # list builder v2: the band columns no client reads (20261229850001); the client column lists and the service-role put-back
+│   ├── fitColumns.ts      # list builder v2: the band columns no client reads (20261230100001); the client column lists and the service-role put-back
 │   ├── majorSearch.ts     # list builder v2: major search (tracks, synonyms, CIP families and groups) for the form (pure)
 │   ├── cip6Titles.ts, cip6.ts # list builder v2: every 6-digit CIP 2020 program (generated) and its lookup/search (pure)
 │   ├── listV2Completions.ts # list builder v2: 6-digit bachelor's programs per school (IPEDS Completions) in one list_v2_completions call; not wired in yet
@@ -3931,7 +3931,7 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   every list-row answer (`serializeOne`: add, update, accept) null `fit` for the student. **One decision:**
   `studentHidesFit(svc, role, studentId)` (role student AND `LIST_MATCH_ENABLED` AND the counselor's v2 flag AND the
   switch off); `fitMask(request)` in `routes/application.ts`. A new route that returns a student's list rows must use it.
-  The database agrees since `20261229850001` (next section).
+  The database agrees since `20261230100001` (next section).
   Test: `test/integration/list-v2-labels.test.mjs`, which runs only with `LIST_V2_SUITE=1` against an API started with
   `LIST_MATCH_ENABLED=true` (CI: its own step, a third API on :4102).
 - **Counselor notes are scoped to the caller's current workspace** (`inWorkspace` in `routes/listForm.ts`,
@@ -3954,7 +3954,7 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   `list-v2-load.test.ts`; `test/integration/list-v2-form-api.test.mjs` (every route as student, other student, primary
   counselor, collaborator, other practice, pending counselor, anonymous), `college-counselor-notes.test.mjs`.
 
-## List builder v2: the labels gap in the database (`20261229850001`; `lib/fitColumns.ts`)
+## List builder v2: the labels gap in the database (`20261230100001`; `lib/fitColumns.ts`)
 
 Spec decision table, "Labels switch, database" (proposed by builder 2026-12-29, awaiting Elvin). **No client reads a
 Reach / Target / Safety column straight from PostgREST, for anyone**; the API serves it.

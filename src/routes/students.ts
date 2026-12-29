@@ -207,7 +207,7 @@ export default async function studentRoutes(app: FastifyInstance) {
 
     // The photo is signed only after the caller's own client returned the row (readViewableStudent or assertCanViewStudent).
     const avatars = await signAvatarUrls(serviceClient(), [profile as { id: unknown; avatar_url?: unknown }]);
-    // `fit` isn't client-readable (20261229850001): put back for rows the caller's own read returned, null for a v2
+    // `fit` isn't client-readable (20261230100001): put back for rows the caller's own read returned, null for a v2
     // student whose counselor keeps labels hidden (lib/fitColumns.ts).
     const fill = await hiddenFiller(serviceClient(), request.profile.role, id, request.log);
     const colleges = await fill("student_colleges", record.colleges);

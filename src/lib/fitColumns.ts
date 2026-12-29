@@ -1,5 +1,5 @@
 /**
- * Reach / Target / Safety is served by the API only (20261229850001; spec decision table "Labels switch, database").
+ * Reach / Target / Safety is served by the API only (20261230100001; spec decision table "Labels switch, database").
  *
  * A student whose counselor keeps labels hidden (lib/listV2Labels.ts studentHidesFit) gets `fit` null from every API
  * answer, but could read the stored tag straight from PostgREST with their own login: the list tables are theirs under

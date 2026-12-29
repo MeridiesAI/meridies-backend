@@ -219,7 +219,7 @@ const testScores: Loader = async (db, studentId) => {
 };
 
 const colleges: Loader = async (db, studentId, opts) => {
-  // `fit` isn't client-readable (20261229850001): read the rest as the caller, then put it back for those rows.
+  // `fit` isn't client-readable (20261230100001): read the rest as the caller, then put it back for those rows.
   const read = await many(db.from("student_colleges")
     .select(columns("student_colleges", ["id", "name", "round", "status"]))
     .eq("student_id", studentId).order("sort_order").limit(40));

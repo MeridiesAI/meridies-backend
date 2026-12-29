@@ -327,7 +327,7 @@ const REVIEWED = [
   // list_labels_for_students) to decide whether to hide the Reach / Target / Safety tag (a student's own call only;
   // counselors return before any read); listMatchV2For checks the counselor is approved. Then lib/fitColumns.ts
   // attachHidden reads `id, fit` of exactly the rows the caller's own RLS client just returned (by those ids, never a
-  // client-supplied one), because no client reads `fit` (20261229850001). Writes nothing.
+  // client-supplied one), because no client reads `fit` (20261230100001). Writes nothing.
   // routes/records.ts (the older /student-colleges collection), routes/applicationAi.ts (the student brief and AxIS's
   // Recommended rows), lib/context/index.ts (a counselor's AI context, after assertCanViewStudent): the same
   // attachHidden put-back of `fit` on rows the caller's own client returned, inside their own request. Reads only;

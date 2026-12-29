@@ -12,13 +12,13 @@ import {
   hiddenFiller,
 } from "../../src/lib/fitColumns.js";
 
-// The list tables' band columns are served by the API only (20261229850001, lib/fitColumns.ts). These tests hold the
+// The list tables' band columns are served by the API only (20261230100001, lib/fitColumns.ts). These tests hold the
 // three things that keep it working: the column lists match the migration's grants, the put-back reads only the rows
 // it is handed (and fails closed), and no caller-client read of those tables asks for `*` or a hidden column.
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const root = join(here, "..", "..");
-const MIGRATION = readFileSync(join(root, "supabase/migrations/20261229850001_list_fit_api_only.sql"), "utf8");
+const MIGRATION = readFileSync(join(root, "supabase/migrations/20261230100001_list_fit_api_only.sql"), "utf8");
 const log = { warnings: [] as unknown[], warn(obj: unknown) { this.warnings.push(obj); } };
 
 type Call = { table: string; columns: string; ids: unknown };

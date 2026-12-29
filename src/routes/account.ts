@@ -114,7 +114,7 @@ async function exportStudent(request: FastifyRequest, studentId: string, chats: 
   const [profile, chatParts, ...tables] = await Promise.all([
     request.db.from("profiles").select("*").eq("id", studentId).maybeSingle(),
     readAxisChats(request.db, chats, onPage),
-    // The list tables' band columns aren't client-readable (20261229850001, lib/fitColumns.ts): read the rest, then
+    // The list tables' band columns aren't client-readable (20261230100001, lib/fitColumns.ts): read the rest, then
     // put them back below for the rows read (null for a v2 student whose counselor keeps labels hidden).
     ...STUDENT_RECORD_TABLES.map((t) =>
       readTable(request, t, "student_id", studentId, onPage, isFitTable(t) ? CLIENT_COLUMNS[t] : "*")

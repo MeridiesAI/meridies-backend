@@ -94,7 +94,7 @@ export async function rest(token, method, path, body, headers = {}) {
 
 /**
  * Bulk insert through PostgREST; returns the inserted rows. `select` names the columns returned, for a table whose
- * clients can't read every column (the list tables' `fit`, 20261229850001: `*` is refused there).
+ * clients can't read every column (the list tables' `fit`, 20261230100001: `*` is refused there).
  */
 export const insertRows = (token, table, rows, select) =>
   rows.length === 0

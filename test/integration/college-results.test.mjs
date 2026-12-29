@@ -159,7 +159,7 @@ check("…and has no awards to list", quiet?.scholarships?.awards?.won?.length =
 
 // ---- the database says the same --------------------------------------------
 
-// `select=id`: student_colleges has column grants (20261229850001), so returning `*` would be refused (42501) and roll
+// `select=id`: student_colleges has column grants (20261230100001), so returning `*` would be refused (42501) and roll
 // the write back before RLS mattered. With a granted column, only RLS can make this change nothing.
 const statusBefore = await sql(`select status from public.student_colleges where id = '${mit}'`);
 const direct = await fetch(`${SB}/rest/v1/student_colleges?id=eq.${mit}&select=id`, {

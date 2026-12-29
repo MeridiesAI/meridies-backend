@@ -1711,7 +1711,7 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       }
 
       // Answer with what is stored, not what was meant to be.
-      // `fit` isn't client-readable (20261229850001): the rows as the student's own client sees them, then the tag
+      // `fit` isn't client-readable (20261230100001): the rows as the student's own client sees them, then the tag
       // put back for exactly those rows (lib/fitColumns.ts).
       const { data } = added.length
         ? await request.db.from("student_colleges").select("id, name").in("id", added.map((a) => a.rowId))
