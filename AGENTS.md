@@ -6478,6 +6478,20 @@ one fix). A PR the size of the v10 sync (around 20k lines) carries at least 25
 to 40 commits, never one. Squash merge still gives `main` one commit; the steps
 are for whoever reviews the PR.
 
+### Before merging: `npm run merge-check -- <PR number>`
+
+Several people, each with their own Claude, merge into `main`, and `main` deploys. The Claudes can't talk to each other;
+they meet through GitHub.
+
+- **Before starting:** `git fetch origin`, branch from `origin/main`, and look at `gh pr list` for open work on the same
+  files. If there is some, say so before building.
+- **The check** (`scripts/merge-check.mjs`) refuses a PR that isn't built on the latest `main`, isn't green (both CI jobs), or has a migration numbered the same as, or before, one already on `main`. It also lists other recent open PRs that touch the same files: tell the user about those first.
+- **A Claude Code hook** (`.claude/settings.json`) runs it on every `gh pr merge` and stops pushes straight to `main`.
+  Never work around it. Merging on github.com skips the hook, so run the check by hand first.
+- **Conflicts:** keep everyone's changes. If two really disagree, ask; never drop someone else's work.
+- The script is the same file in `meridies-match`, `meridies-app`, `meridies-backend`, `meridies-landing` and `meridies-demo`. Change it in
+  `meridies-match`, where its tests are, then copy it. It names each repo's CI jobs: renaming a job means updating it.
+
 ## Signed platform terms (20261207000001)
 
 `POST /terms/accept` with `signerName` stores the typed name and the whole signed document on
