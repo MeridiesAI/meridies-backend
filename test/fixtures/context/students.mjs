@@ -71,7 +71,7 @@ async function seedFull(counselor, student, ids) {
     values ('${student.id}', 'Common App', 'Describe a challenge', 'All', 'ESSAY-BODY I once built a robot.', 'drafting', 1) returning id) select id from e`);
   // A second essay read from a file the counselor kept out of AI: its body must never be read.
   const keptOut = await sql(`with d as (insert into public.documents (student_id, owner_id, storage_path, filename, kind, available_to_llm)
-    values ('${student.id}', '${counselor.id}', 'ctx/keepout-${Date.now()}', 'keepout-essay.docx', 'essay', false) returning id) select id from d`);
+    values ('${student.id}', '${counselor.id}', 'ctx/keepout-${Date.now()}-${Math.random().toString(36).slice(2, 8)}', 'keepout-essay.docx', 'essay', false) returning id) select id from d`);
   await sql(`insert into public.essays (student_id, title, body, status, sort_order, document_id)
     values ('${student.id}', 'Kept out', '${MARKERS.keptOutEssay} private draft', 'drafting', 2, '${keptOut}')`);
 }
