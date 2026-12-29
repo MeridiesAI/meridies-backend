@@ -316,12 +316,21 @@ const REVIEWED = [
   // only the OLD address the trigger recorded, which the card held a moment before. Acts for no counselor: no approval
   // check needed (the edit that queued it already passed the gate, or was a direct edit through it). It is handed the
   // service client by routes/pipeline.ts and routes/communication.ts, so it isn't listed itself.
-  // routes/application.ts: fitMask (GET /college-list and every serializeOne answer: add, update, accept), a student's own
-  // call only (role student, request.auth.userId; counselors return before any read), after the route's own access
-  // check. lib/listV2Labels.ts studentHidesFit -> listMatchLoad.ts listMatchV2For + studentsSeeLabels read the
-  // student's counselor's two profile flags (list_match_v2, list_labels_for_students) to decide whether to hide the
-  // Reach / Target / Safety tag. Reads two booleans, writes nothing; listMatchV2For checks the counselor is approved.
+  // routes/application.ts: fitFill (GET /college-list, every serializeOne answer: add, update, accept, and the
+  // recommendation routes), after the route's own access check. lib/listV2Labels.ts studentHidesFit -> listMatchLoad.ts
+  // listMatchV2For + studentsSeeLabels read the student's counselor's two profile flags (list_match_v2,
+  // list_labels_for_students) to decide whether to hide the Reach / Target / Safety tag (a student's own call only;
+  // counselors return before any read); listMatchV2For checks the counselor is approved. Then lib/fitColumns.ts
+  // attachHidden reads `id, fit` of exactly the rows the caller's own RLS client just returned (by those ids, never a
+  // client-supplied one), because no client reads `fit` (20261229850001). Writes nothing.
+  // routes/records.ts (the older /student-colleges collection), routes/applicationAi.ts (the student brief and AxIS's
+  // Recommended rows), lib/context/index.ts (a counselor's AI context, after assertCanViewStudent): the same
+  // attachHidden put-back of `fit` on rows the caller's own client returned, inside their own request. Reads only;
+  // routes/students.ts, routes/account.ts and routes/collegesV10.ts do the same and are listed for other reasons.
   "routes/application.ts",
+  "routes/records.ts",
+  "routes/applicationAi.ts",
+  "lib/context/index.ts",
   "lib/accountability.ts", "lib/aiBudget.ts", "lib/anthropic.ts", "lib/axis/attachments.ts", "lib/axis/drafts/state.ts", "lib/axis/llm.ts", "lib/caseloadTransfer.ts", "lib/documentClaim.ts", "lib/documentExtraction.ts", "lib/email.ts", "lib/eventsDiscovery.ts", "lib/heartbeat.ts", "lib/highSchoolProfile.ts", "lib/profileUpdateDocument.ts", "lib/imports/jobs.ts",
   "lib/imports/files.ts", "lib/imports/heldAddresses.ts", "lib/imports/invitations.ts", "lib/imports/mapping.ts", "lib/imports/retention.ts", "lib/imports/stage.ts",
   "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/listLearning.ts", "lib/listMatchLoad.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",
