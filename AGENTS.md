@@ -3848,7 +3848,7 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
 ## List builder v2: the 17 parameters (`20261229800001`, `20261229800002`)
 
 Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
-(2026-12-28 rows, all marked "proposed by builder, awaiting Elvin" until he confirms them). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
+(2026-12-28 rows, all confirmed by Elvin 2026-12-29). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
 
 - **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
   most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
@@ -3889,7 +3889,9 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   newest applied one, and two files may never share a version. Re-dated 2026-12-29 to `20261229800001`-`02` (after
   main's `20261229700001`); the waiting v2 data PRs (#275, #276, #277) are re-dated after this stack. Never `migration repair`.
 - **Learning (#273) is merged in** (2026-12-28): `planV2Scoring` is the ONE weights / scoring-version step and applies
-  the learned weights on both paths, student first (see the learning section below). Learning reads only `v2-cards-`
+  the learned weights on the CARD path only, student first (see the learning section below). **Form runs ignore them**
+  (decided by Elvin 2026-12-29): no `+learned` on a `v2-form-` version, and the route skips the learned-weights read for
+  a form run. Tests both ways in `test/unit/list-v2-form-score.test.ts`. Learning reads only `v2-cards-`
   rows: the two paths' weights are keyed differently (card features vs the 17 parameters) and e.g. `graduation` /
   `program_quality` are computed differently, so one regression over both would mix meanings. Learning from form runs
   (a separate fit on `v2-form-` rows) is a later step.
@@ -3974,7 +3976,7 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
   `@test.local` students; `--print-cleanup-sql` removes them). Claude never runs it against production. The raw
   `auth.users` insert sets `confirmation_token`, `recovery_token`, `email_change_token_new` and `email_change` to `''`:
   Supabase Auth can fail to read a user row where they are NULL. Keep that if you edit the insert.
-- The evals' rows in the spec's decision table are marked "proposed by builder, awaiting Elvin" until he confirms.
+- The evals' rows in the spec's decision table were confirmed by Elvin 2026-12-29.
 
 ## List builder v2: IPEDS Completions, 6-digit majors data (`20261229400001`-`02`)
 
@@ -4056,13 +4058,13 @@ in phase 2. v1 never reads any of it.
     defaults = `v2Weights(studentWeights([]))`. Card ratings are centred on the student's average, so a rated card can
     land exactly on the default (all cards rated the same, a card at the average, cards that cancel). Do not go back to
     "equals the default" as the test. `cardStated` null (nothing read) applies nothing.
-  - Form path: `stated` = `ListPreferences.stated` (every parameter the form answered at ANY importance, "Don't care"
-    included, plus a follow-up that made one Don't care and every top priority), defaults = `formDefaultWeights`
-    (universal 0.5, taste 0, major parameters 0 without a mapped major). Only keys both sides share can move
-    (`graduation`, `career_outcomes`, `program_quality` today).
+  - Form path: **never** (decided by Elvin 2026-12-29). The weights are fitted on card runs, and card features mean
+    something else than the 17 parameters (`graduation` etc. are computed differently), so a form run is scored on its
+    answers and the review defaults alone; `planV2Scoring` ignores `learned` when `prefs` is set and the route doesn't
+    read the learned row for a form run. A form version is never `+learned`.
   - A universal default of 0 (major parameters without a major) stays 0. Learned weights reach the full score, the
-    logged score and the logged weights. When anything changed, the version gains `+learned` (`v2-cards-2026-12+learned`,
-    `v2-form-2026-12+learned`), and `+private` stays last, still unlearnable.
+    logged score and the logged weights. When anything changed, the version gains `+learned` (`v2-cards-2026-12+learned`),
+    and `+private` stays last, still unlearnable.
 - **Deploy order:** either; not in `REQUIRED_SCHEMA`. Tests: `test/unit/list-learned-weights.test.ts` (synthetic logs,
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.
@@ -4076,7 +4078,7 @@ unchanged, but **v1's scores change once the import runs** (review of #277): `sm
 `LIST_MATCH_ENABLED=true`) already reads `college_feature_values`, where `cds` is official (tier 4) and beats `scraped`
 whatever the year, and a practice's counselor note too. So for each imported college v1's match score and its logged
 `scoring.attributes` (which feed learning) move from the scraped AI judgement to the fixed CDS anchors. This is the
-spec's intent ("official > scraped" for everyone); tell Elvin before the first production import.
+spec's intent ("official > scraped" for everyone); **confirmed by Elvin 2026-12-29: CDS data improves v1 too**.
 
 - **Table** `college_cds` (`20261229840001`): one number per (college, CDS fall, field), with unitid, section, method
   (`xlsx` | `pdf-ai` | `manual`), the quote it came from and the https source. Any signed-in user reads it; only the
@@ -4116,6 +4118,11 @@ spec's intent ("official > scraped" for everyone); tell Elvin before the first p
   `--dry-run` (plus `--confirm-remote` for production, a person's step after `20261229840001` is applied).
 - Tests: `test/unit/cds.test.ts` (fixture text `test/fixtures/cds/example-cds.txt`, a built xlsx, a stubbed model),
   `test/integration/college-cds.test.mjs`.
+- **"Add to my list" tag** (2026-12-29, decided by Elvin): for a v2 student, `POST /colleges/list-builder/add` reads
+  the same overrides (`loadCdsOddsOverrides` in `lib/listV2Load.ts`, shared with `loadListV2`, on the student's own
+  client) and hands them to `stampFits` (`lib/studentListFit.ts`), which applies them with `applyCdsOdds` before
+  `fitFor`, so the stored tag matches the band the v2 list showed. v1 students: no read, no overrides, unchanged.
+  The evals mirror the route's `applyCdsOdds` step (`evals/list/pipeline.ts`, fixture `cds`, check `cds-odds`).
 
 ## List builder v2: crawl v2 (phase 5; `20261229830001`)
 
@@ -4243,6 +4250,24 @@ coordinates. **Added here**, into `college_feature_values` (rules `lib/ingest/of
   refused by the CHECK (clery works). Tests: `test/unit/official-features.test.ts` (fixtures
   `test/fixtures/clery-oncampus-sample.csv`, `eada-sample.zip`, `eada-instlevel-sample.xlsx`, `ourairports-sample.csv`;
   synthetic unitids in the 900000 range).
+
+## List builder v2: fixes bundle (2026-12-29, `feat/list-v2-b3-fixes`, no migration)
+
+Elvin accepted these on 2026-12-29; spec decision-table rows "Learned weights on form runs", "\"Add to my list\" tag and
+CDS odds", "Evals and CDS odds", "`listMatchV2` on `GET /auth/me`". **v1 users see no change.**
+- **Form runs ignore card-learned weights** (`lib/listV2Plan.ts` planV2Scoring): see the 17-parameters and learning
+  sections above.
+- **The "Add to my list" tag uses the v2 CDS odds** for v2 students: see the Common Data Set section above.
+- **`listMatchV2` on `GET /auth/me`** (`lib/listMatchLoad.ts` listMatchV2ForUser, service client): true only when
+  `LIST_MATCH_ENABLED` is on AND the relevant counselor has `list_match_v2` AND is approved. A student reads their own
+  (primary, `profiles.counselor_id`) counselor's switch, exactly what their lists use (`listMatchV2For`); a counselor
+  reads their own; a parent (or anyone else) false. False on any read error or while the column is missing (shared
+  5-minute pause with `listMatchV2For`); `/auth/me` never fails on it. Only GET `/auth/me` carries it (PATCH and the
+  other user answers don't: the field is optional on `MeridiesUser`, like `avatarEditable`). The app should treat a
+  missing field as false. Choice for a counselor and a parent: proposed by builder 2026-12-29, awaiting Elvin.
+  Tests: `test/unit/list-match-flag.test.ts`; `test/integration/list-v2-labels.test.mjs` (v2 and v1 pairs).
+- **Recorded decisions** (confirmed by Elvin 2026-12-29): CDS data improves v1 too (yes); crawl v2 data stays hidden
+  from v1; major-name corrections keep applying immediately, with undo (`revert_major_alias`).
 
 ## Anthropic / AI rules
 
