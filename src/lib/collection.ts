@@ -100,8 +100,15 @@ export type CollectionOptions<T extends ZodTypeAny> = {
     row: Record<string, unknown>,
     action: "insert" | "update"
   ) => Promise<void>;
-  /** Called after a delete landed, with the deleted row (all its columns). Must not throw. */
+  /** Called after a delete landed, with the deleted row (every client-readable column). Must not throw. */
   afterDelete?: (request: FastifyRequest, studentId: string, row: Record<string, unknown>) => void;
+  /**
+   * The columns read and returned, for a table whose clients can't read every column (a column grant: `*` is then
+   * refused for everyone, e.g. `student_colleges` without `fit`, lib/fitColumns.ts). Defaults to `*`.
+   */
+  columns?: string;
+  /** Rows on their way to `toDto` (list, create, update): the place to put back what `columns` left out. */
+  withRows?: (request: FastifyRequest, studentId: string, rows: Record<string, unknown>[]) => Promise<Record<string, unknown>[]>;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -140,25 +147,32 @@ async function rowForKey(
   request: FastifyRequest,
   table: string,
   student: string,
-  key: string
+  key: string,
+  columns = "*"
 ): Promise<Record<string, unknown> | null | "no-column"> {
   const { data, error } = await request.db
     .from(table)
-    .select("*")
+    .select(columns)
     .eq("student_id", student)
     .eq("client_request_id", key)
     .maybeSingle();
   if (isMissingRequestId(error)) return "no-column";
   if (error) throw fromPostgrest(error);
-  return (data as Record<string, unknown> | null) ?? null;
+  return (data as unknown as Record<string, unknown> | null) ?? null;
 }
 
 export function registerCollection<T extends ZodTypeAny>(
   app: FastifyInstance,
   opts: CollectionOptions<T>
 ): void {
-  const { path, table, body, toDto } = opts;
+  const { path, table, body } = opts;
   const order = opts.orderBy ?? { column: "sort_order", ascending: true };
+  const columns = opts.columns ?? "*";
+  type R = Record<string, unknown>;
+  /** Rows to DTOs, through `withRows` first. */
+  const dtos = async (request: FastifyRequest, studentId: string, rows: R[]) =>
+    (opts.withRows ? await opts.withRows(request, studentId, rows) : rows).map((r) => opts.toDto(r));
+  const dto = async (request: FastifyRequest, studentId: string, row: R) => (await dtos(request, studentId, [row]))[0];
 
   /**
    * A counselor's list with the access check in the same trip (lib/studentReads.ts); null when the check must run
@@ -179,7 +193,7 @@ export function registerCollection<T extends ZodTypeAny>(
     }
     const row = await readViewableStudent(request, about, {
       name: `list:${table}`,
-      select: ofStudent("rows", table),
+      select: ofStudent("rows", table, columns),
       shape: (q) =>
         filters
           .reduce((out, [column, value]) => out.eq(`rows.${column}`, value), q)
@@ -193,11 +207,11 @@ export function registerCollection<T extends ZodTypeAny>(
   app.get(`/${path}`, { preHandler: [app.authenticate, limit(`${path}:list`, 300, 60)] }, async (request) => {
     const { studentId } = listQuery.parse(request.query);
     const rows = await listInOneTrip(request, studentId);
-    if (rows) return rows.map((row) => toDto(row));
+    if (rows) return dtos(request, studentInQuestion(request, studentId)!, rows);
 
     const student = await resolveStudentId(request, studentId, "view");
 
-    let builder = request.db.from(table).select("*").eq("student_id", student);
+    let builder = request.db.from(table).select(columns).eq("student_id", student);
 
     // Filters narrow within a student the caller has already been authorized
     // for, so they can never widen access — only the student_id eq above can.
@@ -214,7 +228,7 @@ export function registerCollection<T extends ZodTypeAny>(
       .limit(500);
 
     if (error) throw fromPostgrest(error);
-    return (data ?? []).map((row) => toDto(row as Record<string, unknown>));
+    return dtos(request, student, (data ?? []) as unknown as R[]);
   });
 
   app.post(
@@ -231,9 +245,9 @@ export function registerCollection<T extends ZodTypeAny>(
 
       if (keyed) {
         // A repeat of a create that already landed: answer with that row.
-        const earlier = await rowForKey(request, table, student, key);
+        const earlier = await rowForKey(request, table, student, key, columns);
         if (earlier === "no-column") markRequestIdMissing(table);
-        else if (earlier) return reply.code(200).send(toDto(earlier));
+        else if (earlier) return reply.code(200).send(await dto(request, student, earlier));
       }
       const withKey = keyed && !requestIdMissing(table);
 
@@ -241,7 +255,7 @@ export function registerCollection<T extends ZodTypeAny>(
       await withinLimit();
 
       const insert = (values: Record<string, unknown>) =>
-        request.db.from(table).insert(values).select("*").single();
+        request.db.from(table).insert(values).select(columns).single();
       const values = {
         ...parsed,
         ...(opts.authorColumn ? { [opts.authorColumn]: request.auth.userId } : {}),
@@ -253,13 +267,13 @@ export function registerCollection<T extends ZodTypeAny>(
         ({ data, error } = await insert(values));
       } else if (withKey && error?.code === "23505" && /client_request/.test(error.message)) {
         // Two requests with one key at the same moment: the other one won.
-        const winner = await rowForKey(request, table, student, key);
-        if (winner && winner !== "no-column") return reply.code(200).send(toDto(winner));
+        const winner = await rowForKey(request, table, student, key, columns);
+        if (winner && winner !== "no-column") return reply.code(200).send(await dto(request, student, winner));
       }
 
       if (error) throw fromPostgrest(error);
-      await opts.afterWrite?.(request, student, data as Record<string, unknown>, "insert");
-      return reply.code(201).send(toDto(data as Record<string, unknown>));
+      await opts.afterWrite?.(request, student, data as unknown as R, "insert");
+      return reply.code(201).send(await dto(request, student, data as unknown as R));
     }
   );
 
@@ -293,18 +307,13 @@ export function registerCollection<T extends ZodTypeAny>(
         .from(table)
         .update(parsed)
         .eq("id", id)
-        .select("*")
+        .select(columns)
         .maybeSingle();
 
       if (error) throw fromPostgrest(error);
       if (!data) throw notFound();
-      await opts.afterWrite?.(
-        request,
-        existing.student_id as string,
-        data as Record<string, unknown>,
-        "update"
-      );
-      return toDto(data as Record<string, unknown>);
+      await opts.afterWrite?.(request, existing.student_id as string, data as unknown as R, "update");
+      return dto(request, existing.student_id as string, data as unknown as R);
     }
   );
 
@@ -332,7 +341,7 @@ export function registerCollection<T extends ZodTypeAny>(
         .from(table)
         .delete()
         .eq("id", id)
-        .select(opts.afterDelete ? "*" : "id");
+        .select(opts.afterDelete ? columns : "id");
       if (error) throw fromPostgrest(error);
       // RLS filters a delete the caller may not make down to zero rows; that is not a success.
       if (!removed || removed.length === 0) throw notFound();

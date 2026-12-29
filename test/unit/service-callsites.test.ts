@@ -61,6 +61,9 @@ const REVIEWED = [
   // lib/studentListFit.ts, which sets ONE column, `fit`, on the rows that request just inserted (keyed on the row,
   // the student and added_by = the student). The tag is computed from the student's own numbers; nothing in the
   // request chooses it (the body is strict). The database refuses a student-set fit, which is why the server writes it.
+  // The same route also reads, with the service role, whether the student's own counselor has list builder v2 on
+  // (lib/listMatchLoad.ts listMatchV2For, the flag and approval of that one counselor), so a v2 tag uses the same
+  // reviewed CDS odds the v2 list did (read on the student's own RLS client).
   // lib/listLearning.ts: list-builder learning (20261119000001), inside the caller's own request after its route
   // authorized them (resolveStudentId, or the row their own RLS client just wrote or deleted). The service role only
   // reads the student's counselor's firm and its exclude_from_learning flag, reads that student's own impression rows,
@@ -196,7 +199,9 @@ const REVIEWED = [
   // routes/students.ts: GET /students, GET/PATCH /students/:id hand the service client to signAvatarUrls
   // (lib/studentAvatar.ts) to sign read URLs for the photos of exactly the rows the caller's own RLS query returned;
   // a stored reference is honoured only inside the row's own student folder. Nothing is written. routes/auth.ts
-  // (listed below) does the same for the caller's own row in GET and PATCH /auth/me.
+  // (listed below) does the same for the caller's own row in GET and PATCH /auth/me. GET /auth/me also hands the
+  // service client to lib/listMatchLoad.ts listMatchV2ForUser, which reads list builder v2's switch for the caller
+  // only (a student's own counselor's list_match_v2 / role / approval, or a counselor's own): one boolean, nothing written.
   "routes/students.ts",
   // routes/outcomes.ts: GET /alumni, GET/PATCH /alumni/:id hand the service client to signAvatarUrls (alumAvatars) to
   // sign read URLs for the photos of exactly the alumni rows the caller's own RLS query returned, as routes/students.ts
@@ -316,12 +321,25 @@ const REVIEWED = [
   // only the OLD address the trigger recorded, which the card held a moment before. Acts for no counselor: no approval
   // check needed (the edit that queued it already passed the gate, or was a direct edit through it). It is handed the
   // service client by routes/pipeline.ts and routes/communication.ts, so it isn't listed itself.
-  // routes/application.ts: fitMask (GET /college-list and every serializeOne answer: add, update, accept), a student's own
-  // call only (role student, request.auth.userId; counselors return before any read), after the route's own access
-  // check. lib/listV2Labels.ts studentHidesFit -> listMatchLoad.ts listMatchV2For + studentsSeeLabels read the
-  // student's counselor's two profile flags (list_match_v2, list_labels_for_students) to decide whether to hide the
-  // Reach / Target / Safety tag. Reads two booleans, writes nothing; listMatchV2For checks the counselor is approved.
+  // routes/application.ts: fitFill (GET /college-list, every serializeOne answer: add, update, accept, and the
+  // recommendation routes), after the route's own access check. lib/listV2Labels.ts studentHidesFit -> listMatchLoad.ts
+  // listMatchV2For + studentsSeeLabels read the student's counselor's two profile flags (list_match_v2,
+  // list_labels_for_students) to decide whether to hide the Reach / Target / Safety tag (a student's own call only;
+  // counselors return before any read); listMatchV2For checks the counselor is approved. Then lib/fitColumns.ts
+  // attachHidden reads `id, fit` of exactly the rows the caller's own RLS client just returned (by those ids, never a
+  // client-supplied one), because no client reads `fit` (20261230100001). Writes nothing.
+  // routes/records.ts (the older /student-colleges collection), routes/applicationAi.ts (the student brief and AxIS's
+  // Recommended rows), lib/context/index.ts (a counselor's AI context, after assertCanViewStudent): the same
+  // attachHidden put-back of `fit` on rows the caller's own client returned, inside their own request. Reads only;
+  // routes/students.ts, routes/account.ts and routes/collegesV10.ts do the same and are listed for other reasons.
   "routes/application.ts",
+  "routes/records.ts",
+  "routes/applicationAi.ts",
+  "lib/context/index.ts",
+  // routes/ai.ts (POST /ai/college-list) and routes/applicationAi.ts (AxIS recommended schools): after the route's
+  // resolveStudentId(..., "edit"), lib/listV2Labels.ts labelsHiddenFor reads the same two flags of the student's
+  // counselor to decide whether the prompt keeps the band out of the reasons the student can read. Reads only.
+  "routes/ai.ts",
   "lib/accountability.ts", "lib/aiBudget.ts", "lib/anthropic.ts", "lib/axis/attachments.ts", "lib/axis/drafts/state.ts", "lib/axis/llm.ts", "lib/caseloadTransfer.ts", "lib/documentClaim.ts", "lib/documentExtraction.ts", "lib/email.ts", "lib/eventsDiscovery.ts", "lib/heartbeat.ts", "lib/highSchoolProfile.ts", "lib/profileUpdateDocument.ts", "lib/imports/jobs.ts",
   "lib/imports/files.ts", "lib/imports/heldAddresses.ts", "lib/imports/invitations.ts", "lib/imports/mapping.ts", "lib/imports/retention.ts", "lib/imports/stage.ts",
   "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/listLearning.ts", "lib/listMatchLoad.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",

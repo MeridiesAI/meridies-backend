@@ -51,7 +51,8 @@ import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainPro
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { hideLabels, studentHidesFit, studentsSeeLabels } from "../lib/listV2Labels.js";
-import { loadListV2 } from "../lib/listV2Load.js";
+import { attachHidden } from "../lib/fitColumns.js";
+import { loadCdsOddsOverrides, loadListV2 } from "../lib/listV2Load.js";
 import { applyCdsOdds } from "../lib/cds/cdsOdds.js";
 import { loadLearnedWeights } from "../lib/listLearnedWeights.js";
 import { planV2Scoring } from "../lib/listV2Plan.js";
@@ -1542,8 +1543,9 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       const load = await loadListV2(deps, b.studentId, b.criteria as ListCriteria, candidates);
       const opps = new Map([...(load.match?.inputs ?? new Map())].map(([id, m]) => [id, { raw: m.opportunityRaw, top: m.topOpportunities }]));
       // Learned weights (lib/listLearnedWeights.ts; LIST_LEARNED_WEIGHTS on AND a stored row, else null): applied in
-      // planV2Scoring, only to parameters the student didn't state (student first).
-      const learned = await loadLearnedWeights(serviceClient(), b.studentId, request.log);
+      // planV2Scoring on the card path only, to features the student didn't state (student first). A form run never uses
+      // them, so they aren't even read for one.
+      const learned = load.prefs ? null : await loadLearnedWeights(serviceClient(), b.studentId, request.log);
       // The scoring wiring is lib/listV2Plan.ts (shared with the evals): the 17 parameters when the student has form
       // answers, else the card-sort path; what is logged leaves the private parameters out (review of #269). The shown
       // schools and their order still follow the full score, net cost included.
@@ -1685,13 +1687,23 @@ export default async function collegeV10Routes(app: FastifyInstance) {
         // The tag is a nicety on top of a school that is already on the list: if reading the numbers fails the
         // schools stay, untagged, and the counselor can set it.
         try {
-          const [{ numbers }, schools] = await Promise.all([studentNumbers(request, studentId), listSchoolsByIds(request, added.map((a) => a.collegeId))]);
+          const ids = added.map((a) => a.collegeId);
+          const [{ numbers }, schools, v2] = await Promise.all([
+            studentNumbers(request, studentId),
+            listSchoolsByIds(request, ids),
+            listMatchEnabled() ? listMatchV2For(serviceClient(), studentId, request.log) : Promise.resolve(false),
+          ]);
           const bySchool = new Map(schools.map((sc) => [sc.collegeId, sc]));
+          // v2: v2's odds and bands over the same reviewed CDS odds the v2 list used (loadListV2), so the tag matches
+          // the band shown. v1: v1's rules, no overrides.
+          const oddsOverrides = v2 ? await loadCdsOddsOverrides(request.db, request.log, ids) : undefined;
           await stampFits(serviceClient(), {
             studentId,
             numbers,
             rows: added.map((a) => ({ rowId: a.rowId, school: bySchool.get(a.collegeId) ?? null })),
             log: request.log,
+            v2,
+            ...(oddsOverrides ? { oddsOverrides } : {}),
           });
         } catch (err) {
           request.log.warn({ err: err instanceof Error ? err.message : String(err) }, "Couldn't tag the schools a student added; they stay untagged");
@@ -1699,12 +1711,15 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       }
 
       // Answer with what is stored, not what was meant to be.
+      // `fit` isn't client-readable (20261230100001): the rows as the student's own client sees them, then the tag
+      // put back for exactly those rows (lib/fitColumns.ts).
       const { data } = added.length
-        ? await request.db.from("student_colleges").select("id, name, fit").in("id", added.map((a) => a.rowId))
+        ? await request.db.from("student_colleges").select("id, name").in("id", added.map((a) => a.rowId))
         : { data: [] as Row[] };
-      const stored = new Map(((data ?? []) as Row[]).map((r) => [String(r.id), r]));
       // v2: the student sees the Reach / Target / Safety tag only when their counselor lets students see labels.
       const hideFit = added.length > 0 && (await studentHidesFit(serviceClient(), request.profile.role, studentId, request.log));
+      const visible = await attachHidden(serviceClient(), "student_colleges", (data ?? []) as Row[], request.log, hideFit);
+      const stored = new Map(visible.map((r) => [String(r.id), r]));
       return {
         added: added.map((a) => ({
           id: a.rowId,

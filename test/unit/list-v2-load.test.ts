@@ -74,7 +74,7 @@ const asRpc = (rows: FeatureRowIn[]) =>
   }));
 
 function world(
-  opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[]; featureRows?: FeatureRowIn[]; noFeatureRpc?: boolean; workspace?: Record<string, unknown>[] } = {}
+  opts: { answers?: unknown; support?: unknown; notes?: Record<string, unknown>[]; featureRows?: FeatureRowIn[]; noFeatureRpc?: boolean; workspace?: Record<string, unknown>[]; completions?: Answer } = {}
 ) {
   const featureRows = opts.featureRows ?? FEATURE_ROWS;
   return fakeDb(
@@ -105,6 +105,7 @@ function world(
     (name) => {
       if (name === "list_v2_feature_rows")
         return opts.noFeatureRpc ? { data: null, error: { code: "PGRST202" } } : { data: asRpc(featureRows), error: null };
+      if (name === "list_v2_completions") return opts.completions ?? { data: [], error: null };
       if (name === "crm_my_workspace") return { data: opts.workspace ?? [{ firm_id: null, is_admin: true }], error: null };
       if (name === "list_v2_programs")
         return { data: [{ college_id: A, total_awards: 500, programs: [{ cip: "1409", awards: 40, earnings: 90000 }], families: ["14", "52", "x"] }, { college_id: B, total_awards: 300, programs: [] }], error: null };
@@ -295,4 +296,37 @@ test("a track (pre-med) adds its opportunity text to the interest vector; free t
   assert.equal(x.idealCollege, "artsy, near the ocean");
   assert.ok(x.interestAreas.some((t) => /pre-medical/i.test(t)));
   assert.deepEqual(interestWithTracks(null, ["Biology"]).interestAreas, []);
+});
+
+test("6-digit majors: a group-level major makes no completions call and sets no completions (exactly as before)", async () => {
+  const db = world({ completions: { data: [{ college_id: A, data_year: 2024, total_awards: 500, programs: [] }], error: null } });
+  const load = await loadListV2(deps(db), STUDENT, criteria({ majors: ["Biology", "Engineering", "pre-med"] }), [listSchool(A), listSchool(B)]);
+  assert.equal(db.rpcs.filter((r) => r.name === "list_v2_completions").length, 0);
+  assert.equal(load.student.majors6, undefined);
+  for (const s of load.schools.values()) assert.equal("completions" in s, false);
+});
+
+test("6-digit majors: one completions call for the program and its group's other programs; a school without rows is unknown", async () => {
+  const db = world({
+    completions: { data: [{ college_id: A, data_year: 2024, total_awards: 500, programs: [{ cip: "140903", awards: 40, second_major_awards: null }, { cip: "140901", awards: 12 }] }], error: null },
+  });
+  const load = await loadListV2(deps(db), STUDENT, criteria({ majors: ["Software Engineering", "Biology"] }), [listSchool(A), listSchool(B)]);
+  const calls = db.rpcs.filter((r) => r.name === "list_v2_completions");
+  assert.equal(calls.length, 1);
+  const codes = calls[0]!.args.p_cips as string[];
+  assert.equal(codes[0], "140903", "the student's own program first");
+  assert.ok(codes.includes("140901") && codes.every((c) => c.startsWith("1409")), "then the rest of group 14.09 only");
+  assert.ok(codes.length <= 50);
+  assert.deepEqual(load.student.majors6, [["140903"], []]);
+  assert.deepEqual([...(load.schools.get(A)!.completions ?? [])].sort(), ["140901", "140903"]);
+  assert.equal(load.schools.get(B)!.completions, null, "no completions rows: unknown");
+  // The Majors dealbreaker stays on 4-digit groups.
+  assert.deepEqual(load.ctx.cips, ["1409", "2601"]);
+});
+
+test("6-digit majors: before list_v2_completions exists (PGRST202) every school is unknown, never throws", async () => {
+  const db = world({ completions: { data: null, error: { code: "PGRST202" } } });
+  const load = await loadListV2(deps(db), STUDENT, criteria({ majors: ["Marine Biology"] }), [listSchool(A), listSchool(B)]);
+  assert.deepEqual(load.student.majors6, [["261302"]]);
+  for (const s of load.schools.values()) assert.equal("completions" in s, false, "an empty answer adds nothing to the schools");
 });

@@ -18,6 +18,7 @@ import { isProfileTooLarge, MAX_PROFILE_BYTES, mergeProfile, profileBytes } from
 import { signAvatarUrls } from "../lib/studentAvatar.js";
 import { many, ofStudent, one, readViewableStudent, type StudentRead } from "../lib/studentReads.js";
 import { serviceClient } from "../lib/supabase.js";
+import { CLIENT_COLUMNS, hiddenFiller } from "../lib/fitColumns.js";
 import {
   toActivity,
   toAward,
@@ -72,7 +73,7 @@ const RECORD_READ: StudentRead = {
     ofStudent("activities", "activities"),
     ofStudent("awards", "awards"),
     ofStudent("essays", "essays"),
-    ofStudent("colleges", "student_colleges"),
+    ofStudent("colleges", "student_colleges", CLIENT_COLUMNS.student_colleges),
     ofStudent("notes", "meeting_notes"),
     ofStudent("flags", "narrative_flags"),
     ofStudent("reports", "family_reports"),
@@ -143,7 +144,7 @@ async function recordRows(request: FastifyRequest, id: string): Promise<StudentR
     db.from("activities").select("*").eq("student_id", id).order("sort_order"),
     db.from("awards").select("*").eq("student_id", id).order("sort_order"),
     db.from("essays").select("*").eq("student_id", id).order("sort_order"),
-    db.from("student_colleges").select("*").eq("student_id", id).order("sort_order"),
+    db.from("student_colleges").select(CLIENT_COLUMNS.student_colleges).eq("student_id", id).order("sort_order"),
     db.from("meeting_notes").select("*").eq("student_id", id).order("meeting_date", { ascending: false }).limit(100),
     db.from("narrative_flags").select("*").eq("student_id", id).order("created_at", { ascending: false }),
     db.from("family_reports").select("*").eq("student_id", id).order("created_at", { ascending: false }).limit(50),
@@ -206,6 +207,10 @@ export default async function studentRoutes(app: FastifyInstance) {
 
     // The photo is signed only after the caller's own client returned the row (readViewableStudent or assertCanViewStudent).
     const avatars = await signAvatarUrls(serviceClient(), [profile as { id: unknown; avatar_url?: unknown }]);
+    // `fit` isn't client-readable (20261230100001): put back for rows the caller's own read returned, null for a v2
+    // student whose counselor keeps labels hidden (lib/fitColumns.ts).
+    const fill = await hiddenFiller(serviceClient(), request.profile.role, id, request.log);
+    const colleges = await fill("student_colleges", record.colleges);
     const user = toMeridiesUser(profile as never, {
       counselorName,
       avatarUrl: avatars.get(id) ?? null,
@@ -224,7 +229,8 @@ export default async function studentRoutes(app: FastifyInstance) {
         activities: record.activities.map((r) => toActivity(r as never)),
         awards: record.awards.map((r) => toAward(r as never)),
         essays: record.essays.map((r) => toEssay(r as never)),
-        colleges: record.colleges.map((r) => toCollege(r as never)),
+        // toCollege fills a missing fit with "target" (the older DTO); a hidden band is null, never a made-up tag.
+        colleges: colleges.map((r) => (fill.hidden ? { ...toCollege(r as never), fit: null } : toCollege(r as never))),
         notes: record.notes.map((r) => toNote(r as never)),
         narrativeFlags: record.flags.map((r) => toNarrativeFlag(r as never)),
         familyReports: record.reports.map((r) => toFamilyReport(r as never)),

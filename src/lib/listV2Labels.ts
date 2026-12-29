@@ -14,9 +14,9 @@
  *                                       the counselor has v2 AND the counselor's switch is off. Counselors: false,
  *                                       with no read at all.
  *
- * Enforced on v2 answers only (v1 users see no change). This is API-level hiding: a student who reads
- * student_colleges.fit straight through PostgREST (their own rows under RLS) still sees the stored tag. See the spec's
- * decision table ("Labels switch").
+ * Enforced on v2 answers only (v1 users see no change). The database agrees: no client reads `fit` straight from
+ * PostgREST (20261230100001); the API puts it back through lib/fitColumns.ts (hiddenFiller), which asks this module.
+ * See the spec's decision table ("Labels switch", "Labels switch, database").
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -45,12 +45,34 @@ export async function studentsSeeLabels(svc: Pick<SupabaseClient, "from"> | null
   }
 }
 
-/** Hide Reach / Target / Safety from this caller? Only a v2 student whose counselor keeps labels hidden. */
-export async function studentHidesFit(svc: Pick<SupabaseClient, "from"> | null, role: string | null | undefined, studentId: string, log: Log): Promise<boolean> {
-  if (role !== "student" || !listMatchEnabled()) return false;
+/**
+ * Are this student's labels hidden from them, whoever is asking? LIST_MATCH_ENABLED AND their counselor has v2 AND
+ * the counselor's switch is off. For a writer that stores text the student will read (an AI reason), not for
+ * deciding what a counselor sees: that is studentHidesFit.
+ */
+export async function labelsHiddenFor(svc: Pick<SupabaseClient, "from"> | null, studentId: string, log: Log): Promise<boolean> {
+  if (!listMatchEnabled()) return false;
   if (!(await listMatchV2For(svc, studentId, log))) return false;
   return !(await studentsSeeLabels(svc, studentId, log));
 }
+
+/** Hide Reach / Target / Safety from this caller? Only a v2 student whose counselor keeps labels hidden. */
+export async function studentHidesFit(svc: Pick<SupabaseClient, "from"> | null, role: string | null | undefined, studentId: string, log: Log): Promise<boolean> {
+  if (role !== "student") return false;
+  return labelsHiddenFor(svc, studentId, log);
+}
+
+/**
+ * The band in AI-written reasons (spec decision table "Labels switch, reasons"). The AI routes that store a band
+ * beside a reason the student can read (the board's recommendations `why`, the AI college lists' `note`, `strategy`
+ * and `rationale`) add this to the system prompt when labelsHiddenFor says so, and only then (v1 and labels-shown
+ * students: the prompt is unchanged). A model instruction, not a filter: rows written before, or a model that
+ * ignores it, can still name the band (AGENTS.md "List builder v2: the labels gap in the database", Not covered).
+ */
+export const BAND_FREE_TEXT_RULE =
+  "This student's counselor keeps the Reach / Target / Likely labels hidden from the student, and the student can read every reason you write. In every free-text reason (why, whyFit, strategy, rationale) never name or hint at a school's band: no 'reach', 'target', 'likely', 'safety', 'stretch', 'long shot', 'sure thing', and nothing about the student's chances or odds of admission. Put the band only in the fit field.";
+
+export const bandFreeTextRule = (hidden: boolean): string => (hidden ? BAND_FREE_TEXT_RULE : "");
 
 type Tier<S> = { fit: string; heading: string; total: number; schools: S[] };
 type School = { name: string; matchScore?: number | null; fit?: unknown; oddsLabel?: unknown };

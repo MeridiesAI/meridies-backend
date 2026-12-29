@@ -11,6 +11,11 @@ import { badRequest, forbidden, fromPostgrest, notFound } from "../lib/errors.js
 import { requireRole, resolveStudentId, studentInQuestion } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { logChoice } from "../lib/listLearning.js";
+import { CLIENT_COLUMNS, hiddenFiller } from "../lib/fitColumns.js";
+import { serviceClient } from "../lib/supabase.js";
+
+/** Marks a list row whose band the caller may not see (the older collection's DTO; never sent). */
+const FIT_HIDDEN = Symbol("fitHidden") as unknown as string;
 import { bucketHistory } from "../lib/polygonHistory.js";
 import { many, ofStudent, readViewableStudent, type StudentRead } from "../lib/studentReads.js";
 import {
@@ -181,7 +186,18 @@ export default async function recordRoutes(app: FastifyInstance) {
     afterWrite: logEssayProgress,
   });
   registerCollection(app, {
-    path: "student-colleges", table: "student_colleges", body: collegeBody, toDto: toCollege,
+    // toCollege fills a missing fit with "target" (the older DTO); for a hidden band withRows marks the row and the DTO
+    // says null, never a made-up tag.
+    path: "student-colleges", table: "student_colleges", body: collegeBody,
+    toDto: (r) => (r[FIT_HIDDEN] ? { ...toCollege(r), fit: null } : toCollege(r)),
+    // `fit` isn't client-readable (20261230100001, lib/fitColumns.ts): read the rest, put it back from the service
+    // role for the rows the caller's own client returned, null for a v2 student whose labels are hidden.
+    columns: CLIENT_COLUMNS.student_colleges,
+    withRows: async (request, studentId, rows) => {
+      const fill = await hiddenFiller(serviceClient(), request.profile.role, studentId, request.log);
+      const out = await fill("student_colleges", rows);
+      return fill.hidden ? out.map((r) => ({ ...r, [FIT_HIDDEN]: true })) : out;
+    },
     // The older list routes (the app uses /application/college-list): logged for list-builder learning like those.
     afterWrite: async (request, studentId, row, action) => {
       if (action === "insert") {

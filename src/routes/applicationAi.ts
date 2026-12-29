@@ -38,6 +38,9 @@ import { pickStatement, readTicked } from "../lib/coherenceDocs.js";
 import { ESSAY_TEXT_COLUMNS, essayTextState, type EssayTextState } from "../lib/essayText.js";
 import { badRequest, forbidden, fromPostgrest, HttpError, notFound } from "../lib/errors.js";
 import { resolveStudentId } from "../lib/guards.js";
+import { CLIENT_COLUMNS, hiddenFiller } from "../lib/fitColumns.js";
+import { bandFreeTextRule, labelsHiddenFor } from "../lib/listV2Labels.js";
+import { serviceClient } from "../lib/supabase.js";
 import { requireStudentAiTools } from "../lib/practiceSettings.js";
 import {
   activitiesNote,
@@ -104,12 +107,16 @@ async function studentBrief(request: FastifyRequest, studentId: string): Promise
     db.from("student_academics").select("gpa_unweighted, gpa_weighted, gpa_scale, sat_superscore, act_composite, rigor_count, strength_areas, strength_subjects").eq("student_id", studentId).maybeSingle(),
     db.from("activities").select("organization, name, position, category, hours_per_week, description").eq("student_id", studentId).order("sort_order").limit(30),
     db.from("awards").select("name, level, recognition_levels").eq("student_id", studentId).order("sort_order").limit(30),
-    db.from("student_colleges").select("name, round, fit, status").eq("student_id", studentId).order("sort_order").limit(60),
+    // `fit` isn't client-readable (20261230100001): put back below for these rows (null for a v2 student whose labels
+    // are hidden, so a student's own AI tool can't name the band either).
+    db.from("student_colleges").select("id, name, round, status").eq("student_id", studentId).order("sort_order").limit(60),
   ]);
   if (!profile.data) throw notFound("That student isn't on your roster");
   const blob = ((profile.data.profile ?? {}) as Row) ?? {};
   const majors = await intendedMajors(request, studentId, blob);
   const name = String(profile.data.full_name ?? "Student");
+  const fill = await hiddenFiller(serviceClient(), request.profile.role, studentId, request.log);
+  const collegeList = (await fill("student_colleges", (colleges.data ?? []) as Row[])).map(({ id: _id, ...c }) => c);
   const json = JSON.stringify(
     {
       student: {
@@ -123,7 +130,7 @@ async function studentBrief(request: FastifyRequest, studentId: string): Promise
       academics: academics.data,
       activities: activities.data,
       awards: awards.data,
-      collegeList: colleges.data,
+      collegeList,
     },
     null,
     1
@@ -256,10 +263,13 @@ export default async function applicationAiRoutes(app: FastifyInstance) {
       const studentId = await resolveStudentId(request, b.studentId, "edit");
       const brief = await studentBrief(request, studentId);
 
-      const [catalog, listed, recs] = await Promise.all([
+      const [catalog, listed, recs, labelsHidden] = await Promise.all([
         request.db.from("colleges").select("id, name, slug, aka, city, state").order("name").limit(500),
         request.db.from("student_colleges").select("name, college_id").eq("student_id", studentId).limit(200),
         request.db.from("student_college_recommendations").select("name, college_id, status").eq("student_id", studentId).limit(200),
+        // The student reads each recommendation's `why`: keep the band out of it when their labels are hidden
+        // (lib/listV2Labels.ts BAND_FREE_TEXT_RULE; asked after the edit check above).
+        labelsHiddenFor(serviceClient(), studentId, request.log),
       ]);
       if (catalog.error) throw fromPostgrest(catalog.error);
       const colleges = (catalog.data ?? []) as Row[];
@@ -281,7 +291,10 @@ export default async function applicationAiRoutes(app: FastifyInstance) {
           "Every school needs one specific 'why this student, this school' line: a generic reason is a wrong answer.",
           "Do not state acceptance rates or admissions statistics; the app sources those separately.",
           "Prefer schools in the catalog given, spelled exactly as listed. Never repeat a school already on the list.",
-        ].join("\n"),
+          bandFreeTextRule(labelsHidden),
+        ]
+          .filter(Boolean)
+          .join("\n"),
         prompt: [
           b.steer ? `Counselor's steer: ${b.steer}` : "",
           `Suggest ${b.count ?? 4} schools.`,
@@ -346,9 +359,12 @@ export default async function applicationAiRoutes(app: FastifyInstance) {
         });
       }
       if (rows.length === 0) return { recommendations: [] };
-      const { data, error } = await request.db.from("student_college_recommendations").insert(rows).select("*");
+      const { data, error } = await request.db.from("student_college_recommendations").insert(rows).select(CLIENT_COLUMNS.student_college_recommendations);
       if (error) throw fromPostgrest(error);
-      return { recommendations: (data ?? []).map((r) => toRecommendation(r as Row)) };
+      // `fit` isn't client-readable (20261230100001): the tags just written, read back by these rows' ids.
+      const fill = await hiddenFiller(serviceClient(), request.profile.role, studentId, request.log);
+      const saved = await fill("student_college_recommendations", (data ?? []) as unknown as Row[]);
+      return { recommendations: saved.map((r) => toRecommendation(r)) };
     }
   );
 

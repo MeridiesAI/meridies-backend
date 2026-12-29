@@ -159,10 +159,18 @@ check("…and has no awards to list", quiet?.scholarships?.awards?.won?.length =
 
 // ---- the database says the same --------------------------------------------
 
-const direct = await fetch(`${SB}/rest/v1/student_colleges?id=eq.${mit}`, {
+// `select=id`: student_colleges has column grants (20261230100001), so returning `*` would be refused (42501) and roll
+// the write back before RLS mattered. With a granted column, only RLS can make this change nothing.
+const statusBefore = await sql(`select status from public.student_colleges where id = '${mit}'`);
+const direct = await fetch(`${SB}/rest/v1/student_colleges?id=eq.${mit}&select=id`, {
   method: "PATCH",
   headers: { apikey: ANON, Authorization: `Bearer ${outsider.token}`, "Content-Type": "application/json", Prefer: "return=representation" },
   body: JSON.stringify({ status: "denied" }),
 });
 const changed = await direct.json();
-check("RLS: another student's direct write changes nothing", Array.isArray(changed) ? changed.length === 0 : !direct.ok);
+const statusAfter = await sql(`select status from public.student_colleges where id = '${mit}'`);
+check(
+  "RLS: another student's direct write changes nothing",
+  direct.status === 200 && Array.isArray(changed) && changed.length === 0 && statusBefore !== "denied" && statusAfter === statusBefore,
+  `${direct.status} ${JSON.stringify(changed).slice(0, 80)} ${statusBefore} -> ${statusAfter}`
+);

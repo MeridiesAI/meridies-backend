@@ -92,9 +92,14 @@ export async function rest(token, method, path, body, headers = {}) {
   return json;
 }
 
-/** Bulk insert through PostgREST; returns the inserted rows. */
-export const insertRows = (token, table, rows) =>
-  rows.length === 0 ? Promise.resolve([]) : rest(token, "POST", `/rest/v1/${table}`, rows, { Prefer: "return=representation" });
+/**
+ * Bulk insert through PostgREST; returns the inserted rows. `select` names the columns returned, for a table whose
+ * clients can't read every column (the list tables' `fit`, 20261230100001: `*` is refused there).
+ */
+export const insertRows = (token, table, rows, select) =>
+  rows.length === 0
+    ? Promise.resolve([])
+    : rest(token, "POST", `/rest/v1/${table}${select ? `?select=${select}` : ""}`, rows, { Prefer: "return=representation" });
 
 /** The API as a signed-in user. */
 export async function api(token, method, path, body) {
@@ -264,7 +269,7 @@ export async function seedRoster(counselor, studentIds) {
         const c = catalog[(i + k * 3) % catalog.length];
         return { student_id: id, college_id: c.id, name: c.name, round: ROUNDS[k], fit: FITS[k % 3], status: k < 2 ? "in-progress" : "not-started", sort_order: k + 1 };
       }).filter((row, k, all) => all.findIndex((r) => r.college_id === row.college_id) === k)
-    ));
+    ), "id");
   }
 
   const KINDS = ["essay", "document", "test-registration", "custom"];
