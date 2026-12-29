@@ -2,6 +2,8 @@
 
 *Effective January 1, 2027.*
 
+*If you used Meridies before this version was published, the changes that affect you apply after we notify you, as Section 13 explains.*
+
 This Privacy Policy explains how MERIDIESAI INC (“Meridies,” “we,” “us”) collects, uses, shares, and protects personal information through our website at meridiesai.com, our platform at app.meridiesai.com, Meridies Match at match.meridiesai.com, and related communications and support (the “Services”).
 
 The short version: Meridies is a workspace for college admissions consultants, counseling firms, and schools (“Consultants”), and Meridies Match (“Match”) introduces students and families to independent Consultants. Section 14 explains how Match handles information, and Section 15 explains how we handle college students’ application stories. We never sell personal information, and we will not start. We never use student information for advertising. We do not allow our AI providers to train their models on information in Meridies.
@@ -20,13 +22,13 @@ For Consultant account information, website visitors, and Meridies Match, Meridi
 
 **2.3 Messages.** Emails and text messages sent and received through the Services, including recipient addresses and phone numbers, delivery status, replies, and opt-out status.
 
-**2.4 Connected accounts.** If a Consultant connects Google (Google Drive and Google Calendar) or Microsoft (OneDrive and Outlook Calendar), we receive the account’s email address, the specific files the Consultant selects through a file picker, and the calendar events needed for calendar features, including events the Consultant books through Meridies. Access tokens are stored encrypted.
+**2.4 Connected accounts.** If a Consultant connects Google (Google Drive and Google Calendar), Microsoft (OneDrive and Outlook Calendar), or Zoom (to create meeting links), we receive the account’s email address, the specific files the Consultant selects through a file picker, and the calendar events needed for calendar features, including events the Consultant books through Meridies. For Zoom, we send the meeting’s title and time and receive its link. Access tokens are stored encrypted.
 
 **2.5 AI conversations.** Prompts and responses in the AxIS assistant are saved in the Consultant’s workspace so they can be revisited.
 
 **2.6 Usage and device information.** Log information such as IP address, browser type, pages requested, and timestamps; feature usage and active time used to provide time-saved reports to Consultants; and browser push notification subscriptions if a user enables notifications.
 
-**2.7 Website visitors and demo requests.** When you book a demo on our website, our scheduling provider, Cal.com, collects your name, email address, and the answers you provide, such as your firm name and number of students. Our website does not use analytics, advertising pixels, or advertising cookies.
+**2.7 Website visitors and demo requests.** When you book a demo on our website, our scheduling provider, Cal.com, collects your name, email address, and the answers you provide, such as your firm name and number of students. Our website does not use advertising pixels or advertising cookies. Section 7 explains how we count visits.
 
 ## 3. How We Use Information
 
@@ -51,7 +53,7 @@ We share information only as follows:
 
 - With service providers that help us run the Services, such as hosting, database, AI, email, text messaging, and payment providers. They may use the information only to provide services to us. Our current list of subprocessors is in Annex A of our [Student Data Addendum](/student-data-addendum).
 - Within a Consultant’s workspace, according to the roles and sharing settings the Consultant chooses. For example, parents see only what the Consultant shares with them.
-- With services you connect, such as Google or Microsoft, at your direction.
+- With services you connect, such as Google, Microsoft, or Zoom, at your direction.
 - For legal reasons, when required by law or legal process, or to protect the rights, safety, and security of our users, the public, or Meridies.
 - In a business transfer, such as a merger or acquisition, to a successor that agrees to protect the information under terms at least as protective as this policy.
 - With consent, when you direct us to share. For example, a college student’s de-identified application story is shown to Consultants only after the student agrees (Section 15).
@@ -66,11 +68,11 @@ Meridies’s use and transfer of information received from Google APIs to any ot
 
 We use cookies and similar technologies that are necessary to sign you in and keep the Services secure, and browser storage to remember simple preferences, such as dismissing an announcement.
 
-We do not use analytics or advertising cookies. The demo scheduling tool on our website is provided by Cal.com, which may set its own cookies under its privacy policy.
+We do not use analytics or advertising cookies. To count visits and see how fast pages load, our websites and apps use Cloudflare Web Analytics. It records the page address, the site that linked to it, the type of browser and device, the country, and load times. It does not use cookies, does not store anything on your device, and does not follow you across other sites. We keep it off pages opened with a private link, such as a parent’s family page. The demo scheduling tool on our website is provided by Cal.com, which may set its own cookies under its privacy policy.
 
 ## 8. Data Retention
 
-Consultant accounts and workspace data, including student and family information, are kept while the subscription is active. After a subscription ends, the Consultant has 30 days to export data. We then delete it from our active systems within 90 days after the subscription ends, and from backups within 30 days after that.
+Consultant accounts and workspace data, including student and family information, are kept while the subscription is active. After a subscription ends, the Consultant has 30 days to export data. After that, we keep it until the Consultant asks us to delete it or we close the account. When a Consultant asks, by writing to team@meridiesai.com, we delete it from our active systems within 30 days, and it leaves our backups within 30 days after that. We do not delete ended accounts automatically.
 
 AxIS conversations are kept until a user deletes them or the workspace is deleted.
 
@@ -117,14 +119,14 @@ This section covers Meridies Match at match.meridiesai.com. Where it differs fro
 **14.2 Information from students.** To make a card, a student gives us:
 
 - their first name;
-- their own email address, used only to log in;
+- their own email address, used as Section 14.8 describes;
 - graduation year, city and state, and high school;
 - GPA, test scores, and other tests, if they choose to share them;
-- activities, a fun fact, their dream school, and what they want help with.
+- activities, a fun fact, and their dream school.
 
-The student may answer by voice or by typing. To start a Connection, or to ask a Consultant who is not yet on Match to join, the student gives us a parent’s or guardian’s email address. The student may also add how the parent prefers to be contacted, a phone number, and good times to call. If a student turns on Face ID, Touch ID, or another passkey, their device keeps the fingerprint or face data and never sends it to us. We receive only a public key. We also record which Match link a student opened to reach us (a short code, such as "Instagram bio"). We keep it with the student's card and delete it with the card.
+The student may answer by voice or by typing. Voice typing uses the speech service built into the student’s own browser or phone, which may process the audio under its maker’s terms; we never receive or keep the audio. To start a Connection, or to ask a Consultant who is not yet on Match to join, the student gives us a parent’s or guardian’s email address. If a student turns on Face ID, Touch ID, or another passkey, their device keeps the fingerprint or face data and never sends it to us. We receive only a public key. We also record which Match link a student opened to reach us (a short code, such as "Instagram bio"). We keep it with the student's card and delete it with the card.
 
-**14.3 Information from parents.** We record a parent’s answers to our emails and family page: approvals, declines, ended connections, contact preferences, whether they have heard from a Consultant, whether the student ended up working with a Consultant (Section 14.15), whether they agree to a results follow-up and the answers they give (Section 14.16), reports that something is wrong, and requests to stop emails.
+**14.3 Information from parents.** We record a parent’s answers to our emails and family page: approvals, declines, ended connections, how they prefer to be contacted (including a phone number and good times, if they give them), whether they have heard from a Consultant, whether the student ended up working with a Consultant (Section 14.15), whether they agree to a results follow-up and the answers they give (Section 14.16), reports that something is wrong, and requests to stop emails. When a parent approves, we also keep the date and the version of the Terms they agreed to.
 
 **14.4 Information from Consultants.** A Consultant who joins Match gives us their account details and profile, which includes:
 
@@ -134,7 +136,7 @@ The student may answer by voice or by typing. To start a Connection, or to ask a
 - prices, which only the Consultant and our team can see;
 - links to their website, LinkedIn, or booking page.
 
-A Consultant also tells us, when we ask, whether they ended up working with a family they connected with (Section 14.15), and whether they have reached a family.
+We also keep the date and version of the Terms a Consultant accepted. A Consultant tells us, when we ask, whether they ended up working with a family they connected with (Section 14.15), and whether they have reached a family.
 
 We review each Consultant before their profile goes live. As part of that review, we may gather public information about them, such as their own website and professional listings.
 
@@ -143,7 +145,7 @@ We review each Consultant before their profile goes live. As part of that review
 **14.6 Who sees what.**
 
 - **Before a parent approves:** Consultants can see the general part of a student’s card: graduation year, GPA, test scores, dream school, and city. This general information is not sensitive. It is how Consultants decide whether they are a good fit.
-- **After a parent approves a Connection:** that Consultant also sees the student’s high school, activities, and fun fact, and the parent’s email, plus phone number and best times if given. The parent receives the Consultant’s name and email.
+- **After a parent approves (or, for a later Connection, once it starts):** that Consultant also sees the student’s high school, state, activities, and fun fact, and the parent’s email, plus phone number and best times if given. The parent receives the Consultant’s name and email.
 - **Never shown to any Consultant:** the student’s name and the student’s email.
 - **If a Consultant has linked their Meridies workspace:** each approved Connection is copied there, containing only what that Consultant can already see on Match. When a parent ends the Connection, the parent’s email is removed from that workspace copy.
 - **Students:** see a Consultant’s profile under a first name and last initial.
@@ -153,11 +155,11 @@ We review each Consultant before their profile goes live. As part of that review
 
 - the Consultant has linked their Meridies workspace and the parent’s approval of the Connection is in place (the Connection is active);
 - the student’s workspace record is linked to the student’s Match card, and **both the student and the student’s Consultant agreed to that link in the workspace**;
-- **a parent or guardian turned sharing on for that Connection in Match** while the student is under 18, or the student did, once they are 18 or older.
+- **a parent or guardian turned sharing on for that Connection in Match.** This stays the parent’s or guardian’s choice after the student turns 18, as Section 14.11 explains.
 
 If any of these stops being true, nothing more is sent. When it is on, Match sends the Consultant’s workspace only the general card facts (graduation year, GPA, test scores, dream school, and up to three activity names), never the student’s name, the student’s email, or the parent’s email. The workspace keeps them as suggestions for the Consultant to review. They do not change the student’s workspace record unless the Consultant or student accepts them. Match sends fresh facts while sharing stays on, and we keep only the latest copy.
 
-Turning sharing off (the parent, or the student once 18 or older, at any time), ending the Connection, ending the link in the workspace, or deleting the card stops it, and we delete the copy we hold for the workspace link. A copy a Consultant has already accepted into their own record is the Consultant’s information, handled under their workspace terms and Section 14.7. If a person uses only Match, or only the workspace, none of this applies and the two products do not exchange information about them.
+Turning sharing off (the parent, at any time), ending the Connection, ending the link in the workspace, or deleting the card stops it, and we delete the copy we hold for the workspace link. A copy a Consultant has already accepted into their own record is the Consultant’s information, handled under their workspace terms and Section 14.7. If a person uses only Match, or only the workspace, none of this applies and the two products do not exchange information about them.
 
 **14.7 What we do not do.** We do not sell personal information from Match, and we will not sell it in the future. We do not share it for targeted or cross-context behavioral advertising. We do not send marketing to students or parents. Apart from the general card information in Section 14.6 and the optional sharing in Section 14.6A, we do not share a student’s or parent’s personal information with anyone except as stated in this section and Section 5, which covers service providers, legal reasons, and business transfers. A successor in a business transfer must keep these promises.
 
@@ -165,7 +167,7 @@ Turning sharing off (the parent, or the student once 18 or older, at any time), 
 
 - 6-digit login codes;
 - messages about their own account, such as security notices or changes to this policy;
-- if a parent has agreed to the results follow-up in Section 14.16, the same results form we send the parent (and, once a student is 18 or older, only if the student has agreed).
+- if a parent has agreed to the results follow-up in Section 14.16, the same results form we send the parent. We send it to the student only if the wording they agreed to when they made their card says so.
 
 It is never shown to Consultants or parents, and it is deleted with the student’s card.
 
@@ -173,18 +175,20 @@ We email parents only about their student’s Connections and requests:
 
 - approval requests and reminders;
 - a notice each time a Connection is made;
+- a short note a few days after a Connection starts, asking whether the Consultant has been in touch. If the parent says not yet, we remind the Consultant, and the Consultant can see that this one answer was given (the one exception to Section 14.14);
 - check-ins afterwards, about two weeks, one month, and two months after a Connection starts, asking whether the student ended up working with the Consultant (Section 14.15);
 - a summary of open requests;
+- once, to ask whether we may follow up on college results (Section 14.16);
 - only if the parent says yes, a short results form in December and April of the student’s senior year (Section 14.16).
 
-Our email provider tells us whether each email was delivered, bounced, or marked as spam. We use this information only to make sure approval requests arrive.
+Our email provider tells us whether each email was delivered, opened, bounced, or marked as spam. We use this to make sure approval requests arrive, to show a student whether their parent’s approval email arrived or was opened, and to see, in totals, where families get stuck. We do not use it to profile anyone.
 
 **14.9 How we measure Match.** We keep a first-party record of the steps people reach in Match, for example “finished the form” or “parent approved,” so we can see where people get stuck. The record contains:
 
 - the step, the role (student, parent, or Consultant), and an internal ID;
 - no names, email addresses, or free text.
 
-It is not shared or sold. We delete it after 12 months. Match uses no third-party analytics, advertising pixels, or advertising cookies.
+It is not shared or sold. We delete it after 12 months. Match uses no advertising pixels or advertising cookies. Visits are counted without cookies, as Section 7 explains.
 
 To keep out bots, Match uses Cloudflare Turnstile, which looks at technical signals from the browser.
 
@@ -196,14 +200,16 @@ To keep out bots, Match uses Cloudflare Turnstile, which looks at technical sign
 
 AI does not decide who a student sees or which Connections are approved. Under Anthropic’s commercial terms, it may not train its models on this information.
 
-**14.11 Ages and parents.** Match is for students aged 13 to 17. Students must confirm they are at least 13. Students under 13 may not use Match, and if we learn a card belongs to a child under 13, we delete it. A parent or guardian approves before any Consultant sees more than the general card. A parent may also:
+**14.11 Ages and parents.** Match is for students aged 13 to 17. Students must confirm they are at least 13. Students under 13 may not use Match, and if we learn a card belongs to a child under 13, we delete it. A parent or guardian approves a student’s first Connection before any Consultant sees more than the general card. After that, each new Connection takes effect right away, the parent is emailed, and the parent can end it at any time. A parent may also:
 
 - decline;
 - approve one Consultant at a time, or several named Consultants at once;
 - end any Connection later;
 - turn on or off the sharing described in Section 14.6A;
 - stop our emails;
-- ask us to delete the card.
+- delete the card.
+
+Turning 18 does not change who decides. For as long as the card exists, a parent or guardian keeps making the choices this Section 14 gives to parents. A student of any age can delete their own card at any time from Account, which ends every Connection, and keeps the rights in Section 11. There is one exception: a small number of cards made before December 18, 2026 by students who told us they were 18 or older have no parent on file. Those students make these choices themselves.
 
 **14.12 Retention and your choices.**
 
@@ -227,9 +233,9 @@ Section 11 explains the privacy rights available to everyone.
 
 **14.14 How we use Match information to understand outcomes.** We use what students, parents, and Consultants tell us in Match, including card information, check-in answers, and results answers, to run and improve Match, to review the quality of introductions, and to produce combined statistics, for example how many introductions led to students working with a Consultant. We do this inside Meridies. We do not show one family’s answers to a Consultant, we do not publish them, we do not sell them, and we do not use them for advertising. Anything we share outside Meridies is aggregated or de-identified so that it cannot reasonably identify a student, parent, or Consultant.
 
-**14.15 Check-ins about working together.** About two weeks, one month, and two months after a Connection starts, we ask the parent, and separately the Consultant, one question: did the student end up working with the Consultant? The answers are “yes,” “no,” and “still talking.” A parent answers with one tap in an email. A Consultant answers on their Match dashboard, and we remind them by email. We keep each answer with its date. A “yes” or a “no” ends the questions for the person who gave it. “Still talking” means we ask again at the next date. We do not show a parent’s answer to the Consultant, or a Consultant’s answer to the family. We use the answers as described in Section 14.14. A parent can stop all our emails about their student at any time, which also stops these check-ins. Answering is optional for parents. Consultants who join Match agree to answer honestly, as Part C of our Terms says.
+**14.15 Check-ins about working together.** About two weeks, one month, and two months after a Connection starts, we ask the parent, and separately the Consultant, one question: did the student end up working with the Consultant? The answers are “yes,” “no,” and “still talking.” A parent answers with one tap on a page our email links to. A Consultant answers on their Match dashboard, and we remind them by email. We keep each answer with its date. A “yes” or a “no” ends the questions for the person who gave it. “Still talking” means we ask again at the next date. We do not show a parent’s answer to the Consultant, or a Consultant’s answer to the family. We use the answers as described in Section 14.14. A parent can stop all our emails about their student at any time, which also stops these check-ins. Answering is optional for parents. Consultants who join Match agree to answer honestly, as Part C of our Terms says.
 
-**14.16 Results follow-up (optional).** If a student has connected with a Consultant, we may ask a parent, once, by email, whether we may follow up on the student’s college results. If the student is 18 or older, we ask the student instead. We ask nothing further, and send no forms, unless the answer is yes. If it is yes, in December and April of the student’s senior year we send a one-minute form to the parent’s email and to the student’s own email. The same form link goes to both, and the first answer is the one we keep. The form asks for up to eight schools, the result at each (admitted, waitlisted, deferred, denied, withdrew, or still waiting), and, in April, where the student plans to enroll. It does not ask for financial aid amounts. We use these answers only as described in Section 14.14, and we never show them to Consultants or publish them. The parent (or the student, once 18 or older) can choose “Don’t ask again” in any form or on the family page at any time, and we stop. Withdrawing does not undo answers already given, which stay with the card until it is deleted.
+**14.16 Results follow-up (optional).** If a student has connected with a Consultant, we may ask a parent, once, by email, whether we may follow up on the student’s college results. We ask nothing further, and send no forms, unless the answer is yes. If it is yes, in December and April of the student’s senior year we send a one-minute form to the parent’s email and, as Section 14.8 describes, to the student’s own email. The same form link goes to both, and the first answer is the one we keep. The form asks for up to eight schools, the result at each (admitted, waitlisted, deferred, denied, withdrew, or still waiting), and, in April, where the student plans to enroll. It does not ask for financial aid amounts. We use these answers only as described in Section 14.14, and we never show them to Consultants or publish them. The parent can turn this off on the family page at any time, and anyone who receives the form can choose “Don’t ask again” in it. Either one stops it. Withdrawing does not undo answers already given, which stay with the card until it is deleted.
 
 ## 15. College Students’ Application Stories
 

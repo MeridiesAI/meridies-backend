@@ -1,6 +1,8 @@
 # Student Data Addendum
 
-*Effective November 18, 2026.*
+*Effective January 1, 2027.*
+
+*If Customer accepted an earlier version, this version applies to Customer 30 days after Meridies gives notice of it, or when Customer accepts it, if sooner.*
 
 This Student Data Addendum (“Addendum”) is part of the Meridies Terms of Service (“Terms”) between MERIDIESAI INC (“Meridies”) and Customer. It explains how Meridies protects information about students and their families. Capitalized terms not defined here have the meanings given in the Terms. If this Addendum conflicts with the Terms on the handling of Student Data, this Addendum controls.
 
@@ -51,7 +53,7 @@ This Student Data Addendum (“Addendum”) is part of the Meridies Terms of Ser
 
 **4.4 Third-Party Services chosen by Customer.** When Customer connects a Third-Party Service, such as Google or Microsoft, data exchanged with that service at Customer’s direction is governed by Customer’s agreement with that provider. These providers are not Meridies Subprocessors.
 
-**4.4A Information linked from Meridies Match.** If Customer’s Authorized User and a student both agree to link the student’s workspace profile to the student’s Meridies Match card, and a parent or guardian (or the student, once 18 or older) turns on sharing in Match, Meridies adds the Match card’s general facts to the workspace only as suggestions for Customer to review. They do not change the student’s record until Customer or the student accepts them. Once accepted they are Student Data under this Addendum. Meridies handles the Match side under the Privacy Policy, Section 14.6A. Customer can end the link at any time, which stops further sharing, and Meridies deletes the suggestions it holds for that link.
+**4.4A Information linked from Meridies Match.** If Customer’s Authorized User and a student both agree to link the student’s workspace profile to the student’s Meridies Match card, and a parent or guardian turns on sharing in Match, Meridies adds the Match card’s general facts to the workspace only as suggestions for Customer to review. They do not change the student’s record until Customer or the student accepts them. Once accepted they are Student Data under this Addendum. Meridies handles the Match side under the Privacy Policy, Section 14.6A. Customer can end the link at any time, which stops further sharing, and Meridies deletes the suggestions it holds for that link.
 
 **4.4B Application stories.** If Customer’s Authorized User is switched on for the Application Stories library, they may read de-identified profiles contributed by college students who agreed to share them. These profiles are not Student Data of Customer, and Meridies holds them under the Privacy Policy, Section 15. The Authorized User must not try to identify or contact anyone in a story, must not copy or share stories outside Customer’s practice, and must not present a story to a family as a prediction. Meridies records which stories an Authorized User opens and whether they marked a story useful, and may switch off access at any time. Customer’s own Student Data is never added to the library.
 
@@ -85,7 +87,7 @@ This Student Data Addendum (“Addendum”) is part of the Meridies Terms of Ser
 
 **8.1 During the subscription.** Meridies retains Student Data for as long as Customer’s subscription is active, unless Customer or an authorized user deletes it sooner.
 
-**8.2 After the subscription ends.** Customer may export Student Data for 30 days after its subscription ends. Meridies will delete Customer’s Student Data from its active systems within 90 days after the subscription ends, and from backups within 30 days after that.
+**8.2 After the subscription ends.** Customer may export Student Data for 30 days after its subscription ends. After that, Meridies keeps Customer’s Student Data until Customer asks Meridies to delete it or Meridies closes the account. When Customer asks, by writing to team@meridiesai.com, Meridies will delete Customer’s Student Data from its active systems within 30 days, and from backups within 30 days after that. Meridies does not delete ended accounts automatically. Until it is deleted, this Addendum continues to protect the data, and Meridies will not use it except to store it, secure it, and return it to Customer.
 
 **8.3 Exceptions.** Meridies may keep (a) De-identified Data; (b) billing and transaction records and acceptance records that it must keep for legal, tax, or accounting purposes; and (c) Student Data that it is legally required to preserve. Any retained data remains subject to this Addendum.
 
@@ -113,13 +115,13 @@ Each Subprocessor below processes Student Data on Meridies’s behalf. Meridies 
 
 - **Supabase, Inc.** Database, user authentication, and file storage. Student Data involved: all Student Data stored in the Services. Location: United States.
 - **Railway Corporation.** Hosting for the Meridies application server. Student Data involved: Student Data processed by the application. Location: United States.
-- **Vercel Inc. and Cloudflare, Inc.** Hosting and delivery of the Meridies website and web application. Student Data involved: page requests and session information. Location: United States and a global network.
+- **Cloudflare, Inc.** Hosting and delivery of the Meridies website and web application, protection from bots, and cookieless visit counts. Student Data involved: page requests and session information. Location: United States and a global network.
 - **Anthropic, PBC.** AI model provider for AI Features. Student Data involved: Student Data needed for the AI Feature in use. Location: United States.
 - **Resend (Plus Five Five, Inc.).** Email delivery. Student Data involved: recipient email addresses and message content. Location: United States.
 - **Twilio Inc.** Text message delivery. Student Data involved: phone numbers and message content. Location: United States.
 - **Stripe, Inc.** Subscription billing for Customers, and payments through Customers’ own Stripe accounts. Student Data involved: Customer billing information, and, for the payments feature, information about the families paying Customer. Location: United States.
 
-Customer-enabled integrations, which are not Subprocessors: Google (Google Drive, Google Calendar) and Microsoft (OneDrive, Outlook Calendar), when Customer chooses to connect them.
+Customer-enabled integrations, which are not Subprocessors: Google (Google Drive, Google Calendar), Microsoft (OneDrive, Outlook Calendar), and Zoom (meeting links), when Customer chooses to connect them.
 
 ## Annex B: Security Measures
 

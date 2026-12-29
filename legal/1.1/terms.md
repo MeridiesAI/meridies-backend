@@ -2,6 +2,8 @@
 
 *Effective January 1, 2027.*
 
+*If you accepted an earlier version, this version applies to you 30 days after we give you notice of it, or when you accept it, if sooner.*
+
 These Terms of Service (“Terms”) are an agreement between MERIDIESAI INC, a Delaware corporation (“Meridies,” “we,” “us”), and the person or organization that creates a Meridies account or signs an Order Form (“Customer” or “you”). They govern access to and use of the Meridies platform at app.meridiesai.com, the website at meridiesai.com, Meridies Match at match.meridiesai.com, and all related features, AI tools, and support (together, the “Services”).
 
 Part A applies to Customers and their staff. Part B applies to students and parents invited to the Services. Part C applies to everyone who uses Meridies Match. Part D applies to application stories. The Student Data Addendum and the Privacy Policy are part of these Terms.
@@ -164,7 +166,7 @@ Meridies and its licensors own the Services, including all software, designs, co
 
 **15.4 Termination by Meridies for convenience.** Meridies may terminate Customer’s subscription for any reason by giving 30 days’ notice, and will refund any prepaid fees for the period after termination.
 
-**15.5 Effect of termination.** When a subscription ends, access to the Services ends for Customer, its Authorized Users, and the End Users connected to Customer’s workspace. Customer may export Customer Data for 30 days after the subscription ends. Meridies will then delete Customer Data as described in the Student Data Addendum. Customer should notify its students and families before its subscription ends. Sections 4 (for amounts owed), 6.4 through 6.6, 7.3, 9, 10, 13, 14.1, 15.5, and 16 through 21 survive termination.
+**15.5 Effect of termination.** When a subscription ends, access to the Services ends for Customer, its Authorized Users, and the End Users connected to Customer’s workspace. Customer may export Customer Data for 30 days after the subscription ends. After that, Meridies keeps or deletes Customer Data as described in Section 8.2 of the Student Data Addendum. Customer should notify its students and families before its subscription ends. Sections 4 (for amounts owed), 6.4 through 6.6, 7.3, 9, 10, 13, 14.1, 15.5, and 16 through 21 survive termination.
 
 ## 16. Warranties and Disclaimers
 
@@ -244,25 +246,25 @@ We review Match Consultants before their profiles go live. That review is limite
 
 **C2. Who can use Match.**
 
-- **Students:** must be at least 13 years old and in high school. A student under 18 may use Match only with a parent’s or guardian’s permission. A parent or guardian approves before any Match Consultant sees more than the student’s general card.
-- **Match Consultants:** must be at least 18 and must be the person named in their profile.
+- **Students:** must be at least 13 years old and in high school. A student under 18 may use Match only with a parent’s or guardian’s permission. A parent or guardian approves the student’s first connection before any Match Consultant sees more than the student’s general card; after that, each new connection starts right away and the parent is emailed and can end it at any time.
+- **Match Consultants:** must be at least 18, must be the person named in their profile, and must accept these terms when they sign up or when we ask.
 
 **C3. Your login.** Students log in with a code we email them, or with a passkey on their own device. Keep your email account secure and don’t share login codes. Anyone with access to your email can log in to your card. Make only one card, for yourself. Keep your information accurate.
 
 **C4. Parents and guardians.** A parent or guardian can:
 
-- approve or decline each request;
+- approve or decline the first request (later ones start right away, and the parent can end any connection);
 - approve several named Match Consultants at once, which counts as approving each of them;
 - end any connection later;
 - stop our emails;
 - choose whether to take part in the optional follow-ups in Section C4B;
-- ask us to delete their student’s card.
+- delete their student’s card.
 
-When you approve a connection, you agree that we may share the information described in the Privacy Policy with that Match Consultant, and theirs with you.
+When you approve a connection, you confirm that you are the student’s parent or legal guardian, and you agree to these terms and that we may share the information described in the Privacy Policy with that Match Consultant, and theirs with you. Your first approval also covers later connections your student makes. We email you about each one, and you can end any of them. These choices stay with you after the student turns 18, except as Section 14.11 of the Privacy Policy explains.
 
-**C4A. Linking with a Consultant’s Workspace (optional).** If a Match Consultant also uses Meridies Workspace, a student, the student’s Consultant, and a parent or guardian (or the student, once 18 or older) may each agree to keep the student’s Workspace profile up to date from the Match card, as the Privacy Policy describes in Section 14.6A. Nothing is shared unless every one of them has agreed, and any of them can turn it off at any time. Information shared this way arrives in the Consultant’s workspace as suggestions to review. Once a Consultant accepts it, it is part of the Consultant’s workspace and is governed by their terms with Meridies, and Match Consultants agree to treat it as Section C5 requires.
+**C4A. Linking with a Consultant’s Workspace (optional).** If a Match Consultant also uses Meridies Workspace, a student, the student’s Consultant, and a parent or guardian may each agree to keep the student’s Workspace profile up to date from the Match card, as the Privacy Policy describes in Section 14.6A. Nothing is shared unless every one of them has agreed, and any of them can turn it off at any time. Information shared this way arrives in the Consultant’s workspace as suggestions to review. Once a Consultant accepts it, it is part of the Consultant’s workspace and is governed by their terms with Meridies, and Match Consultants agree to treat it as Section C5 requires.
 
-**C4B. Check-ins and results follow-up.** About two weeks, one month, and two months after a connection starts, we ask the parent and the Match Consultant whether the student ended up working with the Match Consultant. Answering is optional for parents. If a parent agrees, we may also send a short results form in December and April of the student’s senior year, as the Privacy Policy describes in Sections 14.15 and 14.16. A parent (or the student, once 18 or older) can say no or stop at any time. We use these answers only as the Privacy Policy describes, and we do not show them to Match Consultants or publish them.
+**C4B. Check-ins and results follow-up.** About two weeks, one month, and two months after a connection starts, we ask the parent and the Match Consultant whether the student ended up working with the Match Consultant. Answering is optional for parents. If a parent agrees, we may also send a short results form in December and April of the student’s senior year, as the Privacy Policy describes in Sections 14.15 and 14.16. A parent can say no or stop at any time, and so can anyone who receives the form. We use these answers only as the Privacy Policy describes, and we do not show them to Match Consultants or publish them.
 
 **C5. Rules for Match Consultants.** If you are a Match Consultant, you agree to:
 
