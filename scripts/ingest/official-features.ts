@@ -16,7 +16,7 @@
  * airports  Nearest commercial airport for every college with coordinates in college_stats, from the committed
  *           scripts/ingest/data/us-commercial-airports.csv (refresh it with scripts/ingest/airports-refresh.ts).
  *
- * Needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY and migration 20261229300001 applied (eada and computed rows are
+ * Needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY and migration 20261229820001 applied (eada and computed rows are
  * refused before it). Only catalog colleges (colleges.unitid) are written. Idempotent: a second run rewrites the same
  * rows, and only this source's row per college and attribute (official data from other sources is never touched).
  * --dry-run reads the catalog and prints what it would write, writing nothing.

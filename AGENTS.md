@@ -3755,7 +3755,7 @@ this phase; it lays what the later phases (odds and scoring, the form, CDS, craw
 
 - **One value per source** (`college_feature_values`, `20261222000001`): one row per (college, attribute,
   `source_type` in ipeds | scorecard | clery | eada | cds | computed | licensed | scraped; eada and computed since
-  `20261229300001`), with `source_year`, the 0-1 `value`, the
+  `20261229820001`), with `source_year`, the 0-1 `value`, the
   `raw` number and a quote/URL. Which one counts is decided in code on every read (`lib/featurePrecedence.ts`
   `pickFeature` / `pickAll`): official > the practice's counselor note > licensed > scraped; inside a tier the newer
   year, then the newer extraction, then the order of `SOURCE_TYPES` (so equal rows never flip between reads); null is
@@ -4003,8 +4003,8 @@ group 0.7, same 2-digit family 0.4) using what is below.
   `test/integration/college-completions.test.mjs`.
 - **Merge order with the other v2 PRs (2026-12-28):** the production workflow runs `supabase db push --linked` without
   `--include-all`, so a migration file that sorts before production's newest applied one is refused. Merge and apply
-  in timestamp order: `20261229300001` (official data, #275), then `20261229400001`-`02` (this), then `20261229500001`
-  (learning, #273). If a later one has already been applied, rename the waiting files to a timestamp after it before
+  in timestamp order (applied: `20261229400001`-`02` this, `20261229500001` learning #273; re-dated 2026-12-29: official
+  data #275 `20261229820001`, crawl #276 `…830001`, CDS #277 `…840001`). If a later one has already been applied, rename the waiting files to a timestamp after it before
   merging (only comments and docs mention them; update those too). Never `migration repair`.
 
 ## List builder v2: learning (`20261229500001`; `lib/listLearnedWeights.ts`, `scripts/learn/list-weights.ts`)
@@ -4063,7 +4063,7 @@ in phase 2. v1 never reads any of it.
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.
 
-## List builder v2: official data not in `college_stats` (`20261229300001`)
+## List builder v2: official data not in `college_stats` (`20261229820001`)
 
 What the spec's 17-parameter table needs from federal data, checked 2026-12-28: **already loaded** in `college_stats`
 by the Scorecard ingest (which republishes IPEDS), so not loaded again: 4-year graduation rate (`grad_rate_on_time`),
@@ -4083,7 +4083,7 @@ coordinates. **Added here**, into `college_feature_values` (rules `lib/ingest/of
 - `airport_access`, source **`computed`**: straight-line miles from `college_stats` coordinates to the nearest airport
   in `scripts/ingest/data/us-commercial-airports.csv` (OurAirports, large/medium with scheduled service, 517 rows;
   refresh: `scripts/ingest/airports-refresh.ts`). raw = miles; value = 1 - miles/120, floored at 0.
-- **Two new source types** (`20261229300001`, the CHECK only): `eada` and `computed`, both in the official tier of
+- **Two new source types** (`20261229820001`, the CHECK only): `eada` and `computed`, both in the official tier of
   `lib/featurePrecedence.ts` (`computed` = worked out in code from official numbers and a fixed public list, never a
   model or a page). `SOURCE_TYPES` grew to 8, so `readFeatureValues` now reads 12 colleges a call (1,000 / (10 x 8)).
 - **Nothing reads them yet.** They are not core features: `readFeatureValues` filters to `CORE_FEATURE_KEYS`, so v1

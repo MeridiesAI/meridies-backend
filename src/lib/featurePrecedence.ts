@@ -9,7 +9,7 @@
  *
  * `eada` is the Equity in Athletics file (Department of Education); `computed` is a value worked out only from
  * official numbers and a fixed public list, never a model or a page (airport distance from the Scorecard coordinates).
- * Both added by 20261229300001.
+ * Both added by 20261229820001.
  *
  * Inside a tier the newer `source_year` wins (a row with no year counts as older than any year), then the newer
  * `extracted_at`. A null value is "the source doesn't say" and is skipped, never read as 0. Pure: no I/O.
