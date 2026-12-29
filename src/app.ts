@@ -121,6 +121,7 @@ import pushRoutes from "./routes/push.js";
 import studentBookingRoutes from "./routes/studentBooking.js";
 import contractHubRoutes from "./routes/contractHub.js";
 import forumRoutes from "./routes/forums.js";
+import matchLinkRoutes from "./routes/matchLinks.js";
 import publicBookingRoutes from "./routes/publicBooking.js";
 
 export function buildApp() {
@@ -336,6 +337,7 @@ export function buildApp() {
   app.register(publicBookingRoutes);
   app.register(contractHubRoutes);
   app.register(forumRoutes);
+  app.register(matchLinkRoutes);
   startSweepInterval(app);
   startExtractionRecovery(app);
 

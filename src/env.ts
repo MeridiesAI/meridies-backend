@@ -46,6 +46,8 @@ const envSchema = z.object({
   // 404 agreements_off unless "true". Stays off in production until the consent
   // wording in lib/agreementConsent.ts has been reviewed. Not a certified e-signature.
   AGREEMENTS_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
+  // The student/consultant link to Meridies Match (routes/matchLinks.ts). Off unless "true".
+  MATCH_LINK_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
   // List-match scoring (lib/listMatch.ts, lib/listMatchLoad.ts): Build College Lists ranks each band by match score
   // instead of odds alone, and the server loads the embedding model at boot. Off unless "true"; off, the list
   // builder's answer is byte for byte what it was.

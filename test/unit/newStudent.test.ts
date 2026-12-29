@@ -67,6 +67,11 @@ test("setup steps clear themselves as the record fills in", () => {
   const some = { ...none, academics: true, guardian: true, colleges: true };
   assert.deepEqual(
     openSteps(COUNSELOR_STEPS, some).map((s) => s.key),
+    ["polygon", "recommend", "activities", "meeting", "profile"]
+  );
+  // The counselor's list names the profile only while the student has skipped it.
+  assert.deepEqual(
+    openSteps(COUNSELOR_STEPS, { ...some, profile: true }).map((s) => s.key),
     ["polygon", "recommend", "activities", "meeting"]
   );
   assert.deepEqual(openSteps(STUDENT_STEPS, some).map((s) => s.key), ["profile", "activities", "details"]);
@@ -77,7 +82,7 @@ test("setup steps clear themselves as the record fills in", () => {
   assert.equal(openSteps(COUNSELOR_STEPS, all).length, 0);
 });
 
-test("the profile step clears once the questionnaire has any answer", () => {
+test("hasAnswers is still any answer (the invitation card uses it); the profile step needs the core ones", () => {
   assert.equal(hasAnswers({ gpa: "3.9" }), true);
   assert.equal(hasAnswers({}), false);
   assert.equal(hasAnswers(null), false);
