@@ -39,6 +39,7 @@ import { ESSAY_TEXT_COLUMNS, essayTextState, type EssayTextState } from "../lib/
 import { badRequest, forbidden, fromPostgrest, HttpError, notFound } from "../lib/errors.js";
 import { resolveStudentId } from "../lib/guards.js";
 import { CLIENT_COLUMNS, hiddenFiller } from "../lib/fitColumns.js";
+import { bandFreeTextRule, labelsHiddenFor } from "../lib/listV2Labels.js";
 import { serviceClient } from "../lib/supabase.js";
 import { requireStudentAiTools } from "../lib/practiceSettings.js";
 import {
@@ -262,10 +263,13 @@ export default async function applicationAiRoutes(app: FastifyInstance) {
       const studentId = await resolveStudentId(request, b.studentId, "edit");
       const brief = await studentBrief(request, studentId);
 
-      const [catalog, listed, recs] = await Promise.all([
+      const [catalog, listed, recs, labelsHidden] = await Promise.all([
         request.db.from("colleges").select("id, name, slug, aka, city, state").order("name").limit(500),
         request.db.from("student_colleges").select("name, college_id").eq("student_id", studentId).limit(200),
         request.db.from("student_college_recommendations").select("name, college_id, status").eq("student_id", studentId).limit(200),
+        // The student reads each recommendation's `why`: keep the band out of it when their labels are hidden
+        // (lib/listV2Labels.ts BAND_FREE_TEXT_RULE; asked after the edit check above).
+        labelsHiddenFor(serviceClient(), studentId, request.log),
       ]);
       if (catalog.error) throw fromPostgrest(catalog.error);
       const colleges = (catalog.data ?? []) as Row[];
@@ -287,7 +291,10 @@ export default async function applicationAiRoutes(app: FastifyInstance) {
           "Every school needs one specific 'why this student, this school' line: a generic reason is a wrong answer.",
           "Do not state acceptance rates or admissions statistics; the app sources those separately.",
           "Prefer schools in the catalog given, spelled exactly as listed. Never repeat a school already on the list.",
-        ].join("\n"),
+          bandFreeTextRule(labelsHidden),
+        ]
+          .filter(Boolean)
+          .join("\n"),
         prompt: [
           b.steer ? `Counselor's steer: ${b.steer}` : "",
           `Suggest ${b.count ?? 4} schools.`,

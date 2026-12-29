@@ -3985,8 +3985,21 @@ Reach / Target / Safety column straight from PostgREST, for anyone**; the API se
   migration turns into 42501 (the college list board would fail for everyone). This code reads only granted columns and
   works with or without the file, so approve the migration job after Railway has deployed the commit. Not in
   `REQUIRED_SCHEMA`. Rollback: `grant select on public.<table> to authenticated` for the four tables.
+- **The band in AI-written reasons** (spec decision "Labels switch, reasons"): two routes store a band beside free text
+  the student can read, AxIS recommended schools (`POST /application/college-list/recommendations/axis`, `why`) and
+  `POST /ai/college-list` (`college_list_items.note`, `college_list_variants.strategy` / `rationale`; never called by the
+  app). Both ask `labelsHiddenFor(svc, studentId, log)` (`lib/listV2Labels.ts`: hidden for that student whoever is
+  asking; `studentHidesFit` is it plus "the caller is a student") and add `bandFreeTextRule(hidden)` to the system
+  prompt; when not hidden the prompt is unchanged. A new AI route that stores a band beside student-readable text does
+  the same (`test/unit/list-v2-band-free-text.test.ts` checks both routes).
 - **Not covered:** the Colleges search's `fit` filter and estimated fit (`search_colleges`, v1's model computed from the
   numbers the caller sends) is a computation, not a stored band; a student can still ask it about their own numbers.
+  Reasons written before this change, or while the counselor's switch was on, or by a model that ignores the rule, can
+  still name the band: `why` through the API, and `note` / `strategy` / `rationale` through PostgREST (those columns
+  stay client-readable). Awaiting Elvin's call (spec decision table).
+- **Tests that ask PostgREST about these tables' row rules** must name granted columns (`select=id,name`, a
+  `return=representation` write with `&select=id`): `select=*` is refused (42501) before RLS is asked, so a check that
+  accepts any error would pass without testing RLS (`parent-accounts`, `college-results` were fixed for this).
 - Tests: `test/unit/fit-columns.test.ts`; `test/integration/list-fit-db.test.mjs` (persona suite: the grants, PostgREST as
   student and counselor, every API path still serving the tag); `test/integration/list-v2-labels.test.mjs` (the hidden v2
   student on every API path and through PostgREST).

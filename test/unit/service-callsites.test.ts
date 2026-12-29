@@ -331,6 +331,10 @@ const REVIEWED = [
   "routes/records.ts",
   "routes/applicationAi.ts",
   "lib/context/index.ts",
+  // routes/ai.ts (POST /ai/college-list) and routes/applicationAi.ts (AxIS recommended schools): after the route's
+  // resolveStudentId(..., "edit"), lib/listV2Labels.ts labelsHiddenFor reads the same two flags of the student's
+  // counselor to decide whether the prompt keeps the band out of the reasons the student can read. Reads only.
+  "routes/ai.ts",
   "lib/accountability.ts", "lib/aiBudget.ts", "lib/anthropic.ts", "lib/axis/attachments.ts", "lib/axis/drafts/state.ts", "lib/axis/llm.ts", "lib/caseloadTransfer.ts", "lib/documentClaim.ts", "lib/documentExtraction.ts", "lib/email.ts", "lib/eventsDiscovery.ts", "lib/heartbeat.ts", "lib/highSchoolProfile.ts", "lib/profileUpdateDocument.ts", "lib/imports/jobs.ts",
   "lib/imports/files.ts", "lib/imports/heldAddresses.ts", "lib/imports/invitations.ts", "lib/imports/mapping.ts", "lib/imports/retention.ts", "lib/imports/stage.ts",
   "lib/ingest/linkCheck.ts", "lib/ingest/run.ts", "lib/limits.ts", "lib/listLearning.ts", "lib/listMatchLoad.ts", "lib/myInvitations.ts", "lib/newStudentIntake.ts", "lib/oauth.ts", "lib/practiceSettings.ts",

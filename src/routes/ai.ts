@@ -27,6 +27,8 @@ import { cleanEstimate, EXTRA_NODE_KEYS, POLYGON_ESTIMATE_SYSTEM, polygonEstimat
 import { essayShaped } from "../lib/proseGuard.js";
 import { toEssayReview } from "../lib/serialize.js";
 import { loadPolygon } from "../lib/studentPage.js";
+import { bandFreeTextRule, labelsHiddenFor } from "../lib/listV2Labels.js";
+import { serviceClient } from "../lib/supabase.js";
 
 const BASE_SYSTEM = [
   "You support independent college counselors at Meridies.",
@@ -493,6 +495,9 @@ export default async function aiRoutes(app: FastifyInstance) {
       const ctx = await buildStudentContext(request, b.studentId, "student-ai");
       const brief = ctx.text;
       const contextUsed = { used: ctx.used, omitted: ctx.omitted };
+      // The student reads these rows' `note`, `strategy` and `rationale`: keep the band out of them when their
+      // labels are hidden (lib/listV2Labels.ts BAND_FREE_TEXT_RULE; read after the edit check above).
+      const labelsHidden = await labelsHiddenFor(serviceClient(), b.studentId, request.log);
 
       const result = await runStructured<{
         variants: {
@@ -508,8 +513,11 @@ export default async function aiRoutes(app: FastifyInstance) {
           BASE_SYSTEM,
           "Build balanced reach/target/likely lists. Every school needs a specific 'why this student, this school' — a generic reason is a wrong answer.",
           "Do not state acceptance rates or admissions statistics as fact; the app sources those separately.",
+          bandFreeTextRule(labelsHidden),
           UNTRUSTED_DATA_RULE,
-        ].join("\n"),
+        ]
+          .filter(Boolean)
+          .join("\n"),
         contextUsage: contextUsed,
         prompt: `${b.strategy ? `Counselor's steer: ${b.strategy}\n\n` : ""}Build ${b.variants ?? 2} distinct list variants.\n\n${brief}`,
         toolName: "college_lists",
