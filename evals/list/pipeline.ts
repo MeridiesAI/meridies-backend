@@ -72,7 +72,7 @@ export function toV2School(s: FixtureSchool, cips: readonly string[]): V2School 
     retention: s.retention,
     programs,
     totalAwards,
-    // list_v2_programs' `families` (20261229600001): every 2-digit family the school has.
+    // list_v2_programs' `families` (20261229800001): every 2-digit family the school has.
     families: s.programs ? new Set(Object.keys(s.programs).map((g) => g.slice(0, 2))) : null,
     core: s.core,
     // The attribute read: core features plus the CDS / official keys, one winner per key.

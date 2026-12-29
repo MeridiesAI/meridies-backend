@@ -3836,7 +3836,7 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
 
-## List builder v2: the 17 parameters (`20261229600001`, `20261229600002`)
+## List builder v2: the 17 parameters (`20261229800001`, `20261229800002`)
 
 Spec section "Parameters and attributes", with the review's defaults; every open choice is in the spec's decision table
 (2026-12-28 rows, all marked "proposed by builder, awaiting Elvin" until he confirms them). **Still only for counselors with `profiles.list_match_v2` and `LIST_MATCH_ENABLED` on.**
@@ -3862,14 +3862,14 @@ Spec section "Parameters and attributes", with the review's defaults; every open
   `net_price` and `support_programs` (`UNLOGGED_ATTRIBUTES`).
 - **Reads** (`lib/listV2Load.ts`): the form and the support picks on the caller's client; every key in
   `V2_ATTRIBUTE_KEYS` (`PARAM_FEATURE_KEYS` + `CORE_FEATURE_KEYS`: the card path needs every core key, review of #278)
-  from `college_feature_values` in ONE `list_v2_feature_rows` call per 2,000 colleges (`20261229600002`: raw per-source
+  from `college_feature_values` in ONE `list_v2_feature_rows` call per 2,000 colleges (`20261229800002`: raw per-source
   rows, null values left out, precedence still in code; before it, PGRST202 -> the plain selects, about 50 requests a
   run), with the caller's practice's counselor-note values (`college_counselor_notes`, newest note
   per college and key, precedence by `pickFeature`; a student's own run sees no notes); `student_faculty_ratio` from
   college_stats; v1's loader with `{ features: false, opportunityPick: "weighted", extraInterest }` (v1 calls it with no
   options and is unchanged).
 - **CIP credit**: `majorMatchOf` (exact group 1.0, family 0.4, times rank weight). Families come from
-  `list_v2_programs`' new `families` field (`20261229600001`, same signature; deploy order either; without it no family
+  `list_v2_programs`' new `families` field (`20261229800001`, same signature; deploy order either; without it no family
   credit; not in `REQUIRED_SCHEMA`).
 - **Opportunity score (v2 only)**: top 3 by cosine x category weight from each school's `V2_OPPORTUNITY_CANDIDATES` (10)
   most similar active programs (`opportunityRawWeighted`); the form's free text joins the interest paragraph.
@@ -3877,9 +3877,8 @@ Spec section "Parameters and attributes", with the review's defaults; every open
 - Tests: `test/unit/list-v2-params.test.ts`, `list-v2-form.test.ts`, `list-v2-form-score.test.ts`, `list-v2-load.test.ts`;
   the evals' form personas and checks; `test/integration/list-v2.test.mjs` checks `list_v2_feature_rows`.
 - **Migration order**: the production migration workflow (no `--include-all`) refuses a file that sorts before the
-  newest applied one. This PR's `20261229600001`-`02` sort after every other open v2 PR's (#277 `…000001`, #276
-  `…100001`, #275 `…300001`, #273 `…500001`), so apply them LAST; if this PR has to go first, rename the still-waiting
-  files of those PRs to timestamps after `20261229600002` before they merge. Never `migration repair`.
+  newest applied one, and two files may never share a version. Re-dated 2026-12-29 to `20261229800001`-`02` (after
+  main's `20261229700001`); the waiting v2 data PRs (#275, #276, #277) are re-dated after this stack. Never `migration repair`.
 - **Learning (#273) is merged in** (2026-12-28): `planV2Scoring` is the ONE weights / scoring-version step and applies
   the learned weights on both paths, student first (see the learning section below). Learning reads only `v2-cards-`
   rows: the two paths' weights are keyed differently (card features vs the 17 parameters) and e.g. `graduation` /
@@ -6247,4 +6246,4 @@ meridies-landing's `content/legal/`: when the website's text changes, add a new 
 ### Core profile onboarding and the Match student link
 
 - **Skipping the questionnaire is a To-Do until the core answers are in** (`lib/studentSetup.ts`: `PROFILE_CORE_KEYS`, `PROFILE_CORE_MIN` = 5 of 8, `coreAnswered`, used by both `setupFacts` and `setupFactsFromRow`). The counselor's setup list gets a matching `profile` step. Tests: `test/unit/student-setup-core.test.ts`.
-- **Match student link** (`20261229600001_match_links.sql`, `lib/matchLink.ts`, `routes/matchLinks.ts`, machine routes in `routes/matchSync.ts`; **off unless `MATCH_LINK_ENABLED=true`**, 404 `match_link_off`; DB errors 503 `match_link_unavailable`). Tables `match_student_links` (not `match_links`, which is the consultant-level link code) and `match_student_snapshots`. A link is `pending → active` only when the student AND the assigned counselor both confirm; the student's Match identity comes from the existing Connect (`match_links` → `pipeline_contacts.student_id` → `match_leads`), never from a client, and a student with no Connect is refused (409 `match_link_no_connect`). Data flows only while `dataMayFlow` is true: switch on, link active, both confirmed, a Match student ref and **Match's own consent** (`POST /match/student-links/consent`, a parent's for a minor; withdrawing ends the link and deletes the snapshot). `POST /match/student-links/snapshot` takes a strict allowlist (grad year, GPA, SAT/ACT, dream school, three activity names) and stores a suggestion; it never writes a student record. A lead removal ends the links. Writes use the service client (allowlisted in `service-callsites.test.ts`) after the caller's own RLS read. **The migration SQL has not been run against a real database yet.** Tests: `test/unit/match-link.test.ts`.
+- **Match student link** (`20261229800001_match_links.sql`, `lib/matchLink.ts`, `routes/matchLinks.ts`, machine routes in `routes/matchSync.ts`; **off unless `MATCH_LINK_ENABLED=true`**, 404 `match_link_off`; DB errors 503 `match_link_unavailable`). Tables `match_student_links` (not `match_links`, which is the consultant-level link code) and `match_student_snapshots`. A link is `pending → active` only when the student AND the assigned counselor both confirm; the student's Match identity comes from the existing Connect (`match_links` → `pipeline_contacts.student_id` → `match_leads`), never from a client, and a student with no Connect is refused (409 `match_link_no_connect`). Data flows only while `dataMayFlow` is true: switch on, link active, both confirmed, a Match student ref and **Match's own consent** (`POST /match/student-links/consent`, a parent's for a minor; withdrawing ends the link and deletes the snapshot). `POST /match/student-links/snapshot` takes a strict allowlist (grad year, GPA, SAT/ACT, dream school, three activity names) and stores a suggestion; it never writes a student record. A lead removal ends the links. Writes use the service client (allowlisted in `service-callsites.test.ts`) after the caller's own RLS read. **The migration SQL has not been run against a real database yet.** Tests: `test/unit/match-link.test.ts`.

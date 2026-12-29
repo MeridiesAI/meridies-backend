@@ -132,7 +132,7 @@ export type V2School = {
   /** The school's total bachelor's degrees awarded; null = no program data (unknown). Absent: sum `programs`. */
   totalAwards?: number | null;
   /**
-   * The 2-digit CIP families of ALL the school's bachelor's programs (list_v2_programs' `families`, 20261229600001),
+   * The 2-digit CIP families of ALL the school's bachelor's programs (list_v2_programs' `families`, 20261229800001),
    * for the 0.4 family credit. Absent or null = not known (before the migration): no family credit.
    */
   families?: ReadonlySet<string> | null;

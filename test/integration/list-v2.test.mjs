@@ -52,7 +52,7 @@ const enabled = (await call(owner.token, "GET", "/health")).body && process.env.
   check("...and refuses more than 50 groups", tooMany.status === 400, `${tooMany.status}`);
 }
 
-// list_v2_feature_rows (20261229600002): every candidate's per-source attribute rows in one call (review of #278).
+// list_v2_feature_rows (20261229800002): every candidate's per-source attribute rows in one call (review of #278).
 {
   // Two probe keys no other suite uses, on a catalog school, so no other suite's data is touched.
   const college = await sql(`select id from public.colleges order by id desc limit 1`);
