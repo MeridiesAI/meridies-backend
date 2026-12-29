@@ -576,7 +576,7 @@ test("loading: crawl v2's values and programs are read only for list builder v2;
   assert.ok(v2.get(B)!.core! > plain.get(B)!.core!, "list builder v2 reads crawl v2's value over v1's scrape");
   assert.ok(v2Seen.every((a) => a.p_crawl_v2 === true));
 
-  // A database without 20261229100001: v2 falls back to the four-argument call.
+  // A database without 20261229830001: v2 falls back to the four-argument call.
   const oldSeen: Record<string, unknown>[] = [];
   const old = (await loadListMatch(deps(world({ rpcSeen: oldSeen, noCrawlV2Arg: true }), svc, { crawlV2: true }).d, STUDENT_ID, [A, B]))!;
   assert.ok(old.get(B)!.opportunityRaw !== null);

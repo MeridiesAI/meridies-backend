@@ -240,7 +240,7 @@ async function readFeatures(db: Db, ids: string[], now: number, log: Log, crawlV
 export const FEATURE_VALUES_MIGRATION = "20261222000001_college_feature_values";
 let perSourceMissingUntil = 0;
 
-/** Crawl v2's rows (20261229100001): read only for list builder v2. */
+/** Crawl v2's rows (20261229830001): read only for list builder v2. */
 export const CRAWL_V2_SOURCE = "scraped_v2";
 
 /**
@@ -333,7 +333,7 @@ async function readOpportunities(db: Db, ids: string[], vector: number[], topK: 
   const perCall = topK === MATCH_CONFIG.topK ? OPPORTUNITY_CHUNK : Math.max(1, Math.min(OPPORTUNITY_CHUNK, Math.floor(1000 / topK)));
   for (const part of chunks(ids, perCall)) {
     const args = { p_college_ids: part, p_embedding: embedding, p_weights: PRIOR_WEIGHTS, p_top_k: topK };
-    // p_crawl_v2 is sent only when on, so v1 lists call exactly what they called before 20261229100001. A database
+    // p_crawl_v2 is sent only when on, so v1 lists call exactly what they called before 20261229830001. A database
     // without that file doesn't know the argument: v2 then reads v1's rows (there are no v2 rows without it).
     let { data, error } = await db.rpc("match_college_opportunities", crawlV2 ? { ...args, p_crawl_v2: true } : args);
     if (error && crawlV2 && (error.code === "PGRST202" || error.code === "42883")) ({ data, error } = await db.rpc("match_college_opportunities", args));

@@ -39,7 +39,7 @@ type Log = { info(o: object, m?: string): void; warn(o: object, m?: string): voi
 const LEASE = "college-crawl-v2";
 /** 20 colleges at up to 300 fetches each, one a second per site, three at a time: well under this. */
 const LEASE_TTL_SECONDS = 8 * 60 * 60;
-const MIGRATIONS = "20261124000007_college_source_pages.sql, 20261222000001_college_feature_values.sql and 20261229100001_list_v2_crawl.sql";
+const MIGRATIONS = "20261124000007_college_source_pages.sql, 20261222000001_college_feature_values.sql and 20261229830001_list_v2_crawl.sql";
 /** Crawl v2's own rows: its feature source and its programs' crawler tag. */
 const SOURCE = "scraped_v2";
 const CRAWLER = "v2";

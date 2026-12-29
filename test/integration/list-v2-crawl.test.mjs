@@ -1,4 +1,4 @@
-// Crawl v2 (20261229100001): it shares no row with the v1 crawl, and v1 lists read nothing it writes.
+// Crawl v2 (20261229830001): it shares no row with the v1 crawl, and v1 lists read nothing it writes.
 //   - match_college_opportunities: v1 rows only by default (the previous build's four-argument call); with
 //     p_crawl_v2, a college's crawler 'v2' rows once it has an active one, else its v1 rows
 //   - college_feature_values takes 'scraped_v2'; v1's college_core_features mirror never touches it

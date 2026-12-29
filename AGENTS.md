@@ -4064,7 +4064,7 @@ in phase 2. v1 never reads any of it.
   one test per guard, the gate, the read path on a fake client); `test/integration/list-learning.test.mjs` checks no
   client reads or writes the table.
 
-## List builder v2: crawl v2 (phase 5; `20261229100001`)
+## List builder v2: crawl v2 (phase 5; `20261229830001`)
 
 Spec "Data pipeline" -> "Crawl: three stages" and "Refresh". **A script and a by-hand workflow, never a request path:**
 nothing a counselor or student sees changes until the scoring reads the new rows (v2 users only, behind
@@ -4140,7 +4140,7 @@ else its v1 programs. v1 lists call the function with four arguments, exactly as
 - **Workflow** `crawl-v2-refresh.yml`: `workflow_dispatch` only (dry run on by default), `production-db` environment,
   keys from the Management API like `college-photos.yml`; **needs an `ANTHROPIC_API_KEY` secret on `production-db`** for
   a real run. The weekly/monthly crons are written and commented out: a person turns them on.
-- **Deploy order:** either. `20261229100001` adds four tables, `college_opportunities.crawler` (default 'v1'), the
+- **Deploy order:** either. `20261229830001` adds four tables, `college_opportunities.crawler` (default 'v1'), the
   'scraped_v2' source type, two functions, and replaces `match_college_opportunities` with a five-argument version
   whose new argument defaults to false (the previous build's four-argument call reads the same v1 rows). Not in
   `REQUIRED_SCHEMA`; without it the routes answer 503 `major_aliases_unavailable`, the script refuses to start, and a

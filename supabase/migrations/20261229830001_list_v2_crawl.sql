@@ -106,9 +106,10 @@ create index if not exists college_opportunities_college_crawler_idx
 -- 1c. college_feature_values: the 'scraped_v2' source
 -- ---------------------------------------------------------------------------
 
+-- Keeps 20261229820001's 'eada' and 'computed' (official data, #275) and adds 'scraped_v2'.
 alter table public.college_feature_values drop constraint if exists college_feature_values_source_type_check;
 alter table public.college_feature_values add constraint college_feature_values_source_type_check
-  check (source_type in ('ipeds', 'scorecard', 'clery', 'cds', 'licensed', 'scraped', 'scraped_v2'));
+  check (source_type in ('ipeds', 'scorecard', 'clery', 'eada', 'cds', 'computed', 'licensed', 'scraped', 'scraped_v2'));
 
 -- ---------------------------------------------------------------------------
 -- 1d. match_college_opportunities: v1 rows for v1 lists, v2 rows (where crawled) for v2 lists

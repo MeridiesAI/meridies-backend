@@ -19,7 +19,7 @@
  * college's line then shows the estimate for the pages it will actually extract, and what was spent.
  *
  * Needs SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY (and ANTHROPIC_API_KEY unless --dry-run), and
- * migrations 20261124000007, 20261222000001 and 20261229100001. Model calls spend the "college-features" system
+ * migrations 20261124000007, 20261222000001 and 20261229830001. Model calls spend the "college-features" system
  * budget (1,500 a month, shared with ingest:features). The first run downloads the embedding model (about 130 MB).
  * NEVER point this at production from a laptop's .env by accident: production runs go through the by-hand workflow
  * (.github/workflows/crawl-v2-refresh.yml).

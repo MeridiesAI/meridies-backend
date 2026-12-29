@@ -83,7 +83,7 @@ export function supabaseFeatureStore(svc: SupabaseClient): FeatureStore {
     },
 
     async opportunities(collegeId) {
-      // v1's own rows only: crawl v2's (crawler 'v2', 20261229100001) are never matched, missed or switched off here.
+      // v1's own rows only: crawl v2's (crawler 'v2', 20261229830001) are never matched, missed or switched off here.
       // Before that file there is no crawler column and no v2 row: the unfiltered read is the same rows.
       const read = (own: boolean) => {
         const q = svc.from("college_opportunities").select("id, name, source_url, content_hash, missed_runs, active").eq("college_id", collegeId);

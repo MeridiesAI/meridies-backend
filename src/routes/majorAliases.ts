@@ -1,6 +1,6 @@
 /**
  * /colleges/:id/major-aliases   a college's own names for its majors (crawl v2, spec "Majors" layer 2) and the
- * counselor's one-click correction of a name's CIP mapping (20261229100001).
+ * counselor's one-click correction of a name's CIP mapping (20261229830001).
  *
  *   GET  /colleges/:id/major-aliases                       any signed-in user (catalog data, read as the caller under
  *                                                          RLS and the column grant): the active names with their
