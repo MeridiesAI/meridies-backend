@@ -65,6 +65,10 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Counselor notes format | A short note (≤ 500 characters) plus one tag, private to the practice |
 | Per-counselor learning threshold | 50 choices |
 | Embedding model | Keep gte-small until the personas say otherwise |
+| Official data already in `college_stats` (4-year grad rate, retention, student-faculty ratio, enrollment, locale, coordinates) | Not copied into `college_feature_values`; scorers read `college_stats` (2026-12-28, official-data ingest) |
+| Athletics division source | EADA institution file (`source_type` `eada`, official tier): IPEDS only records NCAA membership, not the division. Value I-FBS 1, I-FCS 0.85, I no football 0.75, II 0.5, III 0.3, other associations 0.2 |
+| Safety (Clery) measure | On-campus criminal offenses (all 11), all campuses, mean of the file's years, per 1,000 total students; value = 1 − percentile among catalog schools; raw rate kept for per-list percentiles; low confidence |
+| Airport list and scale | Large/medium US airports with scheduled service from OurAirports (public domain), committed; `source_type` `computed` (official tier); value 1 at 0 miles, 0 at 120+ |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
 
 ### Build order (replaces the original order)

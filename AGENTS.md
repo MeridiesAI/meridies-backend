@@ -168,6 +168,7 @@ src/
 │   ├── listMatch.ts       # list matching (LIST_MATCH_ENABLED): student weights, core/opportunity/final scores, order inside a band, the explain check (pure)
 │   ├── listMatchLoad.ts   # list matching's reads: the student's record, the cached interest vector, core features, the opportunities RPC; the per-counselor v2 switch
 │   ├── featurePrecedence.ts # list builder v2: which source's value a college attribute takes (official > counselor note > licensed > scraped) (pure)
+│   ├── ingest/officialFeatures.ts # list builder v2: athletics division (EADA), campus safety (Clery), airport access (computed) into college_feature_values
 │   ├── listPrivacy.ts     # list builder v2: keeps the income range and support services out of log rows, prompts and written reasons (pure)
 │   ├── listV2Odds.ts      # list builder v2: odds from the admit rate and the student's distance from the school's mids; bands (pure)
 │   ├── cipCodes.ts, cipMatch.ts # list builder v2: NCES CIP 2020 4-digit groups (generated) and a typed major to groups (pure)
@@ -3727,7 +3728,8 @@ plan: `docs/superpowers/plans/2026-12-21-list-builder-v2-phase1-privacy-storage.
 this phase; it lays what the later phases (odds and scoring, the form, CDS, crawl v2) build on.
 
 - **One value per source** (`college_feature_values`, `20261222000001`): one row per (college, attribute,
-  `source_type` in ipeds | scorecard | clery | cds | licensed | scraped), with `source_year`, the 0-1 `value`, the
+  `source_type` in ipeds | scorecard | clery | eada | cds | computed | licensed | scraped; eada and computed since
+  `20261229300001`), with `source_year`, the 0-1 `value`, the
   `raw` number and a quote/URL. Which one counts is decided in code on every read (`lib/featurePrecedence.ts`
   `pickFeature` / `pickAll`): official > the practice's counselor note > licensed > scraped; inside a tier the newer
   year, then the newer extraction, then the order of `SOURCE_TYPES` (so equal rows never flip between reads); null is
@@ -3807,11 +3809,52 @@ and `notVerified` (the dealbreakers it was kept for because its data is unknown)
   at the range). The residual signal is readable only with service-role access, which can read the range itself. Written
   reasons that mention income or a support need are dropped (`reasonMentionsSensitive` in `explainPicks`, v1 too).
 - **Load:** one Build reads college_stats in parts of 100 ids (the gateway answers 414 past 8 KB of address), the
-  programs in one call, and core feature values 16 colleges a read, 4 reads at a time (`readFeatureValues`).
+  programs in one call, and core feature values 12 colleges a read (16 before `eada`/`computed`), 4 reads at a time (`readFeatureValues`).
 - **Distance:** `distanceApplied` is false on a v2 answer that relaxed Region.
 - **Deploy order:** either; `20261227000001` is the programs function only (not in `REQUIRED_SCHEMA`); without it and
   phase 1's tables v2 degrades (unknown programs and answers, v1 feature reads). Tests: `test/unit/list-v2-odds.test.ts`, `cip-match.test.ts`, `list-v2-score.test.ts`,
   `list-v2.test.ts`; `test/integration/list-v2.test.mjs` (the v2 half runs only with `LIST_MATCH_ENABLED=true`).
+
+## List builder v2: official data not in `college_stats` (`20261229300001`)
+
+What the spec's 17-parameter table needs from federal data, checked 2026-12-28: **already loaded** in `college_stats`
+by the Scorecard ingest (which republishes IPEDS), so not loaded again: 4-year graduation rate (`grad_rate_on_time`),
+retention (`retention_rate`), student-faculty ratio, undergraduate enrollment, setting (`locale`, IPEDS 11-43) and the
+coordinates. **Added here**, into `college_feature_values` (rules `lib/ingest/officialFeatures.ts`, keys
+`OFFICIAL_ATTRIBUTES` in `lib/listContract.ts`, script `scripts/ingest/official-features.ts`):
+
+- `athletics_division`, source **`eada`**: the Equity in Athletics institution file's `classification_name` (IPEDS
+  only says "NCAA member"). raw 1 I-FBS, 2 I-FCS, 3 I without football, 4 II, 5 III, 6 any other association; value 1,
+  0.85, 0.75, 0.5, 0.3, 0.2. A school absent from EADA is unknown (no row), never 0.
+- `campus_safety`, source **`clery`**: on-campus Clery offenses (all 11 columns), summed over the institution's
+  campuses (`UNITID_P` = unitid + 3-digit campus), averaged over the file's reported years (`FILTERyy` = 1), per 1,000
+  students (`Total`). raw = that rate; value = 1 - percentile rank among the catalog schools in the file (1 = fewest).
+  **Low confidence** (reported crimes; good reporting looks worse) and the percentile spans every Title IV school in
+  the catalog, cosmetology schools included, so a big university reads low: a scorer should percentile `raw` among its
+  own candidates. `source_year` = the newest calendar year in the file.
+- `airport_access`, source **`computed`**: straight-line miles from `college_stats` coordinates to the nearest airport
+  in `scripts/ingest/data/us-commercial-airports.csv` (OurAirports, large/medium with scheduled service, 517 rows;
+  refresh: `scripts/ingest/airports-refresh.ts`). raw = miles; value = 1 - miles/120, floored at 0.
+- **Two new source types** (`20261229300001`, the CHECK only): `eada` and `computed`, both in the official tier of
+  `lib/featurePrecedence.ts` (`computed` = worked out in code from official numbers and a fixed public list, never a
+  model or a page). `SOURCE_TYPES` grew to 8, so `readFeatureValues` now reads 12 colleges a call (1,000 / (10 x 8)).
+- **Nothing reads them yet.** They are not core features: `readFeatureValues` filters to `CORE_FEATURE_KEYS`, so v1
+  and the phase-2 v2 scorer are unchanged. The form's scorer (phase 3) reads them (add their keys to the read and
+  widen its per-read college count) together with the `college_stats` columns above.
+- **Running it** (a person, after the migration is applied; never in tests): dry run first, then the same without
+  `--dry-run`. Idempotent (upsert on college, attribute, source; other sources' rows untouched). Clery's main files
+  are old-format `.xls`, which nothing here reads: save `Oncampuscrime<yy><yy><yy>.xls` as CSV first.
+  `npx tsx --env-file=<env> scripts/ingest/official-features.ts eada --source-file EADA_2024-2025.zip --dry-run`
+  (downloads `https://ope.ed.gov/athletics/api/dataFiles/file?fileName=EADA_2024-2025.zip`),
+  `... clery Oncampuscrime222324.csv --source-file Crime2025EXCEL.zip --dry-run` (from
+  `https://ope.ed.gov/campussafety/api/dataFiles/file?fileName=Crime2025EXCEL.zip`), `... airports --dry-run`. File
+  lists: `https://ope.ed.gov/athletics/api/dataFiles/fileList`, `https://ope.ed.gov/campussafety/api/dataFiles/fileList`.
+  Yearly: EADA and Clery publish each autumn; a newer file's rows replace the old ones per school (a school missing
+  from the new file keeps its older row and year).
+- **Deploy order:** either; not in `REQUIRED_SCHEMA`. Before the migration the script's eada and computed writes are
+  refused by the CHECK (clery works). Tests: `test/unit/official-features.test.ts` (fixtures
+  `test/fixtures/clery-oncampus-sample.csv`, `eada-sample.zip`, `eada-instlevel-sample.xlsx`, `ourairports-sample.csv`;
+  synthetic unitids in the 900000 range).
 
 ## Anthropic / AI rules
 

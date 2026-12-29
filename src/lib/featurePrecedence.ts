@@ -5,13 +5,17 @@
  * `college_feature_values` keeps one row per (college, attribute, source), so a scrape never overwrites official
  * data and a source can be corrected without losing the others. The order is decided here, in code, on every read:
  *
- *   official (ipeds, scorecard, clery, cds)  >  the practice's counselor note  >  licensed  >  scraped
+ *   official (ipeds, scorecard, clery, eada, cds, computed)  >  the practice's counselor note  >  licensed  >  scraped
+ *
+ * `eada` is the Equity in Athletics file (Department of Education); `computed` is a value worked out only from
+ * official numbers and a fixed public list, never a model or a page (airport distance from the Scorecard coordinates).
+ * Both added by 20261229300001.
  *
  * Inside a tier the newer `source_year` wins (a row with no year counts as older than any year), then the newer
  * `extracted_at`. A null value is "the source doesn't say" and is skipped, never read as 0. Pure: no I/O.
  */
 
-export const SOURCE_TYPES = ["ipeds", "scorecard", "clery", "cds", "licensed", "scraped"] as const;
+export const SOURCE_TYPES = ["ipeds", "scorecard", "clery", "eada", "cds", "computed", "licensed", "scraped"] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
 
 export type FeatureRow = {
@@ -30,7 +34,9 @@ const TIER: Record<SourceType | "counselor", number> = {
   ipeds: 4,
   scorecard: 4,
   clery: 4,
+  eada: 4,
   cds: 4,
+  computed: 4,
   counselor: 3,
   licensed: 2,
   scraped: 1,
