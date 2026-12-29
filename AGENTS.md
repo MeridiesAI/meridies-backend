@@ -632,6 +632,11 @@ forget it.
   from the client UPDATE grant so days-in-stage can't be backdated. A
   stage's lifecycle group (Prospect, Lead, Client, Current) lives on the stage,
   never on the contact. No student reads any of it.
+- **A drag on the pipeline moves one card.** `PUT /pipeline/layout` takes the changed columns plus `moved`, the card
+  that was dragged (`move_pipeline_card`, `20261229700001`): only that card may change stage, and the others are
+  reordered only while they are still in the stage they are listed under, so a board opened before a teammate's move
+  can't undo it. Without `moved` (an older app, AxIS) or before the migration, `apply_pipeline_layout` writes every
+  listed card as before.
 - **Payment Tracker balances are derived, never stored.** `pipeline_packages`,
   `pipeline_invoices` and `pipeline_payments` hold integer cents and nothing
   else; there is deliberately no balance or status column. `lib/payments.ts`
@@ -3523,6 +3528,17 @@ conditional `scheduled -> queued` update before it is sent, so overlapping
 runs can't send it twice; one inside its counselor's quiet hours is moved to
 the next window. There is no in-process interval for this one.
 
+**Quiet hours never throw.** `accountability_settings.timezone` is free text (the
+app offers the browser's zone list, and the table takes any string), and this
+dispatcher and the student reminders read it inside one loop over every
+practice's rows. `inQuietHours` and `nextSendWindow` read the zone through
+`quietHoursZone` (lib/accountability.ts): the saved zone when this server's Intl
+knows it, else America/New_York, so one counselor's unreadable zone can't stop
+the run for the practices behind it. `PUT /accountability/settings` refuses a
+zone the server can't read (400, `settingsTimeZone`). The hour is read as h23
+from the parts (`hour12: false` wrote midnight as 24 on Node 20). Tests:
+`test/unit/quiet-hours-zone.test.ts`.
+
 **Parent alerts ride the second cron** (`lib/parentAlertDispatch.ts`; bug sweep 2026-11-28, J1; no migration).
 Before this nothing sent a parent alert that was left for later, so "Send escalations to parents automatically" and
 alerts held for quiet hours did nothing. Now `POST /communication/internal/dispatch` runs `dispatchParentAlerts` after
@@ -6227,3 +6243,8 @@ are for whoever reviews the PR.
 meridies-landing's `content/legal/`: when the website's text changes, add a new version folder and bump
 `TERMS_VERSION`. The team reads signatures in the Supabase table editor or exports them with
 `npm run terms:export`. A deleted account keeps its record (`user_id` becomes null).
+
+### Core profile onboarding and the Match student link
+
+- **Skipping the questionnaire is a To-Do until the core answers are in** (`lib/studentSetup.ts`: `PROFILE_CORE_KEYS`, `PROFILE_CORE_MIN` = 5 of 8, `coreAnswered`, used by both `setupFacts` and `setupFactsFromRow`). The counselor's setup list gets a matching `profile` step. Tests: `test/unit/student-setup-core.test.ts`.
+- **Match student link** (`20261229600001_match_links.sql`, `lib/matchLink.ts`, `routes/matchLinks.ts`, machine routes in `routes/matchSync.ts`; **off unless `MATCH_LINK_ENABLED=true`**, 404 `match_link_off`; DB errors 503 `match_link_unavailable`). Tables `match_student_links` (not `match_links`, which is the consultant-level link code) and `match_student_snapshots`. A link is `pending → active` only when the student AND the assigned counselor both confirm; the student's Match identity comes from the existing Connect (`match_links` → `pipeline_contacts.student_id` → `match_leads`), never from a client, and a student with no Connect is refused (409 `match_link_no_connect`). Data flows only while `dataMayFlow` is true: switch on, link active, both confirmed, a Match student ref and **Match's own consent** (`POST /match/student-links/consent`, a parent's for a minor; withdrawing ends the link and deletes the snapshot). `POST /match/student-links/snapshot` takes a strict allowlist (grad year, GPA, SAT/ACT, dream school, three activity names) and stores a suggestion; it never writes a student record. A lead removal ends the links. Writes use the service client (allowlisted in `service-callsites.test.ts`) after the caller's own RLS read. **The migration SQL has not been run against a real database yet.** Tests: `test/unit/match-link.test.ts`.
