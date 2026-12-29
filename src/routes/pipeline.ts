@@ -694,10 +694,14 @@ export default async function pipelineRoutes(app: FastifyInstance) {
     return { contacts: ((data ?? []) as unknown as Row[]).map((r) => toContact(r, ctx)) };
   });
 
-  /** Write a dragged layout back: { stageId: [contactId, ...] } in order. */
+  /**
+   * Write a dragged layout back: { stageId: [contactId, ...] } in order. `moved` is the card that was dragged: only it
+   * may change stage, so a board opened before a teammate's move can't undo that move. Without it (an older app, AxIS)
+   * every listed card is written into the stage it is listed under.
+   */
   app.put("/layout", { preHandler: write("pipeline:layout", 240) }, async (request) => {
     const b = z
-      .object({ layout: z.record(uuid, z.array(uuid).max(2000)) })
+      .object({ layout: z.record(uuid, z.array(uuid).max(2000)), moved: uuid.optional() })
       .strict()
       .parse(request.body);
     if (Object.keys(b.layout).length > 200) throw badRequest("Too many stages in one layout");
@@ -707,11 +711,13 @@ export default async function pipelineRoutes(app: FastifyInstance) {
     const ws = await loadWorkspace(request);
     const placed = new Map<string, string>();
     for (const [stageId, ids] of Object.entries(b.layout)) for (const id of ids) placed.set(id, stageId);
-    if (placed.size > 0) {
+    if (b.moved && !placed.has(b.moved)) throw badRequest("The moved card must be in the layout");
+    const checkReady = async (ids: string[]): Promise<void> => {
+      if (ids.length === 0) return;
       const { data, error: rowsError } = await request.db
         .from("pipeline_contacts")
         .select("id, stage_id, student_name, student_email, student_phone, parent_phone, info")
-        .in("id", [...placed.keys()]);
+        .in("id", ids);
       if (rowsError) throw crmError(rowsError);
       await assertActiveStudentReady(
         request,
@@ -720,7 +726,15 @@ export default async function pipelineRoutes(app: FastifyInstance) {
           .filter((row) => placed.get(String(row.id)) !== String(row.stage_id))
           .map((row) => ({ row, toStageId: placed.get(String(row.id)) as string }))
       );
+    };
+    if (b.moved) {
+      await checkReady([b.moved]);
+      const { error } = await request.db.rpc("move_pipeline_card", { p_layout: b.layout, p_moved: b.moved });
+      if (!error) return { ok: true };
+      // Before 20261229700001 is applied there is no such function: write the whole layout, as before.
+      if (error.code !== "PGRST202" && error.code !== "42883") throw crmError(error);
     }
+    await checkReady([...placed.keys()]);
     const { error } = await request.db.rpc("apply_pipeline_layout", { p_layout: b.layout });
     if (error) throw crmError(error);
     return { ok: true };

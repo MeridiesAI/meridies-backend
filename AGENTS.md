@@ -629,6 +629,11 @@ forget it.
   from the client UPDATE grant so days-in-stage can't be backdated. A
   stage's lifecycle group (Prospect, Lead, Client, Current) lives on the stage,
   never on the contact. No student reads any of it.
+- **A drag on the pipeline moves one card.** `PUT /pipeline/layout` takes the changed columns plus `moved`, the card
+  that was dragged (`move_pipeline_card`, `20261229700001`): only that card may change stage, and the others are
+  reordered only while they are still in the stage they are listed under, so a board opened before a teammate's move
+  can't undo it. Without `moved` (an older app, AxIS) or before the migration, `apply_pipeline_layout` writes every
+  listed card as before.
 - **Payment Tracker balances are derived, never stored.** `pipeline_packages`,
   `pipeline_invoices` and `pipeline_payments` hold integer cents and nothing
   else; there is deliberately no balance or status column. `lib/payments.ts`
