@@ -3877,7 +3877,7 @@ on; v1 students see no change** (the labels switch acts on v2 students only).
 - **Routes** (`routes/listForm.ts`; a missing table or column answers 503 `list_form_unavailable`):
   - `GET /students/:id/list-form` -> `{ answers | null, homeState, usable, updatedAt }`; `PUT` `{ answers:
     ListFormAnswers, homeState?: "XX" | null }` (omitted keeps it). Counselor or student; `resolveStudentId` view /
-    edit, then the caller's client (`student_list_preferences`, `attach_student_policies`). An income range or support
+    edit (which refuses collaborators app-wide: `profiles` RLS hides the student from them), then the caller's client (`student_list_preferences`, `attach_student_policies`). An income range or support
     pick in `answers` is a 400 (`listFormAnswersSchema` is strict, plus `assertNoSensitive`).
   - `GET/PUT /students/:id/list-form/private` `{ incomeBand: '0-30k' | '30-48k' | '48-75k' | '75-110k' | '110k+' |
     'prefer_not' | null, supportServices: ('first_gen' | 'disability' | 'tutoring' | 'mental_health' |

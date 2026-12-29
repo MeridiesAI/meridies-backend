@@ -31,7 +31,9 @@ check("their counselor reads it", pGet.status === 200 && pGet.body.answers?.budg
 const pPut = await call(P.token, "PUT", FORM, { answers: { ...answers, importance: { size: "somewhat" } } });
 check("their counselor edits it with them (home state kept when omitted)", pPut.status === 200 && pPut.body.homeState === "CA" && pPut.body.answers.importance.size === "somewhat", `${pPut.status} ${JSON.stringify(pPut.body)}`);
 const xcGet = await call(XC.token, "GET", FORM);
-check("a write collaborator from another firm reads it (the standard student rules)", xcGet.status === 200, `${xcGet.status}`);
+// The standard student guard (resolveStudentId) reads the student's profiles row, which RLS doesn't show a collaborator
+// (app-wide, not this feature's rule), so a collaborator is refused here like on every resolveStudentId route.
+check("a collaborator gets what every resolveStudentId route gives them (refused: profiles RLS hides the student)", xcGet.status === 403 || xcGet.status === 404, `${xcGet.status}`);
 for (const [who, u] of [["another student", S2], ["another firm's counselor", X], ["a firm colleague the student isn't shared with", P2]]) {
   const r = await call(u.token, "GET", FORM);
   check(`${who} can't read the form`, r.status === 403 || r.status === 404, `${r.status}`);
