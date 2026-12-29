@@ -7,6 +7,8 @@ import { packSections, type Section } from "./pack.js";
 import { OUTSIDE_SECTIONS, PROFILES, type Feature, type SectionName } from "./profiles.js";
 import { LOADERS } from "./sections.js";
 import type { ContextUsage, StudentContext } from "./types.js";
+import { attachHidden } from "../fitColumns.js";
+import { serviceClient } from "../supabase.js";
 
 export type { ContextUsage, StudentContext, Feature };
 
@@ -37,6 +39,8 @@ export async function buildStudentContext(
       essayBodies: profile.essayBodies,
       practiceReadsDocuments: settings.autoParseDocuments,
       trustedOnly: opts?.trustedOnly === true,
+      // A counselor's context (refused to anyone else above): the stored list tags, read by the rows' ids.
+      fill: (table, rows) => attachHidden(serviceClient(), table, rows, request.log),
     }))
   );
   const profileRow = results[profile.sections.indexOf("profile")];

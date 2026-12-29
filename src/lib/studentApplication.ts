@@ -7,6 +7,7 @@
 import { toCollegePhoto, type CollegePhotoRow } from "./collegePhotos.js";
 import { currentCycle } from "./supplementDocs.js";
 import { essayTextState } from "./essayText.js";
+import { CLIENT_COLUMNS } from "./fitColumns.js";
 
 type Row = Record<string, unknown>;
 
@@ -43,7 +44,8 @@ export const STAGE_STATUS: Record<BoardStage, "not-started" | "in-progress" | "s
 /** The catalog columns a list row embeds. */
 export const LIST_COLLEGE_COLUMNS =
   "id, slug, name, city, state, acceptance_rate, test_policy, application_fee_cents, deadlines, website";
-export const LIST_SELECT = `*, college:colleges(${LIST_COLLEGE_COLUMNS})`;
+/** A list row as a client may read it: every column but `fit` (20261229850001; lib/fitColumns.ts puts it back). */
+export const LIST_SELECT: string = `${CLIENT_COLUMNS.student_colleges}, college:colleges(${LIST_COLLEGE_COLUMNS})`;
 
 /** "Early Action" / "Regular Decision" / ... in colleges.deadlines, by round. */
 const PLAN_NAMES: Record<string, string[]> = {

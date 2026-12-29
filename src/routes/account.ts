@@ -57,6 +57,7 @@ import {
   type SummaryRow,
 } from "../lib/studentExport.js";
 import { serviceClient } from "../lib/supabase.js";
+import { CLIENT_COLUMNS, hiddenFiller, isFitTable } from "../lib/fitColumns.js";
 import { FORUM_COLUMNS, forumsMissing } from "../lib/forums.js";
 
 type Row = Record<string, unknown>;
@@ -113,19 +114,29 @@ async function exportStudent(request: FastifyRequest, studentId: string, chats: 
   const [profile, chatParts, ...tables] = await Promise.all([
     request.db.from("profiles").select("*").eq("id", studentId).maybeSingle(),
     readAxisChats(request.db, chats, onPage),
-    ...STUDENT_RECORD_TABLES.map((t) => readTable(request, t, "student_id", studentId, onPage)),
+    // The list tables' band columns aren't client-readable (20261229850001, lib/fitColumns.ts): read the rest, then
+    // put them back below for the rows read (null for a v2 student whose counselor keeps labels hidden).
+    ...STUDENT_RECORD_TABLES.map((t) =>
+      readTable(request, t, "student_id", studentId, onPage, isFitTable(t) ? CLIENT_COLUMNS[t] : "*")
+    ),
   ]);
   if (profile.error) throw fromPostgrest(profile.error);
   const records: Record<string, Row[]> = {};
   const skipped: string[] = [];
   const truncated: string[] = [];
-  tables.forEach((r, i) => {
+  let fill: Awaited<ReturnType<typeof hiddenFiller>> | null = null;
+  for (const [i, r] of tables.entries()) {
     const name = STUDENT_RECORD_TABLES[i]!;
     // A table this caller can't read at all (RLS/grants) is left out, not an error.
     if (r.error) skipped.push(name);
-    else if (r.rows.length) records[name] = r.rows;
+    else if (r.rows.length) {
+      if (isFitTable(name)) {
+        fill ??= await hiddenFiller(serviceClient(), request.profile.role, studentId, request.log);
+        records[name] = await fill(name, r.rows);
+      } else records[name] = r.rows;
+    }
     if (!r.error && r.truncated) truncated.push(name);
-  });
+  }
   for (const part of CHAT_PARTS) {
     const r = chatParts[part.table];
     if (r.error) skipped.push(part.record);

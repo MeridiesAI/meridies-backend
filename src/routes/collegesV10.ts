@@ -51,6 +51,7 @@ import { reasonCitesOnlyOwn, SCORING_VERSION_V1, studentWeights, type ExplainPro
 import { defaultMatchDeps, listMatchEnabled, listMatchV2For, loadListMatchRun, type MatchRun } from "../lib/listMatchLoad.js";
 import { bandCounts, buildListV2 } from "../lib/listV2.js";
 import { hideLabels, studentHidesFit, studentsSeeLabels } from "../lib/listV2Labels.js";
+import { attachHidden } from "../lib/fitColumns.js";
 import { loadListV2 } from "../lib/listV2Load.js";
 import { applyCdsOdds } from "../lib/cds/cdsOdds.js";
 import { loadLearnedWeights } from "../lib/listLearnedWeights.js";
@@ -1699,12 +1700,15 @@ export default async function collegeV10Routes(app: FastifyInstance) {
       }
 
       // Answer with what is stored, not what was meant to be.
+      // `fit` isn't client-readable (20261229850001): the rows as the student's own client sees them, then the tag
+      // put back for exactly those rows (lib/fitColumns.ts).
       const { data } = added.length
-        ? await request.db.from("student_colleges").select("id, name, fit").in("id", added.map((a) => a.rowId))
+        ? await request.db.from("student_colleges").select("id, name").in("id", added.map((a) => a.rowId))
         : { data: [] as Row[] };
-      const stored = new Map(((data ?? []) as Row[]).map((r) => [String(r.id), r]));
       // v2: the student sees the Reach / Target / Safety tag only when their counselor lets students see labels.
       const hideFit = added.length > 0 && (await studentHidesFit(serviceClient(), request.profile.role, studentId, request.log));
+      const visible = await attachHidden(serviceClient(), "student_colleges", (data ?? []) as Row[], request.log, hideFit);
+      const stored = new Map(visible.map((r) => [String(r.id), r]));
       return {
         added: added.map((a) => ({
           id: a.rowId,

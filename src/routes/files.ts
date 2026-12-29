@@ -1064,7 +1064,8 @@ async function readLink(request: FastifyRequest, row: Row) {
       .maybeSingle();
     const { data: colleges } = await request.db
       .from("student_colleges")
-      .select("name, round, fit")
+      // Name and round only: `fit` isn't client-readable (20261229850001) and a link's relevance doesn't need it.
+      .select("name, round")
       .eq("student_id", row.student_id as string)
       .limit(20);
     context = `Filed for this student: ${JSON.stringify({ student, colleges })}`;
