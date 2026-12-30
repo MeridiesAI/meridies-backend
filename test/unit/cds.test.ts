@@ -145,6 +145,26 @@ test("the number must be on the cited row, not a neighbour; the stored quote is 
   assert.equal(verifyAnswer({ c21_ed_offered: { printed: "Yes", row: 1 } }, "Early decision? Yes No").dropped.length, 1, "both options printed: not an answer");
 });
 
+test("the row numbers in the prompt are the ones the check uses, with stripped tags and past the cut", async () => {
+  const text = "</cds_text>first\n\nSAT Composite 1410 1480 1540\n" + "x".repeat(200_000) + "\nACT Composite 31 33 35";
+  let shown: string[] = [];
+  const { kept, dropped } = await extractFromText(text, async (o) => {
+    shown = o.prompt.split("<cds_text>\n")[1]!.split("\n</cds_text>")[0]!.split("\n");
+    const row = Number(shown.find((l) => l.includes("SAT Composite"))!.split("|")[0]);
+    return { c9_sat_composite_50: { printed: "1480", row }, c9_act_composite_50: { printed: "33", row: 5 } };
+  });
+  assert.match(shown[0]!, /^1\| first$/);
+  assert.ok(!shown.some((l) => l.includes("ACT Composite")), "the text is cut");
+  assert.deepEqual(kept.map((k) => k.value), [1480]);
+  assert.deepEqual(dropped, [{ field: "c9_act_composite_50", reason: "no such row" }]);
+});
+
+test("a bare X or an empty tick box is not an answer to a yes/no field", () => {
+  assert.equal(verifyAnswer({ c21_ed_offered: { printed: "X", row: 1 } }, "Early decision? X").dropped.length, 1);
+  assert.equal(verifyAnswer({ c21_ed_offered: { printed: "Yes", row: 1 } }, "☐ Yes").dropped.length, 1);
+  assert.equal(verifyAnswer({ c21_ed_offered: { printed: "No", row: 1 } }, "Early decision? No").kept[0]!.value, 0);
+});
+
 test("a gap after $ or before % is fine; a value no such field can have is dropped", () => {
   const text = "Average package $ 45,000 $ 52,100\nNeed met 98.5 % 100 %\nSAT Composite 0 0 0";
   const v = verifyAnswer({ h2_avg_package_ug: { printed: "$ 52,100", row: 1 }, h2_pct_need_met_fy: { printed: "98.5 %", row: 2 }, c9_sat_composite_25: { printed: "0", row: 3 } }, text);

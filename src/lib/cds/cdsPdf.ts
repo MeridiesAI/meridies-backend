@@ -6,7 +6,7 @@
  * code keeps a field only when:
  *
  *   - the row exists and the printed number is on it, as a whole number token (not part of a longer number), and
- *   - it parses to a number (flags: Yes or No on the row, not both), and
+ *   - it parses to a number (flags: the word Yes or No on the row, not both, no empty tick box; a bare X could be under either), and
  *   - it isn't a 0 for total applicants or admits, which is a blank total.
  *
  * The stored quote is taken from the text by code: the row with the ones just above and below (labels often wrap).
@@ -100,9 +100,9 @@ export function verifyAnswer(answer: unknown, text: string): { kept: Extracted[]
     }
     const quote = rows.slice(Math.max(0, n - 2), n + 1).filter(Boolean).join(" / ").slice(0, 500);
     if (CDS_FIELDS[key].kind === "flag") {
-      const yes = /^(yes|y|x)$/i.test(printed);
+      const yes = /^(yes|y)$/i.test(printed);
       const no = /^(no|n)$/i.test(printed);
-      if ((!yes && !no) || !new RegExp(`\\b${escapeRe(printed)}\\b`, "i").test(row) || (/\byes\b/i.test(row) && /\bno\b/i.test(row))) {
+      if ((!yes && !no) || !new RegExp(`\\b${escapeRe(printed)}\\b`, "i").test(row) || (/\byes\b/i.test(row) && /\bno\b/i.test(row)) || /[☐□❏❑○]/.test(row)) {
         dropped.push({ field, reason: "flag not stated on the row" });
         continue;
       }

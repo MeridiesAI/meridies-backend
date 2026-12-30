@@ -30,10 +30,16 @@ export function rowsFromItems(items: ReadonlyArray<object>): string[] {
   return rows.map((row) => {
     let out = "";
     let end = 0;
+    let prev: Run | null = null;
     for (const r of row.runs.sort((a, b) => a.x - b.x)) {
       // Runs that touch are one word or number ("1," + "234"); a gap is a space.
-      out += out && r.x - end > 0.12 * r.h ? ` ${r.s}` : r.s;
+      // Two digits join only when they really continue: no overlap, and the same size and baseline (not a footnote mark).
+      const gap = r.x - end;
+      const digits = prev !== null && /\d$/.test(prev.s) && /^\d/.test(r.s);
+      const continues = prev !== null && gap <= 0.12 * r.h && (!digits || (gap > -0.05 * r.h && Math.abs(prev.h - r.h) < 0.1 * r.h && Math.abs(prev.y - r.y) < 0.05 * r.h));
+      out += out && !continues ? ` ${r.s}` : r.s;
       end = r.x + r.w;
+      prev = r;
     }
     return out;
   });
