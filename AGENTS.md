@@ -4240,9 +4240,11 @@ spec's intent ("official > scraped" for everyone); **confirmed by Elvin 2026-12-
   blank rather than guessed, with where (`source_page`) and when (`checked_on`) each was found. 51 colleges, 31 with a
   direct file (2026-12-28).
 - **Extract** (`scripts/ingest/cds-extract.ts`): downloads one file at a time (https, 25 MB cap). Excel is read directly
-  (`lib/cds/cdsXlsx.ts`, zip-guarded). A PDF becomes text (150 pages) and Haiku fills a fixed template
-  (`lib/cds/cdsPdf.ts`); **every number must appear verbatim in the PDF's text and in its quote, or it is dropped**
-  (`verifyAnswer`); the model is told never to compute. It writes a review CSV and **never touches the database**.
+  (`lib/cds/cdsXlsx.ts`, zip-guarded). A PDF becomes numbered printed rows (150 pages,
+  placed by position, fillable-form answers included: `lib/cds/cdsPdfText.ts`, not `lib/pdfText.ts`, whose drawing
+  order separates labels from numbers) and Haiku fills a fixed template with the number and its row
+  (`lib/cds/cdsPdf.ts`); **every number must be on the row it cites, or it is dropped** (`verifyAnswer`); the quote is
+  copied from the rows by code; the model is told never to compute. It writes a review CSV and **never touches the database**.
 - **Review** (`lib/cds/cdsReview.ts`): every field is a row: `pending` (found), `missing` (not found), and the reviewer
   sets `ok` or `drop` (or types a value and `ok` for a missing one). The import refuses any `pending` row, out-of-range
   values and duplicates. Cells are formula-safe.

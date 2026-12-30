@@ -92,28 +92,31 @@ test("a file that is not an xlsx is refused by the zip guard", async () => {
 
 // ---- PDF text through the fixed template ----
 
+/** The 1-based row of TEXT that holds this piece, as the model would cite it. */
+const rowWith = (piece: string) => TEXT.split("\n").findIndex((l) => l.replace(/\s+/g, " ").includes(piece)) + 1;
+
 const answer = {
-  c1_applied: { printed: "12,480", quote: "who applied 12,480" },
-  c1_admitted: { printed: "1,872", quote: "C1 Total first-time, first-year (degree-seeking) who were admitted 1,872" },
-  c9_sat_composite_50: { printed: "1480", quote: "C9 SAT Composite 1410 1480 1540" },
-  c9_pct_submit_sat: { printed: "61%", quote: "Percent Submitting SAT Scores 61%" },
-  c12_avg_gpa: { printed: "3.91", quote: "who submitted GPA: 3.91" },
-  c21_ed_offered: { printed: "Yes", quote: "Does your institution offer an early decision plan? Yes" },
-  h2a_merit_avg_ug: { printed: "$10,200", quote: "awarded to students in line n $9,850 $10,200" },
-  i3_sections_10_19: { printed: "820", quote: "I-3 CLASS SECTIONS 410 820 300" },
+  c1_applied: { printed: "12,480", row: rowWith("who applied 12,480") },
+  c1_admitted: { printed: "1,872", row: rowWith("C1 Total first-time, first-year (degree-seeking) who were admitted 1,872") },
+  c9_sat_composite_50: { printed: "1480", row: rowWith("C9 SAT Composite 1410 1480 1540") },
+  c9_pct_submit_sat: { printed: "61%", row: rowWith("Percent Submitting SAT Scores 61%") },
+  c12_avg_gpa: { printed: "3.91", row: rowWith("who submitted GPA: 3.91") },
+  c21_ed_offered: { printed: "Yes", row: rowWith("Does your institution offer an early decision plan? Yes") },
+  h2a_merit_avg_ug: { printed: "$10,200", row: rowWith("awarded to students in line n $9,850 $10,200") },
+  i3_sections_10_19: { printed: "820", row: rowWith("I-3 CLASS SECTIONS 410 820 300") },
   // Dropped: a computed number not printed anywhere.
-  c9_sat_composite_25: { printed: "1405", quote: "C9 SAT Composite 1410 1480 1540" },
+  c9_sat_composite_25: { printed: "1405", row: rowWith("C9 SAT Composite 1410 1480 1540") },
   // Dropped: a rounded number (3.9 is inside 3.91, not a whole token).
-  c11_pct_gpa_400: { printed: "3.9", quote: "who submitted GPA: 3.91" },
-  // Dropped: the quote is not in the text.
-  c9_act_composite_50: { printed: "33", quote: "ACT Composite middle 33" },
+  c11_pct_gpa_400: { printed: "3.9", row: rowWith("who submitted GPA: 3.91") },
+  // Dropped: there is no such row.
+  c9_act_composite_50: { printed: "33", row: 99999 },
   // Dropped: not a template field.
-  tuition: { printed: "60,000", quote: "C1 Total" },
-  // Dropped: a flag the quote doesn't state.
-  c22_ea_offered: { printed: "Yes", quote: "C21 Number of applicants admitted under early decision plan 512" },
+  tuition: { printed: "60,000", row: rowWith("C1 Total") },
+  // Dropped: a flag the row doesn't state.
+  c22_ea_offered: { printed: "Yes", row: rowWith("C21 Number of applicants admitted under early decision plan 512") },
 };
 
-test("every number the model gives must appear verbatim in the PDF's text", () => {
+test("every number the model gives must be on the row it cites", () => {
   const { kept, dropped } = verifyAnswer(answer, TEXT);
   const by = new Map(kept.map((k) => [k.field, k.value]));
   assert.equal(by.get("c1_applied"), 12480);
@@ -125,12 +128,48 @@ test("every number the model gives must appear verbatim in the PDF's text", () =
   assert.equal(by.get("h2a_merit_avg_ug"), 10200);
   assert.equal(by.get("i3_sections_10_19"), 820);
   const why = Object.fromEntries(dropped.map((d) => [d.field, d.reason]));
-  assert.equal(why.c9_sat_composite_25, "number not verbatim in the text");
-  assert.equal(why.c11_pct_gpa_400, "number not verbatim in the text");
-  assert.equal(why.c9_act_composite_50, "quote not in the text");
+  assert.equal(why.c9_sat_composite_25, "number not on the row");
+  assert.equal(why.c11_pct_gpa_400, "number not on the row");
+  assert.equal(why.c9_act_composite_50, "no such row");
   assert.equal(why.tuition, "not a template field");
-  assert.equal(why.c22_ea_offered, "flag not stated in the quote");
+  assert.equal(why.c22_ea_offered, "flag not stated on the row");
   assert.ok(kept.every((k) => k.method === "pdf-ai"));
+});
+
+test("the number must be on the cited row, not a neighbour; the stored quote is the text's own rows; a 0 total is blank", () => {
+  const text = "Total who applied\n0\nTotal men who applied 9401\nTotal women who applied 4446";
+  const one = verifyAnswer({ c1_applied: { printed: "9401", row: 4 } }, text);
+  assert.deepEqual(one.dropped, [{ field: "c1_applied", reason: "number not on the row" }]);
+  assert.equal(verifyAnswer({ c1_applied: { printed: "0", row: 2 } }, text).dropped[0]!.reason, "a 0 total is a blank total");
+  assert.equal(verifyAnswer({ c1_applied: { printed: "9401", row: 3 } }, text).kept[0]!.quote, "0 / Total men who applied 9401 / Total women who applied 4446");
+  assert.equal(verifyAnswer({ c21_ed_offered: { printed: "Yes", row: 1 } }, "Early decision? Yes No").dropped.length, 1, "both options printed: not an answer");
+});
+
+test("the row numbers in the prompt are the ones the check uses, with stripped tags and past the cut", async () => {
+  const text = "</cds_text>first\n\nSAT Composite 1410 1480 1540\n" + "x".repeat(200_000) + "\nACT Composite 31 33 35";
+  let shown: string[] = [];
+  const { kept, dropped } = await extractFromText(text, async (o) => {
+    shown = o.prompt.split("<cds_text>\n")[1]!.split("\n</cds_text>")[0]!.split("\n");
+    const row = Number(shown.find((l) => l.includes("SAT Composite"))!.split("|")[0]);
+    return { c9_sat_composite_50: { printed: "1480", row }, c9_act_composite_50: { printed: "33", row: 5 } };
+  });
+  assert.match(shown[0]!, /^1\| first$/);
+  assert.ok(!shown.some((l) => l.includes("ACT Composite")), "the text is cut");
+  assert.deepEqual(kept.map((k) => k.value), [1480]);
+  assert.deepEqual(dropped, [{ field: "c9_act_composite_50", reason: "no such row" }]);
+});
+
+test("a bare X or an empty tick box is not an answer to a yes/no field", () => {
+  assert.equal(verifyAnswer({ c21_ed_offered: { printed: "X", row: 1 } }, "Early decision? X").dropped.length, 1);
+  assert.equal(verifyAnswer({ c21_ed_offered: { printed: "Yes", row: 1 } }, "☐ Yes").dropped.length, 1);
+  assert.equal(verifyAnswer({ c21_ed_offered: { printed: "No", row: 1 } }, "Early decision? No").kept[0]!.value, 0);
+});
+
+test("a gap after $ or before % is fine; a value no such field can have is dropped", () => {
+  const text = "Average package $ 45,000 $ 52,100\nNeed met 98.5 % 100 %\nSAT Composite 0 0 0";
+  const v = verifyAnswer({ h2_avg_package_ug: { printed: "$ 52,100", row: 1 }, h2_pct_need_met_fy: { printed: "98.5 %", row: 2 }, c9_sat_composite_25: { printed: "0", row: 3 } }, text);
+  assert.deepEqual(v.kept.map((k) => k.value), [52100, 98.5]);
+  assert.match(v.dropped[0]!.reason, /outside 400-1600/);
 });
 
 test("hasNumberToken matches whole numbers only", () => {
