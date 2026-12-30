@@ -11,7 +11,7 @@
  * (lib/ingest/scorecard.ts), which republishes IPEDS. The v2 scorer reads them from `college_stats` already.
  *
  * What this adds (keys in lib/listContract.ts OFFICIAL_ATTRIBUTES; none is a core feature, so neither v1 nor v2
- * scoring reads them until the form's scorer does):
+ * scoring reads them until the form's scorer does, and nothing ever scores airport_access):
  *
  *   athletics_division  source `eada`. The Equity in Athletics (EADA) institution file's `classification_name`
  *                       (Department of Education, Office of Postsecondary Education). IPEDS itself only says whether a

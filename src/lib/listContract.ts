@@ -95,8 +95,8 @@ export type OfficialAttribute = {
   raw: string;
   /** Its source type in college_feature_values. */
   sourceType: "clery" | "eada" | "computed";
-  /** The spec parameter it scores. */
-  parameter: "culture" | "safety" | "location";
+  /** The spec parameter it scores; null = a fact to show, never scored. */
+  parameter: "culture" | "safety" | null;
   /** How far a match should trust it (spec, "Known limits": Clery counts reported crimes). */
   confidence: "normal" | "low";
 };
@@ -105,7 +105,7 @@ export type OfficialAttribute = {
  * List builder v2 attributes from official data that `college_stats` doesn't already hold
  * (`college_feature_values.feature_key`, loaded by scripts/ingest/official-features.ts, rules in
  * lib/ingest/officialFeatures.ts). NOT core features: neither v1 nor the phase-2 v2 scorer reads them; the form's
- * scorer (phase 3) does. Graduation, retention, student-faculty ratio, enrollment, setting (locale) and the coordinates
+ * scorer (phase 3) does, except airport_access, which is never scored. Graduation, retention, student-faculty ratio, enrollment, setting (locale) and the coordinates
  * come from `college_stats` (the Scorecard ingest) and are not repeated here.
  */
 export const OFFICIAL_ATTRIBUTES = {
@@ -130,7 +130,7 @@ export const OFFICIAL_ATTRIBUTES = {
     description: "A commercial airport on campus (1); 0.5 at 60 miles; 0 at 120 miles or more.",
     raw: "straight-line miles to the nearest US airport with scheduled passenger service",
     sourceType: "computed",
-    parameter: "location",
+    parameter: null,
     confidence: "normal",
   },
 } as const satisfies Record<string, OfficialAttribute>;
