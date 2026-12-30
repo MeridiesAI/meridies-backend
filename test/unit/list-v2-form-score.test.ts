@@ -77,6 +77,20 @@ test("size bins, settings and distance from home", () => {
   assert.equal(homeDistanceScore(home, school("a", { lat: 41.9, lng: -87.6 }), null), null, "no limit: unknown");
 });
 
+test("airport distance never changes a score, a filter's input or the logged attributes (Elvin, 2026-12-30)", () => {
+  const prefs = prefsOf({ importance: { location: "very" }, places: ["northeast"], maxMilesFromHome: 100 });
+  const home = student({ origin: { lat: 41.88, lng: -87.63 } });
+  const near = school("near", { state: "MA", lat: 42.37, lng: -71.12, features: { airport_access: 1 } });
+  const far = school("far", { state: "MA", lat: 42.37, lng: -71.12, features: { airport_access: 0 } });
+  for (const who of [home, student()]) {
+    const v = v2FormValues(who, prefs, [near, far]);
+    assert.ok(v.params.get("near")!.location != null, "location is scored");
+    assert.deepEqual(v.params.get("near"), v.params.get("far"));
+    assert.deepEqual(v.attributes.get("near"), v.attributes.get("far"));
+  }
+  assert.equal(v2FormValues(student(), prefs, [near]).attributes.get("near")!.travel, undefined, "no home: travel is unknown, not the airport");
+});
+
 test("form values: closer / existence / composite by type; unknown skipped, never 0", () => {
   const prefs = prefsOf({
     importance: { size: "very", setting: "very", culture: "very", experiential_learning: "very", academic_environment: "very", financial_aid: "very" },

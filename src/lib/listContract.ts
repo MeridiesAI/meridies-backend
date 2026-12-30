@@ -95,8 +95,8 @@ export type OfficialAttribute = {
   raw: string;
   /** Its source type in college_feature_values. */
   sourceType: "clery" | "eada" | "computed";
-  /** The spec parameter it scores. */
-  parameter: "culture" | "safety" | "location";
+  /** The spec parameter it scores; null = a fact to show, never scored. */
+  parameter: "culture" | "safety" | null;
   /** How far a match should trust it (spec, "Known limits": Clery counts reported crimes). */
   confidence: "normal" | "low";
 };
@@ -130,7 +130,7 @@ export const OFFICIAL_ATTRIBUTES = {
     description: "A commercial airport on campus (1); 0.5 at 60 miles; 0 at 120 miles or more.",
     raw: "straight-line miles to the nearest US airport with scheduled passenger service",
     sourceType: "computed",
-    parameter: "location",
+    parameter: null,
     confidence: "normal",
   },
 } as const satisfies Record<string, OfficialAttribute>;

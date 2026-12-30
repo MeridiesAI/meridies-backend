@@ -95,7 +95,8 @@ test("a parameter is the mean of its known attribute scores", () => {
 });
 
 test("the feature keys read include the CDS and official ingests' keys", () => {
-  for (const k of ["pct_need_met", "merit_share", "merit_avg_award", "athletics_division", "campus_safety", "airport_access", "small_classes", "residential", "greek_life"])
+  for (const k of ["pct_need_met", "merit_share", "merit_avg_award", "athletics_division", "campus_safety", "small_classes", "residential", "greek_life"])
     assert.ok(PARAM_FEATURE_KEYS.includes(k), k);
+  assert.ok(!PARAM_FEATURE_KEYS.includes("airport_access"), "airport distance is a fact to show, never scored");
   assert.ok(PARAM_FEATURE_KEYS.every((k) => /^[a-z][a-z0-9_]{0,62}$/.test(k)), "fits college_feature_values.feature_key");
 });

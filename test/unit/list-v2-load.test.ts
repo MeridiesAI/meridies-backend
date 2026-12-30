@@ -148,7 +148,7 @@ test("no usable form: no preferences (the card-sort path); attributes through pr
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0]!.args.p_college_ids, [A, B]);
   const keys = calls[0]!.args.p_keys as string[];
-  assert.ok(keys.includes("pct_need_met") && keys.includes("airport_access") && keys.includes("residential"));
+  assert.ok(keys.includes("pct_need_met") && !keys.includes("airport_access") && keys.includes("residential"));
 });
 
 /** lib/listV2Load.ts's CDS odds read (admit rate / SAT / GPA, filtered by source_type): not the attribute read. */
