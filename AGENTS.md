@@ -3854,8 +3854,8 @@ Spec section "Parameters and attributes", with the review's defaults; every open
 - **Contract** (`lib/listV2Params.ts`): `PARAMS` (17, universal or taste, which may be a dealbreaker), `ATTRIBUTES` (at
   most 2 per parameter; type more / lower / closer / existence; factors, a composite when several, EQUAL weights).
   A factor that is a bare key is a `college_feature_values` key (`PARAM_FEATURE_KEYS`: the core features except `preprofessional`, plus the CDS
-  PR's `pct_need_met`, `merit_share`, `merit_avg_award`, the official-data PR's `athletics_division`, `campus_safety`,
-  `airport_access`, and keys nothing fills yet: `major_switching`, `employment_rate`, `housing_guarantee`,
+  PR's `pct_need_met`, `merit_share`, `merit_avg_award`, the official-data PR's `athletics_division`, `campus_safety`
+  (not `airport_access`: stored, never scored), and keys nothing fills yet: `major_switching`, `employment_rate`, `housing_guarantee`,
   `support_<service>`). **A new ingest key must match a factor here to be scored.** Unknown is skipped, never 0;
   composites rescale over known factors; a parameter is the mean of its known attributes.
 - **Form** (`lib/listV2Form.ts`): `ListFormAnswers` is what `student_list_preferences.answers` must hold (zod
@@ -4384,12 +4384,13 @@ coordinates. **Added here**, into `college_feature_values` (rules `lib/ingest/of
 - `airport_access`, source **`computed`**: straight-line miles from `college_stats` coordinates to the nearest airport
   in `scripts/ingest/data/us-commercial-airports.csv` (OurAirports, large/medium with scheduled service, 517 rows;
   refresh: `scripts/ingest/airports-refresh.ts`). raw = miles; value = 1 - miles/120, floored at 0.
+  **Stored as a fact to show, never scored** (Elvin, 2026-12-30): Location's `travel` is distance from home only.
 - **Two new source types** (`20261229820001`, the CHECK only): `eada` and `computed`, both in the official tier of
   `lib/featurePrecedence.ts` (`computed` = worked out in code from official numbers and a fixed public list, never a
   model or a page). `SOURCE_TYPES` grew to 8, so `readFeatureValues` now reads 12 colleges a call (1,000 / (10 x 8)).
-- **Nothing reads them yet.** They are not core features: `readFeatureValues` filters to `CORE_FEATURE_KEYS`, so v1
-  and the phase-2 v2 scorer are unchanged. The form's scorer (phase 3) reads them (add their keys to the read and
-  widen its per-read college count) together with the `college_stats` columns above.
+- **Who reads them.** They are not core features: `readFeatureValues` filters to `CORE_FEATURE_KEYS`, so v1 and the
+  card path never see them. The form's scorer reads `athletics_division` and `campus_safety` (`PARAM_FEATURE_KEYS`);
+  nothing scores `airport_access`.
 - **Running it** (a person, after the migration is applied; never in tests): dry run first, then the same without
   `--dry-run`. Idempotent (upsert on college, attribute, source; other sources' rows untouched). `writeFeatureValues`
   drops repeated (college, attribute, source) keys first (first row wins; Postgres rejects an upsert batch that names a
