@@ -51,6 +51,15 @@ test("legal/1.0 is exactly what earlier signers signed: never edited", async () 
   for (const [part, hash] of Object.entries(pinned)) assert.equal(await sha("1.0", part), hash, `legal/1.0/${part}.md changed`);
 });
 
+test("legal/1.1 is exactly what earlier signers signed: never edited", async () => {
+  const pinned: Record<string, string> = {
+    "privacy": "39153adc4c2353b541d1919aa3edcfd22fa3f1cbbba451c2fcc30aadff13310f",
+    "student-data-addendum": "ab03f913d5ccfb743332fdce7d1153e693a52a7f30c8ae0509d81f7fa2bb0104",
+    "terms": "f4c3282be02a573026505f52b9b46d62731dd2e04e34637da0715ac928961657",
+  };
+  for (const [part, hash] of Object.entries(pinned)) assert.equal(await sha("1.1", part), hash, `legal/1.1/${part}.md changed`);
+});
+
 test("1.1 has all three documents and differs from 1.0", async () => {
   const [old, now] = await Promise.all([termsText("1.0"), termsText("1.1")]);
   assert.ok(old && now);
