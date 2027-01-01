@@ -131,7 +131,8 @@ This section covers Meridies Match at match.meridiesai.com. Where it differs fro
 - their own email address, used as Section 14.8 describes;
 - graduation year, city and state, and high school;
 - GPA, test scores, and other tests, if they choose to share them;
-- activities, a fun fact, and their dream school.
+- activities, a fun fact, and their dream school;
+- a character (a cartoon animal used as their picture) and a name for it, if they choose to make one.
 
 The student may answer by voice or by typing. Voice typing uses the speech service built into the student’s own browser or phone, which may process the audio under its maker’s terms; we never receive or keep the audio. To start a Connection, or to ask a Consultant who is not yet on Match to join, the student gives us a parent’s or guardian’s email address. If a student turns on Face ID, Touch ID, or another passkey, their device keeps the fingerprint or face data and never sends it to us. We receive only a public key. We also record which Match link a student opened to reach us (a short code, such as "Instagram bio"). We keep it with the student's card and delete it with the card.
 
@@ -153,9 +154,9 @@ We review each Consultant before their profile goes live. As part of that review
 
 **14.6 Who sees what.**
 
-- **Before a parent approves:** Consultants can see the general part of a student’s card: graduation year, GPA, test scores, dream school, and city. This general information is not sensitive. It is how Consultants decide whether they are a good fit.
+- **Before a parent approves:** Consultants can see the general part of a student’s card: graduation year, GPA, test scores, dream school, city, and the character they picked, without its name. This general information is not sensitive. It is how Consultants decide whether they are a good fit.
 - **After a parent approves (or, for a later Connection, once it starts):** that Consultant also sees the student’s high school, state, activities, and fun fact, and the parent’s email, plus phone number and best times if given. The parent receives the Consultant’s name and email.
-- **Never shown to any Consultant:** the student’s name and the student’s email.
+- **Never shown to any Consultant:** the student’s name, the student’s email, and the name the student gave their character.
 - **If a Consultant has linked their Meridies workspace:** each approved Connection is copied there, containing only what that Consultant can already see on Match. When a parent ends the Connection, the parent’s email is removed from that workspace copy.
 - **Students:** see a Consultant’s profile under a first name and last initial.
 - **Our team:** sees what it needs to review Consultants, run Match, and help users.
