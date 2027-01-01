@@ -94,12 +94,8 @@ export const ATTRIBUTES = {
   grad_rate: { label: "4-year graduation rate (else the overall rate)", type: "more", sources: ["ipeds", "scorecard"], factors: ["stats:grad_rate"] },
   retention: { label: "First-year retention", type: "more", sources: ["ipeds", "scorecard"], factors: ["stats:retention"] },
   region: { label: "In a region or state the student picked", type: "closer", sources: ["catalog"], factors: ["list:state"] },
-  travel: {
-    label: "Distance from home; nearest commercial airport",
-    type: "more",
-    sources: ["computed"],
-    factors: ["computed:home_distance", "airport_access"],
-  },
+  // Home distance only: how far the nearest airport is never affects a score (Elvin, 2026-12-30).
+  travel: { label: "Distance from home", type: "more", sources: ["computed"], factors: ["computed:home_distance"] },
   setting: { label: "City, suburb, college town or rural", type: "closer", sources: ["ipeds"], factors: ["list:setting"] },
   size: { label: "Undergraduate enrollment", type: "closer", sources: ["ipeds"], factors: ["list:undergrads"] },
   greek_life: { label: "Share of students in Greek life", type: "closer", sources: ["cds", "scraped"], factors: ["greek_life"] },

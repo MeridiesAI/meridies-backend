@@ -80,7 +80,7 @@ One review round (2026-12-21) checked this spec against the code. These rules ar
 | Official data already in `college_stats` (4-year grad rate, retention, student-faculty ratio, enrollment, locale, coordinates) | Not copied into `college_feature_values`; scorers read `college_stats` (2026-12-28, official-data ingest) |
 | Athletics division source | EADA institution file (`source_type` `eada`, official tier): IPEDS only records NCAA membership, not the division. Value I-FBS 1, I-FCS 0.85, I no football 0.75, II 0.5, III 0.3, other associations 0.2 |
 | Safety (Clery) measure | On-campus criminal offenses (all 11), all campuses, mean of the file's years, per 1,000 total students; value = 1 − percentile among catalog schools; raw rate kept for per-list percentiles; low confidence |
-| Airport list and scale | Large/medium US airports with scheduled service from OurAirports (public domain), committed; `source_type` `computed` (official tier); value 1 at 0 miles, 0 at 120+ |
+| Airport list and scale | Large/medium US airports with scheduled service from OurAirports (public domain), committed; `source_type` `computed` (official tier); value 1 at 0 miles, 0 at 120+. Kept as a fact to show, **never scored** (Elvin, 2026-12-30): a far airport is no reason to rank a school lower |
 | Whether students see reach/target/likely | **Each counselor decides** (Elvin, 2026-12-22): a per-counselor switch in phase 3, suggested default hidden; counselors see the labels either way |
 | How the personas are checked (evals) | `npm run eval:list`, offline on 75 synthetic schools and 22 personas (5 with a form, 1 for the reviewed CDS odds, 1 for the 6-digit tiers: `marine-bio-6digit` also checks that missing completions change nothing), in CI; no expected fails since phase 3 (budget dealbreaker built); 2-digit family credit and broad-major family checks are real checks (confirmed by Elvin 2026-12-29) |
 | "Strong student still gets reaches" | At least 3 reaches shown (quota 4) for a persona marked strong (confirmed by Elvin 2026-12-29) |
@@ -203,7 +203,7 @@ Students weight 17 parameters; each parameter is scored from at most 2 measurabl
 | 8 | Internships and co-op | % participating; co-op required or optional; paid share (composite) | Existence + strength | Career reports, scraped |
 | 9 | Career outcomes and networking | Earnings for the major; employment rate | More | Scorecard, career reports |
 | 10 | Graduation and success | 4-year grad rate; retention | More | IPEDS |
-| 11 | Location and transportation | Region; distance from home and nearest airport | Closer | Catalog, computed |
+| 11 | Location and transportation | Region; distance from home | Closer | Catalog, computed |
 | 12 | Setting | City, suburb, college town, rural | Closer | IPEDS |
 | 13 | Size | Undergrad enrollment | Closer | IPEDS |
 | 14 | Culture | % in Greek life; athletics division | Closer, existence + strength | CDS F1, IPEDS |

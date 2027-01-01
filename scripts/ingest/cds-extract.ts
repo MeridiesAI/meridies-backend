@@ -11,7 +11,7 @@
  *
  * Spreadsheets (.xlsx) are read directly, no model. PDFs: text is extracted in process, then ONE Haiku call per college
  * (FAST_MODEL, the "college-features" system budget, an ai_runs row) fills the fixed template, and every number it
- * gives is kept only if it appears verbatim in the PDF's text (src/lib/cds/cdsPdf.ts). PDFs need ANTHROPIC_API_KEY;
+ * gives is kept only if it is on the printed row it cites (src/lib/cds/cdsPdf.ts). PDFs need ANTHROPIC_API_KEY;
  * the budget and ai_runs row need SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY (without them the budget is kept in memory
  * and no ai_runs row is written). Downloads: one at a time, https only, 25 MB at most each.
  *
@@ -30,9 +30,9 @@ import { FAST_MODEL, runSystemStructured } from "../../src/lib/anthropic.js";
 import { cdsYearToFall } from "../../src/lib/cds/cdsFields.js";
 import { parseCdsLinks, sniffCdsFile, type CdsLink } from "../../src/lib/cds/cdsLinks.js";
 import { extractFromText, type CdsAsk } from "../../src/lib/cds/cdsPdf.js";
+import { cdsPdfText } from "../../src/lib/cds/cdsPdfText.js";
 import { reviewRows, toReviewCsv, type ReviewRow } from "../../src/lib/cds/cdsReview.js";
 import { extractFromSheets, readCdsWorkbook, type Extracted } from "../../src/lib/cds/cdsXlsx.js";
-import { extractInThisThread } from "../../src/lib/pdfText.extract.js";
 
 const args = process.argv.slice(2);
 const value = (name: string) => {
@@ -85,7 +85,7 @@ async function extract(bytes: Uint8Array): Promise<{ found: Extracted[]; note: s
   }
   if (kind === "pdf") {
     if (noAi) return { found: [], note: "pdf skipped (--no-ai)" };
-    const { text, pages } = await extractInThisThread(bytes, 150, 400_000);
+    const { text, pages } = await cdsPdfText(bytes, 150, 400_000);
     const { kept, dropped } = await extractFromText(text, ask);
     const why = dropped.length ? `; dropped ${dropped.map((d) => `${d.field} (${d.reason})`).join(", ")}` : "";
     return { found: kept, note: `pdf ${pages} pages, ${kept.length} fields verified${why}` };

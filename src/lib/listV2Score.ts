@@ -469,7 +469,7 @@ export function v2FormValues(student: V2Student, prefs: ListPreferences, schools
     put("retention", known(s.retention) ? s.retention : null, scoreMore(s.retention));
     const region = regionScore(s.state, prefs.places);
     put("region", region, region);
-    const travel = composite([homeDistanceScore(student, s, prefs.maxMilesFromHome), feat("airport_access")]);
+    const travel = homeDistanceScore(student, s, prefs.maxMilesFromHome);
     put("travel", travel, scoreMore(travel));
     const setting = settingIndex(s.setting);
     put("setting", setting == null ? null : setting / (SETTING_OPTIONS.length - 1), scoreOrdinal(setting, t("setting", "setting")));
