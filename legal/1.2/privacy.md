@@ -148,7 +148,7 @@ The student may answer by voice or by typing. Voice typing uses the speech servi
 
 We also keep the date and version of the Terms a Consultant accepted. A Consultant tells us, when we ask, whether they ended up working with a family they connected with (Section 14.15), and whether they have reached a family.
 
-We review each Consultant before their profile goes live. As part of that review, we may gather public information about them, such as their own website and professional listings.
+We review each Consultant before their profile goes live. Consultants who already work with Meridies may be approved without a new review. As part of that review, we may gather public information about them, such as their own website and professional listings.
 
 **14.5 Consultants not yet on Match.** Match may show short cards for Consultants who have not joined. Our team writes these cards from public information on the Consultant’s own website. A card shows only a first name, last initial, state, and a short summary. When a student asks a listed Consultant to join, we may invite that Consultant. We never share anything about the student with them, except how many students asked. A listed Consultant can claim their card, or have it removed, using the link in our invitation or by emailing team@meridiesai.com. After removal, we keep a do-not-contact record so we don’t list or contact them again.
 

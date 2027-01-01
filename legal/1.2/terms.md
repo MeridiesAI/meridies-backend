@@ -254,7 +254,7 @@ These terms apply to everyone who uses Meridies Match at match.meridiesai.com (�
 
 **C1. What Match is, and is not.** Match introduces high school students and their families to independent college admissions consultants (“Match Consultants”). Meridies is not a consultant, does not give admissions, legal, or financial advice, and is not a party to any agreement between a family and a Match Consultant. Match Consultants are independent and are not employees, agents, or partners of Meridies. Their profiles, results, prices, advice, and services are their own.
 
-We review Match Consultants before their profiles go live. That review is limited. We do not verify every statement a Match Consultant makes, check credentials or licenses, run background checks, or supervise their work. Neither the review nor a listing on Match is an endorsement or a guarantee. No one can guarantee an admission, scholarship, or financial aid outcome, and Meridies does not. Before hiring anyone, families should do their own research, ask questions, and get any agreement in writing.
+We review Match Consultants before their profiles go live. Consultants who already work with Meridies may be approved without a new review. That review is limited. We do not verify every statement a Match Consultant makes, check credentials or licenses, run background checks, or supervise their work. Neither the review nor a listing on Match is an endorsement or a guarantee. No one can guarantee an admission, scholarship, or financial aid outcome, and Meridies does not. Before hiring anyone, families should do their own research, ask questions, and get any agreement in writing.
 
 **C2. Who can use Match.**
 
