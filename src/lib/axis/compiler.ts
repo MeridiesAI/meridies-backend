@@ -86,6 +86,9 @@ const UPCOMING = /\b(due|deadlines?|coming up|upcoming|next deadline|next meetin
 /** Only meetings were asked about: "what meetings do I have next week?" is not a list of deadlines. */
 const MEETING_WORD = /\b(meetings?|calls?|sessions?)\b/;
 const WORK_WORD = /\b(due|deadlines?|tasks?|to ?dos?|applications?|work|everything|calendar)\b/;
+/** About a meeting itself (prep, an agenda, what was said), not which meetings there are: a list would be the wrong answer, so Claude takes it. */
+const MEETING_CONTENT =
+  /\b(prep\w*|ready|agenda|notes?|summar\w*|recap\w*|discuss\w*|talk\w*|cover\w*|about|bring|happen\w*|went|go|said|say|ask|missed|write|draft\w*|questions?|topics?)\b/;
 const SINGULAR_NEXT = /\bnext (deadline|meeting|task|thing)\b/;
 /** Time words the date parser didn't turn into a window: answering with a default window would answer a different question. */
 const UNPARSED_TIME =
@@ -215,6 +218,7 @@ export async function compileDirect(u: Understanding, ctx: CompileContext): Prom
 
   const nextOne = SINGULAR_NEXT.test(u.norm);
   const asksDue = (UPCOMING.test(u.norm) || (MEETING_WORD.test(u.norm) && u.window !== null)) && !studentAttrs.length;
+  if (asksDue && MEETING_WORD.test(u.norm) && !WORK_WORD.test(u.norm) && MEETING_CONTENT.test(u.norm)) return null;
   // "Before winter break": the school sets the date, so ask for it (once the student, if any, is certain).
   const breakName = !u.window ? schoolBreak(u.text) : null;
   if (asksDue && breakName && u.attributes.includes("deadline")) {
