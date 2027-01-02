@@ -123,6 +123,13 @@ check("…the college list without the counselor's notes", view.body?.sections?.
 check("…a meeting's title and link only when the parents are invited", text.includes(`Family meeting ${tag}`) && !text.includes(`Private planning ${tag}`) && !text.includes("meet.example"));
 check("…and no private notes", !text.includes("PRIVATE NOTE"));
 
+// ---- the terms they agreed to when they made the account ----------------------------------------------------------
+const terms = await call(pTok, "GET", "/terms/status");
+check("terms: a parent can read their own status and is never prompted", terms.status === 200 && terms.body?.required === false, JSON.stringify(terms.body));
+const agreed = await call(pTok, "POST", "/terms/accept", { version: terms.body?.version });
+const after = await call(pTok, "GET", "/terms/status");
+check("…and the version and time are recorded", agreed.status === 200 && after.body?.accepted === true && Boolean(after.body?.acceptedAt), JSON.stringify(after.body));
+
 // ---- what a parent can't reach ------------------------------------------------------------------------------------
 for (const [path, label] of [["/students", "the roster"], ["/me/guardians", "a student's parents"], ["/tasks", "tasks"], [`/communication/${s.id}/composer`, "the composer"], ["/me/overview", "the student view"]]) {
   const r = await call(pTok, "GET", path);

@@ -6681,8 +6681,9 @@ they meet through GitHub.
 `POST /terms/accept` with `signerName` stores the typed name and the whole signed document on
 `platform_terms_acceptances` (`lib/termsDocument.ts`). The text is `legal/<TERMS_VERSION>/`, a copy of
 meridies-landing's `content/legal/`: when the website's text changes, add a new version folder and bump
-`TERMS_VERSION` (default `1.1`, the text on meridiesai.com from 2027-01-01; `legal/1.0` is what earlier signers signed and is never edited). New signatures store the version in force; rows for an older version stay as they are, and a Consultant who signed 1.0 has no 1.1 row until `TERMS_UPDATE_PROMPT_ENABLED=true` makes `GET /terms/status` ask them. The terms promise 30 days' notice of material changes: have a lawyer confirm the timing before turning the prompt on. The team reads signatures in the Supabase table editor or exports them with
-`npm run terms:export`. A deleted account keeps its record (`user_id` becomes null).
+`TERMS_VERSION` (default `1.2`, the text on meridiesai.com from 2027-01-04, effective 2027-02-03; `legal/1.0` and `legal/1.1` are what earlier signers signed and are never edited). New signatures store the version in force; rows for an older version stay as they are, and a Consultant who signed 1.0 or 1.1 has no 1.2 row until `TERMS_UPDATE_PROMPT_ENABLED=true` makes `GET /terms/status` ask them. The terms promise 30 days' notice of material changes: have a lawyer confirm the timing before turning the prompt on. The team reads signatures in the Supabase table editor or exports them with
+`npm run terms:export`. A deleted account keeps its record (`user_id` becomes null). A parent account may call both routes
+(`allowParent`): the app records the version and time when a parent makes their account; parents are never prompted.
 
 ### Core profile onboarding and the Match student link
 

@@ -31,7 +31,8 @@ const noSignatureColumns = (e: { code?: string }) => e.code === "42703" || e.cod
 export const promptEnabled = (flag: string | undefined) => flag === "true";
 
 export default async function platformTermsRoutes(app: FastifyInstance) {
-  const config = { allowPending: true };
+  // A parent account too: the app records what they agreed to when they made it. Own row only, like everyone.
+  const config = { allowPending: true, allowParent: true };
 
   app.get("/status", { preHandler: [app.authenticate], config }, async (request) => {
     const version = env.TERMS_VERSION;
