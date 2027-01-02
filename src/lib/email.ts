@@ -646,7 +646,7 @@ export async function sendInviteEmail(
     paragraphs: [
       audience === "family"
         ? `${who} has invited your family to Meridies. Share this link with your student: it is where they and their consultant track college applications, deadlines, and their profile together in one place.`
-        : `${who} has invited you to join Meridies — where you and your consultant track your college applications, deadlines, and profile together in one place.`,
+        : `${who} has invited you to join Meridies, where you and your consultant track your college applications, deadlines, and profile together in one place.`,
       ...(note?.trim() ? [note.trim()] : []),
     ],
     cta: { label: "Accept invitation", url: acceptUrl },
@@ -688,7 +688,7 @@ export type TaskNotification = {
 export function taskAssignmentEmail(t: TaskNotification): BrandedEmail {
   const who = t.counselorName ?? "Your consultant";
   const stageLines = t.stages.map((s) =>
-    s.dueDate ? `${s.name} — due ${s.dueDate}` : `${s.name} — no date set`
+    s.dueDate ? `${s.name}: due ${s.dueDate}` : `${s.name}: no date set`
   );
 
   return {
