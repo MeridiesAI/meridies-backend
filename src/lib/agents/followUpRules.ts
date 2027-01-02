@@ -155,7 +155,9 @@ export function findIssues(f: StudentFacts, now: Date, timeZone: string): Issue[
     });
   }
 
-  const last = lastActivityAt(f.lastActiveAt, f.lastEventAt, f.createdAt, now);
+  // Someone who signed in after this night began is here, not quiet (lastActivityAt drops times after `now`).
+  const clamp = (at: string | null) => (at && Date.parse(at) > now.getTime() ? now.toISOString() : at);
+  const last = lastActivityAt(clamp(f.lastActiveAt), clamp(f.lastEventAt), f.createdAt, now);
   if (inactiveDays(last, now) >= QUIET_DAYS) out.push({ key: "quiet", kind: "quiet", label: "not signed in lately", generic: true, date: localDate(timeZone, new Date(last)) });
 
   return out.sort((a, b) => ORDER[a.kind] - ORDER[b.kind] || (a.date ?? "9999").localeCompare(b.date ?? "9999") || a.key.localeCompare(b.key));

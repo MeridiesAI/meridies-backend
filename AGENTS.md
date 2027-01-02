@@ -3611,6 +3611,54 @@ curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" \
   "https://<api-host>/internal/account-closures/purge"
 ```
 
+## Agents (`20270101010000`; `lib/agents/`, `routes/agents.ts`; off by default)
+
+The first agent is **Follow-up**: around 2 AM in each Consultant's time zone it looks at their own active students, writes
+one draft message per student who needs one (and one to the parents when something is overdue), and stops. The Consultant
+reads the drafts on the app's Agents page and sends each with its own click. **Nothing is ever sent at night.** The tables
+(`agent_access`, `agent_settings`, `agent_runs`, `agent_drafts`) carry a `kind`, so a later agent reuses them.
+
+- **Three switches, all off until turned on:** `AGENTS_ENABLED=true` on the server; a row in `agent_access` (Meridies'
+  list, like `story_access`: `insert into public.agent_access (counselor_id, enabled, changed_by) select id, true,
+  '<your email>' from public.profiles where lower(email) = '<theirs>' and role = 'counselor';`); and the Consultant's own
+  switch (`PUT /agents/follow_up`). Anything off, or the migration missing, and `GET /agents` answers `{available:false}`
+  and every other route 404s. The night also skips a Consultant whose approval was taken back.
+- **The night** (`POST /internal/agents/follow-up/run`, hourly Railway cron, 202 at once; `?wait=1` waits): runs each
+  Consultant whose local hour is 2, 3 or 4 and who has no finished run for that date, so a missed hour is caught up.
+  One lease (`agent-follow-up`), one `agent_runs` row per Consultant, kind and night, and a partial unique index (one
+  waiting draft per student and audience): two runs at once can't make two drafts. A run that stops for 15 minutes is
+  shown as failed and picked up again.
+- **The night can't send.** Nothing `followUpNight.ts` or `followUpStart.ts` can import, directly or not, holds email,
+  text or push code (`test/unit/agents-night-imports.test.ts` walks the graph). That is why `localDate` has its own file
+  and why `lib/aiBudget.ts` is handed the ceiling email (`setCeilingSender` in `app.ts`) instead of importing it. Keep it so.
+- **Who gets a draft is plain code** (`followUpRules.ts`): overdue tasks, tasks due within 3 days, applications due within
+  14 days and not submitted, 14 days without a sign-in, documents asked for 3+ days ago and never sent. Hidden tasks,
+  the student's own tasks and work handed in are left out. Anything the student or family already heard about in the last 3 days (reminders, parent
+  alerts, Communication, a draft sent or dismissed) is left out too. Parents hear about overdue work only, through the same
+  gates as a parent alert (`parentsPlan`: the student's switch, each guardian's, what the family may see, days between alerts).
+- **What the AI gets** (`factsFor`): the list of items and dates, and for parents the student's first name. Never an
+  email, a family name, notes, grades, essays, money or learning support. A typed title goes through `safeLabel`: one that
+  gives orders, holds contact details or touches a sensitive subject is replaced by our own words ("a task on the list").
+  The answer is checked in code (`problemWith`: every item and date present; no other date, number, college, name or link;
+  nothing on essays or chances). An answer that fails becomes `standardText`, the code-built wording.
+- **AI cost:** its own budget line, `user:<id>:agent`, at most `AGENT_NIGHTLY_USD` (0.25) a UTC day, apart from the
+  Consultant's own allowance. At the cap the run stops: `partial`, and its message says how many students weren't covered.
+  **A refused key** (401/403) stops the calls at once, uses standard wording for the rest, ends `partial` and costs
+  nothing. The practice's AI summaries switch off = standard wording, no call.
+- **The click** (`followUpSend.ts`): everything is read again and anything unsure is a no. Student still theirs and
+  active, agent still on, recipient and address unchanged, opt-outs, what the family may see, essay text, each item still open. Something already done: an
+  untouched draft is rewritten and shown again, an edited one waits until that text is taken out, and with nothing left the draft
+  closes as `resolved`. Quiet hours schedule it, as the composer does. `agent_draft_approve` moves the draft to approved and writes its
+  one `student_messages` row in one transaction; that row's id is the email's idempotency key, and the dispatch cron picks
+  up one a crash left behind (`recoverAgentMessages`), so a double click, a retry or a crash can't send twice.
+- **Who sees what:** RLS shows a Consultant their own drafts for students they have now; clients can write none of the
+  four tables and can't read the AI cost or the access list. A student who changes Consultant, is archived or is deleted
+  takes the waiting drafts with them: blanked and `withdrawn` by a trigger, or gone.
+- **Known limit:** a message approved in quiet hours isn't checked again for "still open" when it goes out in the morning.
+- **Local:** `npm run seed:agents -- --out <file> --night` (a made-up practice with a student per rule),
+  `npm run agents:samples` (five standard messages; `-- --ai` adds the candidate models with measured tokens and cost).
+  Tests: `test/unit/agents-*.test.ts`, `test/integration/agents-follow-up.test.mjs` (the API needs `AGENTS_ENABLED=true`).
+
 ## AI inside the search
 
 The model never writes a result list and never changes the catalog.
@@ -6575,6 +6623,7 @@ npm run dev               # http://localhost:4000
 | `RESEND_PARENTS_FROM` | Optional; the sender of the notice a parent gets when a student adds them ("Name <address>" on a domain verified in Resend). Unset: `INVITE_FROM_EMAIL`. Same `RESEND_API_KEY` |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | Optional; without them (and a sender) SMS is recorded `queued`, never sent |
 | `TWILIO_FROM_NUMBER` or `TWILIO_MESSAGING_SERVICE_SID` | The SMS sender: an E.164 number, or a Messaging Service (wins if both) |
+| `AGENTS_ENABLED` / `AGENT_NIGHTLY_USD` | The nightly agents (off unless `true`) and the most one Consultant's may spend on AI in a night (0.25). See "Agents" |
 | `CORS_ORIGIN` | Allowed frontend origins, comma-separated |
 | `PORT` | Defaults to 4000 |
 | `TRUST_PROXY_HOPS` | Proxies in front of the API; `request.ip` is the address the outermost trusted one saw. Unset: 1 on Railway and in development, 0 elsewhere in production (with an error at boot). Railway behind Cloudflare: 2. 0 trusts no forwarding header |

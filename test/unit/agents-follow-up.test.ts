@@ -6,7 +6,7 @@ import {
   type Issue, type StudentFacts, type TaskRow,
 } from "../../src/lib/agents/followUpRules.js";
 import { aiFailure, factsFor, problemWith, promptFor, tidy, type WriteInput } from "../../src/lib/agents/followUpWriter.js";
-import { nightFor, zoneOf } from "../../src/lib/agents/followUpNight.js";
+import { nightFor, runFollowUpNight, zoneOf } from "../../src/lib/agents/followUpNight.js";
 import { aiSwitchFor } from "../../src/lib/practiceSettings.js";
 import { HttpError } from "../../src/lib/errors.js";
 
@@ -65,6 +65,7 @@ test("quiet for 14 days or more; work outside a login counts as being here", () 
   assert.deepEqual(kinds(facts({ lastActiveAt: "2026-12-26T00:00:00Z" })), []);
   assert.deepEqual(kinds(facts({ lastActiveAt: "2026-12-01T00:00:00Z", lastEventAt: "2027-01-06T00:00:00Z" })), []);
   assert.deepEqual(kinds(facts({ lastActiveAt: null, createdAt: "2027-01-05T00:00:00Z" })), [], "just joined");
+  assert.deepEqual(kinds(facts({ lastActiveAt: "2027-01-08T08:10:00Z" })), [], "signed in while the night was running");
 });
 
 test("a typed title is a plain name or it is replaced by our own words", () => {
@@ -188,4 +189,10 @@ test("a failed call is a limit, a refused key, or a busy moment", () => {
 
 test("the practice's AI summaries switch governs the agent", () => {
   assert.equal(aiSwitchFor("agent-follow-up"), "aiSummaries");
+});
+
+test("with the server switch off the night touches nothing at all", async () => {
+  const untouchable = new Proxy({}, { get: () => assert.fail("the database was used") });
+  const t = await runFollowUpNight(untouchable as never, { info() {}, warn() {}, error() {} } as never, {});
+  assert.deepEqual([t.ran, t.reason, t.drafts], [false, "off", 0]);
 });
