@@ -21,6 +21,8 @@ test("never-included data is not on the allowlist", () => {
     "student_list_private_answers", "income_band", "support_services", "college_counselor_notes",
     // Application stories (20261228000001): never read by AI.
     "story_profiles", "story_access", "story_agreements", "story_opens", "story_feedback",
+    // The nightly agents' drafts are the Consultant's unsent words: no other AI reads them.
+    "agent_drafts", "agent_runs", "agent_settings", "agent_access",
     "address", "birthday", "gender", "contact_email", "phone", "email", '"profile"']) {
     assert.ok(!all.includes(banned), `${banned} must not be on the allowlist`);
   }

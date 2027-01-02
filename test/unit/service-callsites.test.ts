@@ -8,6 +8,15 @@ import { fileURLToPath } from "node:url";
 // one means deciding whether it acts for a counselor outside their own request
 // and, if so, checking approval when it runs (src/lib/access.ts). Then add it here.
 const REVIEWED = [
+  // lib/agents/followUpStart.ts: the nightly Follow-up agent acts for Consultants outside any request: only those Meridies
+  // put on agent_access who switched it on and are still approved (approvedCounselorIds, fail closed). It reads their own
+  // active students and writes only agent_runs and agent_drafts; it can't reach code that sends (agents-night-imports).
+  // routes/agents.ts: inside an approved Consultant's own request (authenticate + the access list). Reads and writes only
+  // drafts whose counselor_id is request.auth.userId, for students still on their list; approving rechecks everything.
+  // lib/ceilingEmail.ts: the company AI ceiling email moved out of lib/aiBudget.ts, unchanged: profile ids and roles only.
+  "lib/agents/followUpStart.ts",
+  "routes/agents.ts",
+  "lib/ceilingEmail.ts",
   // routes/stories.ts: application stories (20261228000001), tables with no client grants. /sync is a bearer
   // STORIES_SYNC_SECRET machine call from Meridies Match (constant-time compare, 503 unset) that writes only
   // de-identified profiles keyed by Match's random id. Every other route is the caller's own request (authenticate

@@ -385,6 +385,10 @@ p = await call(A.token, "PUT", "/agents/follow_up", { on: true });
 check("switched on again, the drafts are back", p.body.on === true && (await call(A.token, "GET", "/agents")).body.ready > 0);
 p = await call(A.token, "POST", `/agents/drafts/${d0.id}/dismiss`);
 check("dismissed, and safe to repeat", p.body.ok === true && (await call(A.token, "POST", `/agents/drafts/${d0.id}/dismiss`)).body.ok === true && (await approve(d0)).body.code === "draft_closed");
+await sql(`update public.profiles set counselor_approved_at=null, counselor_approved_via=null where id='${B.id}'; delete from public.agent_runs where counselor_id='${B.id}'`);
+await nightWhenFree(B);
+check("a Consultant whose approval was taken back: no run", (await sql(`select count(*) from public.agent_runs where counselor_id='${B.id}'`)) === "0");
+await sql(`update public.profiles set counselor_approved_at=now(), counselor_approved_via='team' where id='${B.id}'`);
 const D = await consultant("agent-d", { allowed: false });
 await sql(`insert into public.agent_settings (counselor_id, kind, enabled) values ('${D.id}', 'follow_up', true)`);
 await task(await student(D, "Una Gray"), "Anything", day(-1));
@@ -395,7 +399,7 @@ check("the cron route needs its secret", (await fetch(`${API}/internal/agents/fo
 
 // ---- The cron route itself (the API's own AI key, or none: either way it writes drafts and sends nothing) ----
 await sql(`delete from public.agent_runs where counselor_id='${B.id}'; delete from public.agent_drafts where counselor_id='${B.id}'; insert into public.practice_settings (counselor_id, ai_summaries) values ('${B.id}', false)`);
-const before = await sql(`select count(*) from public.student_messages`);
+const before = await sentCount(ben);
 let cron;
 for (let i = 0; i < 20; i++) {
   cron = await fetch(`${API}/internal/agents/follow-up/run?wait=1`, { method: "POST", headers: { Authorization: `Bearer ${CRON_SECRET}` } });
@@ -403,7 +407,7 @@ for (let i = 0; i < 20; i++) {
   await new Promise((r) => setTimeout(r, 500));
 }
 check("POST /internal/agents/follow-up/run writes drafts", cron.status === 200 && (await drafts(B)).length >= 1, JSON.stringify(await cron.json()));
-check("and no messages", (await sql(`select count(*) from public.student_messages`)) === before);
+check("and no messages", (await sentCount(ben)) === before);
 
 await sql(`delete from public.agent_access where counselor_id in ('${A.id}','${B.id}')`);
 fakeClaude.close();
