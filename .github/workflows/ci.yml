@@ -167,6 +167,8 @@ jobs:
           # Agreements (typed-name acceptance): off in production until the consent wording is reviewed; on here so
           # test/integration/agreements.test.mjs runs the whole flow.
           AGREEMENTS_ENABLED: "true"
+          # Agents: off in production until launch; on here so test/integration/agents-follow-up.test.mjs runs.
+          AGENTS_ENABLED: "true"
           DEV_MAIL_URL: http://127.0.0.1:54324
           # Student booking: calendar busy time from a file, not Google/Microsoft; refuses to boot in production.
           BOOKING_BUSY_FIXTURE: /tmp/booking-busy.json

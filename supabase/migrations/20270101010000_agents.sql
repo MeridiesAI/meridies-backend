@@ -288,6 +288,11 @@ grant execute on function public.agent_draft_approve(uuid, uuid, timestamptz, js
 -- The AI budget and the AI record
 -- ---------------------------------------------------------------------------
 
+-- An agent's own line in the AI budget: `user:<Consultant>:agent`, beside the Consultant's own `user:<Consultant>`.
+alter table private.ai_budget drop constraint if exists ai_budget_subject_check;
+alter table private.ai_budget add constraint ai_budget_subject_check
+  check (subject ~ '^(user:[0-9a-f-]{36}(:agent)?|company|system:[a-z-]+)$');
+
 -- The nightly agents count against `user:<id>:agent`, apart from the Consultant's own daily allowance. Deleting the
 -- account forgets both.
 create or replace function public.ai_budget_forget(p_user uuid)
