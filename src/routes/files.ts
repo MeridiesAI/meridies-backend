@@ -35,7 +35,7 @@ import { DOCUMENTS_BUCKET, isActiveContentFile, isDocumentsBucket, isSafeStorage
 import { assertPathClaimable, removeDeletedDocumentObject } from "../lib/documentClaim.js";
 import { toDocument, toDocumentLink, toFolder } from "../lib/serialize.js";
 import { DOCUMENT_BUCKET, extractionState, requestExtraction } from "../lib/documentExtraction.js";
-import { kindOfGuess, sortBytes, sortStoredObject, SORT_MAX_BYTES } from "../lib/documentSort.js";
+import { kindOfGuess, sortBytes, sortForFiling, sortStoredObject, SORT_MAX_BYTES, studentsToMatch } from "../lib/documentSort.js";
 import {
   ensurePracticeFolders,
   hasPracticeFolders,
@@ -436,8 +436,9 @@ export default async function fileRoutes(app: FastifyInstance) {
    * Files auto-sort, before filing: the file's bytes (application/octet-stream, up to 10 MB; an empty body sorts
    * by the name alone) and `?filename=&mimeType=`. Answers the guess from its name and printed text
    * (`lib/documentGuess.ts`, no model): `{ kind, basis, matched, textFound, keepOut }`, `kind` null when unsure.
-   * Nothing is stored; the bytes are read in memory and dropped. The filing popup pre-selects this category and
-   * the counselor can change it.
+   * A counselor's answer also has `student`: `{ id, basis }` when the file clearly names exactly one of their own
+   * active students (`lib/documentStudent.ts`), else null. Nothing is stored; the bytes are read in memory and
+   * dropped. The filing popup pre-selects both, and nothing is filed until the counselor confirms.
    */
   app.register(async (scope) => {
     scope.addContentTypeParser("application/octet-stream", { parseAs: "buffer", bodyLimit: SORT_MAX_BYTES }, (_req, body, done) =>
@@ -452,7 +453,11 @@ export default async function fileRoutes(app: FastifyInstance) {
           .strict()
           .parse(request.query);
         const body = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
-        return sortBytes(new Uint8Array(body.buffer, body.byteOffset, body.byteLength), q.filename, q.mimeType ?? null);
+        const bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+        if (request.profile.role !== "counselor") return sortBytes(bytes, q.filename, q.mimeType ?? null);
+        // Their own students only, on their own client (RLS). A failed read means no suggestion, never a failed sort.
+        const roster = await studentsToMatch(request.db, request.auth.userId).catch(() => null);
+        return sortForFiling(bytes, q.filename, q.mimeType ?? null, roster);
       }
     );
   });

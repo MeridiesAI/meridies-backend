@@ -125,9 +125,9 @@ function pump(log: Log): void {
   }
 }
 
-export async function textOf(kind: "pdf" | "text" | "sheet", bytes: Uint8Array, filename: string, mimeType: string | null): Promise<{ text: string | null; from: string }> {
+export async function textOf(kind: "pdf" | "text" | "sheet", bytes: Uint8Array, filename: string, mimeType: string | null, pdf: Parameters<typeof extractPdfText>[1] = {}): Promise<{ text: string | null; from: string }> {
   if (kind === "pdf") {
-    const r = await extractPdfText(bytes);
+    const r = await extractPdfText(bytes, pdf);
     return { text: r.ok ? r.text : null, from: "pdf" };
   }
   if (kind === "text") {

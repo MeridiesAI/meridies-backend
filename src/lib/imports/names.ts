@@ -82,6 +82,12 @@ export function parseName(s: string): { first: string; surnames: string[] } {
   return { first, surnames };
 }
 
+/** The usual other forms of a first name ("maya" has none; "liz" has "elizabeth", "beth"...), normalized. */
+export function nicknamesOf(first: string): string[] {
+  const n = normalizeName(first);
+  return NICKNAME_GROUPS.filter((g) => g.includes(n)).flat();
+}
+
 export function firstNamesMatch(a: string, b: string): boolean {
   const x = normalizeName(a).replace(/[^\p{L}]/gu, "");
   const y = normalizeName(b).replace(/[^\p{L}]/gu, "");
