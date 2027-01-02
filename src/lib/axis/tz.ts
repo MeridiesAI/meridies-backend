@@ -88,6 +88,15 @@ export function timeIn(zone: string, d: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(d);
 }
 
+/** "Jan 6, 2027 at 4:00 PM EST": an instant as the counselor reads a clock, for the cards AxIS files. Cut text when it isn't a time. */
+export function stampIn(zone: string | undefined, iso: unknown): string {
+  const s = typeof iso === "string" ? iso : "";
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) return s.slice(0, 40);
+  const at = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: zone ?? DEFAULT_ZONE, ...o }).format(new Date(t));
+  return `${at({ month: "short", day: "numeric", year: "numeric" })} at ${at({ hour: "numeric", minute: "2-digit", timeZoneName: "short" })}`.replace(/\s/g, " ");
+}
+
 /** How far `zone`'s wall clock is ahead of UTC at instant `t`, in ms. */
 function offsetMs(zone: string, t: number): number {
   const p = parts(zone, new Date(t));

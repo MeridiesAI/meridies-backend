@@ -73,7 +73,7 @@ export type OpDef<I = any> = {
   /** Confirm-tier writes: what is at stake, shown on the card. */
   warning?: string;
   /** What the model is told after it ran. Reads must define it and keep to safe fields. */
-  reply?: (body: unknown, input: I) => string;
+  reply?: (body: unknown, input: I, zone?: string) => string;
   /**
    * Reads: whether the reply carries text someone other than the counselor's practice wrote
    * (the student, a family, an import, an uploaded file, a web page, a model's draft). A turn

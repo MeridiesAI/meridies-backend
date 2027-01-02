@@ -16,6 +16,8 @@ export const INTENT_FEATURES: Record<Intent, readonly Feature[]> = {
   essay: [
     [/\b(write|draft|rewrite|redo|polish|finish|continue|compose|ghostwrite|reword|rephrase)\b(?: \w+){0,5} (essay|essays|personal statement|statement|supplement|supplemental|why us|paragraph|intro|introduction|conclusion|hook|opening|ending)\b/, 8],
     [/\bmake (her|his|their|the) (essay|statement|supplement) (better|stronger|sound|flow)\b/, 6],
+    // "Reframe her essay for Brown" is the essay's prose; "reframe her for Brown" is strategy, below.
+    [/\b(reframe|recast|retell|tailor)\b(?: \w+){0,4} (essay|essays|personal statement|statement|supplement|supplemental|why us)\b/, 8],
     // Editing the prose, which the change verbs below would otherwise send to perform_action as an "update".
     // Not when the change is to the essay's record ("fix the deadline for her supplement", "edit her essay's title").
     [/\b(edit|revise|improve|fix|tighten|shorten|lengthen|expand|strengthen|tweak|punch up|trim|cut down)\b(?: (?!(?:deadlines?|due|dates?|status|title|prompt|limit|round|link|url|file|folder)\b)\w+){0,5} (essay|essays|personal statement|statement|supplement|supplemental|why us|paragraph|intro|introduction|conclusion|hook|opening|ending)\b(?! (?:deadlines?|due|dates?|status|title|prompt|word limit|round|link|url|file|folder)\b)/, 8],
@@ -71,6 +73,10 @@ export const INTENT_FEATURES: Record<Intent, readonly Feature[]> = {
     [/\b(should|recommend|advice|advise|strategy|strategic|plan|prioriti[sz]e|priority|next steps?|focus on|our focus|worth it|best way|approach|strengthen|improve|boost|ready for|on track)\b|\brecommendations?\b(?! letters?)/, 2.5],
     [/\b(a |an )?(reach|target|safety|likely|match) (for|school for)\b|\b(will|can|could|would) (she|he|they|\w+) (get in|get into|be admitted|be accepted|get accepted|get admitted)\b/, 3],
     [/\bhow (can|should|do|would) (i|we|she|he|they)\b/, 2.5],
+    // Presenting a student to one school: "reframe her profile for Cornell", "what would Duke like about her".
+    [/\b(reframe|reframing|recast|tailor|pitch|spin|frame|framing)\b(?: \w+){0,8} (for|to|toward|towards|at)\b/, 5],
+    [/\b(what|which)\b(?: \w+){0,8} (like|love|value|want|notice|care about|matters?|stands? out|appeals?)\b(?: \w+){0,4} (about|in|from|to) (?!(the|a|an|my|our)\b)\w+/, 3],
+    [/\bhow (does|do|would|could|might) (she|he|they|\w+) (fit|match|line up)\b/, 4],
     [/\b(compare|comparison|versus|vs|trade off|tradeoff|pros and cons|better|stronger|weaker|strongest|weakest|strengths?|weakness|weaknesses|weak spots?|holes?|concerns?|gaps?|stand out|position|competitive|realistic|chances?|odds|fit for|good fit)\b/, 2],
     [/\bwhy\b/, 1.5],
   ],

@@ -26,21 +26,12 @@
  */
 import { z } from "zod";
 import { wrapUntrusted } from "../../../context/pack.js";
+import { stampIn } from "../../tz.js";
 import { op, type OpGroup, type OpHelpers } from "../types.js";
-import { asArray, asRecord, changeLines, dayLabel, defined, idOf, isoDateTime, listReply, plainText, qs, seg, str, untrusted, uuid } from "../util.js";
+import { asArray, asRecord, changeLines, defined, idOf, isoDateTime, listReply, plainText, qs, seg, str, untrusted, uuid } from "../util.js";
 
 type Get = Pick<OpHelpers, "get">;
 type Row = Record<string, unknown>;
-
-/** "Nov 1, 2026 at 09:00 UTC-05:00" from an ISO time, as written. Cards only. */
-function whenLabel(iso: unknown): string {
-  const s = str(iso);
-  if (!s) return "";
-  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(s);
-  if (!m) return plainText(s, 40);
-  const zone = !m[3] ? "" : m[3] === "Z" || m[3] === "+00:00" ? " UTC" : ` UTC${m[3]}`;
-  return `${dayLabel(m[1])} at ${m[2]}${zone}`;
-}
 
 async function findIn(h: Get, url: string, id: string): Promise<Row | null> {
   return asArray(await h.get<unknown[]>(url)).find((r) => r.id === id) ?? null;
@@ -122,11 +113,11 @@ function recipientsLine(
   return `To: Student — ${who}${address ? ` <${plainText(address, 120)}>` : ""} (${channel === "sms" ? "by text" : "by email"})`;
 }
 
-const messageLabel = (m: Row | null, studentName: string) => {
+const messageLabel = (m: Row | null, studentName: string, zone?: string) => {
   if (!m) return `scheduled message that isn't on ${studentName}'s Communication page`;
   const what = m.channel === "sms" ? "text" : "email";
   const to = m.audience === "parent" ? `${studentName}'s parents` : studentName;
-  return `${what} to ${to}${m.subject ? ` "${plainText(m.subject, 80)}"` : ""}${m.scheduledFor ? ` (${whenLabel(m.scheduledFor)})` : ""}`;
+  return `${what} to ${to}${m.subject ? ` "${plainText(m.subject, 80)}"` : ""}${m.scheduledFor ? ` (${stampIn(zone, m.scheduledFor)})` : ""}`;
 };
 
 export const messages: OpGroup = {
@@ -229,7 +220,7 @@ export const messages: OpGroup = {
         const what = i.kind === "alert" ? "an accountability alert" : i.kind === "referral" ? "the referral ask" : i.channel === "sms" ? "a text" : "an email";
         const to = i.audience === "parent" ? `${name}'s parents` : name;
         const subject = i.channel === "email" && i.subject ? `: "${plainText(i.subject, 80)}"` : "";
-        return `${i.schedule_for ? "Schedule" : "Send"} ${what} to ${to}${i.schedule_for ? ` for ${whenLabel(i.schedule_for)}` : ""}${subject}`;
+        return `${i.schedule_for ? "Schedule" : "Send"} ${what} to ${to}${i.schedule_for ? ` for ${stampIn(h.zone, i.schedule_for)}` : ""}${subject}`;
       },
       details: async (i, h) => {
         const [raw, prefs] = await Promise.all([
@@ -245,8 +236,8 @@ export const messages: OpGroup = {
         if (i.kind === "referral") lines.push("Kind: the post-application referral ask (tracked under Referrals)");
         if (i.kind === "alert") lines.push("Kind: accountability alert (counts toward the parent-alert throttle)");
         if (i.channel === "email") lines.push(`Subject: ${plainText(i.subject, 300)}`);
-        if (i.schedule_for) lines.push(`When: ${whenLabel(i.schedule_for)} (if that time has passed when you confirm, it goes out at once, or when quiet hours end)`);
-        else if (quiet.now === true && !i.override_quiet_hours) lines.push(`When: inside quiet hours, so it waits until they end${quiet.resumesAt ? ` (${whenLabel(quiet.resumesAt)})` : ""}`);
+        if (i.schedule_for) lines.push(`When: ${stampIn(h.zone, i.schedule_for)} (if that time has passed when you confirm, it goes out at once, or when quiet hours end)`);
+        else if (quiet.now === true && !i.override_quiet_hours) lines.push(`When: inside quiet hours, so it waits until they end${quiet.resumesAt ? ` (${stampIn(h.zone, quiet.resumesAt)})` : ""}`);
         else lines.push(`When: now${i.override_quiet_hours ? " (even inside quiet hours)" : ""}`);
         return [...lines, ...bodyLines(i.body)];
       },
@@ -272,7 +263,7 @@ export const messages: OpGroup = {
       input: z.object({ student_id: uuid, message_id: uuid }).strict(),
       takesStudent: true,
       request: (i) => ({ method: "POST", url: `/communication/messages/${seg(i.message_id)}/cancel` }),
-      describe: async (i, h) => `Cancel the ${messageLabel(await findIn(h, messagesUrl(i.student_id), i.message_id), h.studentName(i.student_id))}`,
+      describe: async (i, h) => `Cancel the ${messageLabel(await findIn(h, messagesUrl(i.student_id), i.message_id), h.studentName(i.student_id), h.zone)}`,
       details: async (i, h) => {
         const m = await findIn(h, messagesUrl(i.student_id), i.message_id);
         if (!m) return [];

@@ -306,3 +306,14 @@ test("a misspelled school with one close match is assumed; two close matches or 
   const state = { students: [], colleges: [{ id: "c2", name: "Brown University" }], at: "2026-10-11T14:58:00Z" };
   assert.deepEqual(understand("admit rate at Tufs", { chatStudentId: null, roster, colleges, state, now: NOW }).colleges.map((c) => c.id), ["c13"]);
 });
+
+test("asking how to present a student to one school is strategy; the essay itself stays guarded", () => {
+  for (const q of [
+    "Reframe her profile for Cornell", "Reframe Sophia Martinez for MIT", "School-specific reframing for Brown", "Tailor her story to Brown",
+    "Spin her profile for Duke", "How should we present her to Brown?", "How do I position her for Duke?", "What would Duke like about her?",
+    "Which of her activities matter most to MIT?", "What does Tufts look for and how does she fit it?", "How should she frame her activities for Tufts?",
+  ]) assert.equal(u(q).intent, "strategy", q);
+  for (const q of ["Reframe her essay for Brown", "Tailor her supplement to Duke", "Rewrite her supplement for Brown"]) assert.equal(u(q).intent, "essay", q);
+  // Still plain lookups.
+  for (const q of ["What's Cornell's admit rate?", "What does Northeastern value?", "What's Cornell's ED deadline?"]) assert.equal(u(q).intent, "colleges", q);
+});

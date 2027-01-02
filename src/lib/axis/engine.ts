@@ -40,7 +40,7 @@ import { loadCollegeIndex, type CollegeIndex } from "./entities.js";
 import { EvidenceIndex, LiveGrounder, type SentenceCheck } from "./grounding.js";
 import { dropInvalidCitations, renderSource, resolveCitations, SourceLedger, type Citation } from "./ledger.js";
 import { settle, type Hold } from "../aiBudget.js";
-import { axisGate, closeRun, messagesApi, openRun, structured, type Run } from "./llm.js";
+import { axisGate, closeRun, messagesApi, openRun, isModelDown, structured, type Run } from "./llm.js";
 import { addUsage, emptyUsage, runLoop, type LoopOptions, type MessagesApi, type Usage } from "./loop.js";
 import { loadHistory } from "./memory.js";
 import {
@@ -254,9 +254,11 @@ async function essayAdvice(
   const ask = o.asksForText
     ? "The counselor asked for essay writing. Open with one bullet saying you don't write essay text, then advise."
     : "The counselor asked for advice about an essay. Answer with the advice directly; don't say that you don't write essay text.";
+  let down = false;
   const out = await structured({
     signal: o.signal,
     hold: o.hold,
+    onError: (err) => (down = isModelDown(err)),
     request,
     module: "essay-advice",
     studentId,
@@ -266,6 +268,9 @@ async function essayAdvice(
     parse: z.object({ bullets: z.array(z.string()) }),
     effort: "low",
   });
+  // No answer came back (an outage, a dead key): say so, with Retry, never a stock bullet that looks like advice.
+  // A request to write the essay still gets its refusal, which is true either way.
+  if (down && !o.asksForText) throw unavailable("AxIS is unavailable right now. Try again in a few minutes.");
   // The guardrail in code, after the model: anything that reads like prose is dropped.
   const bullets = enforceNoProse(out?.bullets ?? []).slice(0, 8);
   return bullets.length
@@ -569,9 +574,12 @@ async function axisTurn(opts: {
   };
   // Values in the draft from a file or a student's document are someone else's words, even when short.
   if (drafting && draft.rows.some(anyOutside)) markShort(toolCtx.turn);
+  // What the tools answered this turn: the after-answer check reads it too, or it calls a looked-up fact unsupported.
+  const toolTexts: string[] = [];
   const exec: LoopOptions["exec"] = async (c, sig) => {
     const out = await runTool(toolCtx, c.name, c.input, sig);
     index.add(out.content);
+    if (!out.isError && out.fresh) toolTexts.push(out.content);
     if (out.freeBlocks?.length) seen.push(...out.freeBlocks);
     return out;
   };
@@ -701,7 +709,7 @@ async function axisTurn(opts: {
       path: tasks ? "specialists" : "agent", text, citations, trace, sources: [...sources].slice(0, 20), actions, understanding: u,
       state: fin.state,
       stateSaved: fin.involved, stateVersion: history.version,
-      verify: { wanted: turnProfile.verify && res.stop !== "refusal" && !opaqueFiles && !gate.blocked, checks, material: [ctx.record ?? "", ctx.roster ?? "", ...evidence.raw, ...fileMaterial], ledger },
+      verify: { wanted: turnProfile.verify && res.stop !== "refusal" && !opaqueFiles && !gate.blocked, checks, material: [ctx.record ?? "", ctx.roster ?? "", ...evidence.raw, ...toolTexts, ...fileMaterial], ledger },
       runId: run.id,
       quotes,
       quotesChecked: flags,

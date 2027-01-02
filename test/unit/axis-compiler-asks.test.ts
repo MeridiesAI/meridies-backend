@@ -153,3 +153,21 @@ test("a misspelled school with one close match: 'Assuming you meant …'", async
   const exact = await compileDirect(read("what's Cornell's admit rate"), ctx());
   assert.doesNotMatch(exact!.text, /Assuming/);
 });
+
+test("which meetings there are is a list; a question about a meeting itself goes to the model", async () => {
+  for (const q of ["What meetings do I have tomorrow?", "Meetings next week", "When is my next meeting?", "Which students have a meeting this week?"]) {
+    assert.equal((await compileDirect(read(q), ctx()))?.frame, "upcoming", q);
+  }
+  for (const q of [
+    "Prepare me for tomorrow's meeting",
+    "Talking points for tomorrow's meeting",
+    "Write an agenda for my session with Alex Chen tomorrow",
+    "What is my call with Alex Chen tomorrow about?",
+    "Notes from today's call with Alex Chen",
+    "Prep for next meeting with Alex Chen",
+    "What did we discuss in our last session this month?",
+    "Who missed a meeting this week?",
+  ]) {
+    assert.equal(await compileDirect(read(q), ctx()), null, q);
+  }
+});
