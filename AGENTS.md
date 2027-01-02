@@ -61,6 +61,7 @@ src/
 │   ├── suiteApi.ts        # Drive/OneDrive files, Calendar events with Meet/Teams, Zoom meetings
 │   ├── liveDocuments.ts   # live edit times of linked files, for the task tracker
 │   ├── documentGuess.ts   # the type guess (imports and every upload): printed phrases, text shape, filename, Google type; no model
+│   ├── documentStudent.ts # which student an upload is for, from a full name in its filename or text; strict, pure, no model
 │   ├── documentSort.ts    # Files auto-sort: the guess for bytes (POST /files/documents/guess) or a stored object (an upload with no kind)
 │   ├── documentExtraction.ts # confirmed files to text: durable queue, 2-minute leases, recovery, retry
 │   ├── pdfText.ts         # PDF text in a capped worker thread (+ pdfText.extract / .options / .worker); unpdf 1.8.1. Line breaks are kept (`pageTextFromItems`: PDF.js `hasEOL`, else a changed baseline), so a resume reads as its lines, not one blob
@@ -5385,6 +5386,21 @@ reads the object it registers on the caller's own client (10 MB cap; past it, or
 and files it under the guess (`other` when unsure); a sensitive guess comes kept out of AI unless the body says
 otherwise. A body that names a kind is unchanged. `activity-list` was already in `documents_kind_check`. Tests:
 `test/unit/document-guess.test.ts`, `test/unit/activity-list-import.test.ts`.
+
+**Files to the right student** (`lib/documentStudent.ts`, pure, no model, no migration). A counselor's
+`POST /files/documents/guess` also answers `student`: `{ id, basis: "text" | "filename" }` or null; a student's answer
+has no such field. The list it matches is the counselor's own students (`studentsToMatch`: `profiles.counselor_id` is
+the caller, on the caller's client, so a colleague's are never in it). **A student sees the files in their folder, so a
+wrong match is a privacy problem: every doubt answers null.** It takes a full name (usual nicknames, accents, "Last,
+First", underscores and camelCase all read; a first name or surname alone never counts). In the text the name must
+follow "Student:", "Name:", "Recommendation for" or "Re:", or stand alone at the top (not in a letter, where that is the
+writer). Null too when: a second student on the roster is named or has the same name (an archived one counts, and is
+never suggested); a "Student:" or "Name:" line names somebody else; a parent, sibling, teacher or other person's word is
+beside an unlabelled name or in the filename; the Jr./Sr. differs. A match in the first pages is checked against the
+whole file (50 pages, 200,000 characters), and a file that could be read but wasn't gets none. Nothing is stored or
+logged, and the guess files nothing: the popup's button does, through the same checks as before. Loosen a rule only
+with a test for the wrong match it could let in. Tests: `test/unit/document-student.test.ts`,
+`test/integration/files-student-match.test.mjs`.
 
 **Unconfirmed files.** A Google import that names no kind is `kind_confirmed = false`, `available_to_llm = false`,
 with the server's guess in `kind_guess` (`lib/documentGuess.ts`: printed phrases, filename, Google file type; no
