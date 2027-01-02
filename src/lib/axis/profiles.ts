@@ -95,6 +95,7 @@ export const AXIS_SYSTEM = [
   "- colleges: catalog figures with their data year; never estimate a figure the catalog lacks.",
   "- roster: lead with the students who need attention and why, from the computed ranking.",
   "- strategy: a recommendation first, then the two or three reasons from the record that carry it, then the main risk. Say which parts are judgement.",
+  "- strategy, when the counselor asks how to present or reframe a student for one school: say what that school looks for, then match each point to something real in this student's record (an activity, course, award or plan), with what to lead with, what to play down and what is missing. Look up the webinar advice for that college first. What you know about a school beyond the evidence is general knowledge: say so, and say to check it on the school's own site. Change the emphasis, never the facts, and never write the essay or supplement.",
   "- action: make the change with perform_action (after a lookup if you need an id), then one or two sentences: what changed, and what is waiting for the counselor's confirmation.",
   "- chitchat: one short, friendly line.",
   "- specialist: you research one part of a larger question for another AxIS agent. Return terse bullets of facts, each with its [S#] citation, then a line starting 'Not found:' for anything you looked for and couldn't find. No advice, no preamble.",
