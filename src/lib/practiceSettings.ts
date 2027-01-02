@@ -109,11 +109,11 @@ export const isStudentToolModule = (module: AiModule): boolean => STUDENT_TOOL_M
 export const STUDENT_TOOLS_OFF_CODE = "student_ai_tools_off";
 export const COUNSELOR_NOT_CONNECTED_CODE = "counselor_not_connected";
 const studentToolsOff = () =>
-  new HttpError(403, "Your counselor hasn't turned on AI tools for students yet.", STUDENT_TOOLS_OFF_CODE);
+  new HttpError(403, "Your consultant hasn't turned on AI tools for students yet.", STUDENT_TOOLS_OFF_CODE);
 const counselorNotConnected = () =>
   new HttpError(
     403,
-    "Your counselor needs to connect first. AI help opens once your counselor's practice is set up in Meridies.",
+    "Your consultant needs to connect first. AI help opens once your consultant's practice is set up in Meridies.",
     COUNSELOR_NOT_CONNECTED_CODE
   );
 
@@ -266,7 +266,7 @@ export async function assertAiAllowed(request: FastifyRequest, module: AiModule)
     refuse(module, settings);
     return;
   }
-  throw forbidden("Only counselors and their students can do that");
+  throw forbidden("Only consultants and their students can do that");
 }
 
 /** The signed-in student's practice switches, read fail-closed: no answer is 403 `counselor_not_connected`. */

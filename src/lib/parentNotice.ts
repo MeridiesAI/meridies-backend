@@ -101,10 +101,10 @@ export function parentAddedEmail(c: ParentNoticeCopy): {
     heading: `${student} added you on Meridies`,
     paragraphs: [
       parentFirst ? `Dear ${parentFirst},` : "Hello,",
-      `${student} added you as a parent on Meridies, where they and their counselor keep track of college applications.`,
+      `${student} added you as a parent on Meridies, where they and their consultant keep track of college applications.`,
       counselor
-        ? `${counselor} is ${them}'s counselor and may email you updates about ${them}'s college applications.`
-        : `Once ${them} connects with a counselor on Meridies, the counselor may email you updates about ${them}'s college applications.`,
+        ? `${counselor} is ${them}'s consultant and may email you updates about ${them}'s college applications.`
+        : `Once ${them} connects with a consultant on Meridies, the consultant may email you updates about ${them}'s college applications.`,
       ...(c.invite?.kind === "join"
         ? [whatParentsSee(them, counselor), `Create your parent account with the button below. The link works for ${INVITE_DAYS} days and only once.`]
         : c.invite?.kind === "signin"

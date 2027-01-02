@@ -192,7 +192,7 @@ export default async function studentPageRoutes(app: FastifyInstance) {
       const hidden = row ? hiddenOnRow(row) : await hiddenByCounselor(request.db, student);
       // A student whose counselor hid it gets none of the data, not just no card.
       if (!counselor && hidden) {
-        throw new HttpError(403, "Your counselor has hidden your strength profile", "polygon_hidden");
+        throw new HttpError(403, "Your consultant has hidden your strength profile", "polygon_hidden");
       }
       const polygon =
         (row && (await polygonFromRow(request.db, row, { persist: counselor }))) ??

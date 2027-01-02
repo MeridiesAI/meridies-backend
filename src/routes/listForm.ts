@@ -113,7 +113,7 @@ async function assertPrivateAccess(request: FastifyRequest, studentId: string): 
   if (error) throw fromPostgrest(error);
   if (!data) throw notFound("Student not found");
   if ((data as Row).counselor_id !== request.auth.userId) {
-    throw new HttpError(403, "Only the student and their own counselor can see these answers", "private_answers_primary_only");
+    throw new HttpError(403, "Only the student and their own consultant can see these answers", "private_answers_primary_only");
   }
 }
 

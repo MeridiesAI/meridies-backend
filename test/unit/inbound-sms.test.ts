@@ -55,5 +55,5 @@ test("contactTextBody: a parent is told who and which student; a student just wh
   assert.equal(contactTextBody("Draft is in.", { who: "parent", name: "Ann Lee" }, ctx), "Hi Ann, it's Brandon Cha about Maya: Draft is in.");
   assert.equal(contactTextBody("See you Friday.", { who: "student", name: "Maya Lee" }, ctx), "Hi Maya, it's Brandon Cha: See you Friday.");
   assert.equal(contactTextBody("Hi Ann, quick one.", { who: "parent", name: "Ann Lee" }, ctx), "Hi Ann, quick one.");
-  assert.equal(contactTextBody("See you.", { who: "student", name: "" }, { counselorName: null, studentName: "" }), "Hi, it's your counselor: See you.");
+  assert.equal(contactTextBody("See you.", { who: "student", name: "" }, { counselorName: null, studentName: "" }), "Hi, it's your consultant: See you.");
 });

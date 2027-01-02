@@ -683,7 +683,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
       const current = await loadListRow(request, id);
       await resolveStudentId(request, String(current.student_id), "edit");
       if (isStudent(request) && (b.fit !== undefined || b.customDeadline !== undefined)) {
-        throw forbidden("Your counselor sets fit and the counselor deadline");
+        throw forbidden("Your consultant sets fit and the consultant deadline");
       }
 
       const update: Row = {};
@@ -780,7 +780,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("application:recommend", 120, 60)] },
     async (request, reply) => {
       const b = recommendBody.parse(request.body);
-      if (isStudent(request)) throw forbidden("Your counselor recommends schools");
+      if (isStudent(request)) throw forbidden("Your consultant recommends schools");
       const studentId = await resolveStudentId(request, b.studentId, "edit");
 
       let name = (b.name ?? "").trim();
@@ -845,7 +845,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
         .object({ status: z.enum(["open", "dismissed"]).optional(), fit: z.enum(FITS).nullable().optional() })
         .strict()
         .parse(request.body);
-      if (isStudent(request)) throw forbidden("Your counselor manages recommendations");
+      if (isStudent(request)) throw forbidden("Your consultant manages recommendations");
       const { data: rec } = await request.db.from("student_college_recommendations").select("student_id").eq("id", id).maybeSingle();
       if (!rec) throw notFound();
       await resolveStudentId(request, String(rec.student_id), "edit");
@@ -877,7 +877,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
       const { data: read } = await request.db.from("student_college_recommendations").select(CLIENT_COLUMNS.student_college_recommendations).eq("id", id).maybeSingle();
       if (!read) throw notFound();
       const studentId = await resolveStudentId(request, String((read as Row).student_id), "edit");
-      if (isStudent(request)) throw forbidden("Your counselor manages recommendations");
+      if (isStudent(request)) throw forbidden("Your consultant manages recommendations");
       const [rec] = await (await fitFill(request))("student_college_recommendations", [read as unknown as Row]);
       if (!rec) throw notFound();
 
@@ -937,7 +937,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
     "/supplements-layout",
     { preHandler: [app.authenticate, limit("application:supplements-layout", 60, 60)] },
     async (request) => {
-      if (isStudent(request)) throw forbidden("Your counselor chooses how supplements are laid out");
+      if (isStudent(request)) throw forbidden("Your consultant chooses how supplements are laid out");
       const b = z
         .object({ studentId: uuid, layout: z.enum(SUPPLEMENT_LAYOUTS).nullable() })
         .strict()
@@ -1368,7 +1368,7 @@ export default async function applicationRoutes(app: FastifyInstance) {
     { preHandler: [app.authenticate, limit("application:supplement-doc", 30, 60)] },
     async (request, reply) => {
       const b = z.object({ studentId: uuid, studentCollegeId: uuid }).strict().parse(request.body);
-      if (isStudent(request)) throw forbidden("Your counselor creates the supplement Docs");
+      if (isStudent(request)) throw forbidden("Your consultant creates the supplement Docs");
       const studentId = await resolveStudentId(request, b.studentId, "edit");
       const cycle = currentCycle();
 

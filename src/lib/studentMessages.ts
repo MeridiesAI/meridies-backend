@@ -320,7 +320,7 @@ export function planSend(
     if (Number.isNaN(at.getTime())) throw badRequest("That isn't a valid time");
     if (at.getTime() > now.getTime() + 60_000) {
       if (at.getTime() > now.getTime() + 180 * 86_400_000) throw badRequest("Schedule within six months");
-      return { status: "scheduled", scheduledFor: at.toISOString(), holdReason: "Scheduled by the counselor" };
+      return { status: "scheduled", scheduledFor: at.toISOString(), holdReason: "Scheduled by the consultant" };
     }
   }
   if (!opts.overrideQuietHours && inQuietHours(settings, now)) {
@@ -924,7 +924,7 @@ async function sendBlockedReason(
     .maybeSingle();
   if (error) throw fromPostgrest(error);
   if (!student || student.counselor_id !== row.counselor_id || student.archived_at) {
-    return "The student is no longer on this counselor's roster";
+    return "The student is no longer on this consultant's roster";
   }
   if (row.kind === "alert") {
     const throttled = await alertThrottleReason(svc, row.student_id, settings);

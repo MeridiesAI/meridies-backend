@@ -60,9 +60,9 @@ function svcOrUnavailable() {
 /** Nobody could approve a post from a student with no counselor, or one whose counselor isn't approved. */
 async function assertCanPost(request: FastifyRequest) {
   const counselorId = request.profile.counselor_id;
-  if (!counselorId) throw new HttpError(409, "Connect with a counselor to post.", "forums_no_counselor");
+  if (!counselorId) throw new HttpError(409, "Connect with a consultant to post.", "forums_no_counselor");
   if (!(await isCounselorApproved(svcOrUnavailable(), counselorId))) {
-    throw new HttpError(409, "Your counselor can't review posts yet.", "forums_counselor_unavailable");
+    throw new HttpError(409, "Your consultant can't review posts yet.", "forums_counselor_unavailable");
   }
 }
 

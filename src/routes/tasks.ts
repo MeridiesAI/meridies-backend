@@ -510,7 +510,7 @@ export default async function taskRoutes(app: FastifyInstance) {
         const allowed = new Set(["done"]);
         const attempted = Object.keys(values).filter((k) => !allowed.has(k));
         if (action === "insert" || attempted.length > 0) {
-          throw forbidden("Only your counselor can change a task's stages");
+          throw forbidden("Only your consultant can change a task's stages");
         }
       }
       const deliverableId = values.deliverable_id as string | undefined;
@@ -527,7 +527,7 @@ export default async function taskRoutes(app: FastifyInstance) {
     },
     beforeDelete: async (request) => {
       if (request.profile.role === "student") {
-        throw forbidden("Only your counselor can change a task's stages");
+        throw forbidden("Only your consultant can change a task's stages");
       }
     },
     afterWrite: async (request, studentId, row, action) => {
@@ -633,7 +633,7 @@ export default async function taskRoutes(app: FastifyInstance) {
           request.body !== null &&
           "visibleToStudent" in request.body
         ) {
-          throw forbidden("Only your counselor can choose what you see");
+          throw forbidden("Only your consultant can choose what you see");
         }
         const sb = studentTaskBody.parse(request.body);
         // A new to-do can't be due in the past. The day before UTC's is allowed,
@@ -718,15 +718,15 @@ export default async function taskRoutes(app: FastifyInstance) {
       if (request.profile.role === "student" && existing.intake_request_id && b.status !== undefined) {
         const current = String(existing.status ?? "");
         if (current === "review" || current === "complete") {
-          if (b.status !== current) throw conflict("This is with your counselor now.");
+          if (b.status !== current) throw conflict("This is with your consultant now.");
         } else if (b.status === "review" || b.status === "complete") {
-          throw conflict("Use Submit to send this to your counselor.");
+          throw conflict("Use Submit to send this to your consultant.");
         }
       }
 
       if (b.visibleToStudent !== undefined) {
         if (request.profile.role !== "counselor") {
-          throw forbidden("Only your counselor can choose what you see");
+          throw forbidden("Only your consultant can choose what you see");
         }
         // A request from New student is answered by the student's Submit,
         // which needs every item in front of them.
@@ -754,7 +754,7 @@ export default async function taskRoutes(app: FastifyInstance) {
           throw forbidden(
             existing.source === "student"
               ? "That can't be changed on your own task"
-              : "Only your counselor can change the assignment itself"
+              : "Only your consultant can change the assignment itself"
           );
         }
       }
@@ -830,7 +830,7 @@ export default async function taskRoutes(app: FastifyInstance) {
       await resolveStudentId(request, existing.student_id as string, "edit");
       // A student deletes only what they added themselves.
       if (request.profile.role === "student" && existing.source !== "student") {
-        throw forbidden("Only your counselor can remove a task they assigned");
+        throw forbidden("Only your consultant can remove a task they assigned");
       }
 
       const { error } = await request.db.from("deliverables").delete().eq("id", id);
@@ -967,7 +967,7 @@ export default async function taskRoutes(app: FastifyInstance) {
       const task = await loadTaskForSubmission(request, id);
       const studentId = String(task.student_id);
       if (task.intake_request_id && request.profile.role === "student" && task.status === "review") {
-        throw conflict("This is with your counselor now.");
+        throw conflict("This is with your consultant now.");
       }
 
       const { data: doc, error: docError } = await request.db
@@ -1053,10 +1053,10 @@ export default async function taskRoutes(app: FastifyInstance) {
       const task = await loadTaskForSubmission(request, p.id);
       // A finished task keeps the file it was finished with; the counselor reopens it first.
       if (request.profile.role === "student" && task.status === "complete") {
-        throw conflict("This one is done. Ask your counselor to reopen it to change the file.");
+        throw conflict("This one is done. Ask your consultant to reopen it to change the file.");
       }
       if (request.profile.role === "student" && task.intake_request_id && task.status === "review") {
-        throw conflict("This is with your counselor now.");
+        throw conflict("This is with your consultant now.");
       }
 
       const { data: removed, error } = await request.db
@@ -1100,7 +1100,7 @@ export default async function taskRoutes(app: FastifyInstance) {
       const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
       const b = z.object({ documentId: z.string().uuid().optional() }).strict().parse(request.body ?? {});
       const role = request.profile.role;
-      if (role !== "counselor" && role !== "student") throw forbidden("Only counselors and students can do that");
+      if (role !== "counselor" && role !== "student") throw forbidden("Only consultants and students can do that");
       const task = await loadTaskForSubmission(request, id);
       const quiet = role === "student";
       if (quiet) {

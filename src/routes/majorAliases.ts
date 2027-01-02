@@ -97,7 +97,7 @@ export default async function majorAliasRoutes(app: FastifyInstance) {
       if (rpc.error) {
         const code = rpc.error.code ?? "";
         if (MISSING.has(code)) throw unavailableAliases();
-        if (code === "42501") throw forbidden("Only an approved counselor can correct a major mapping");
+        if (code === "42501") throw forbidden("Only an approved consultant can correct a major mapping");
         if (code === "P0002") throw notFound("That major name isn't on this college");
         if (code === "22023") throw badRequest("That correction isn't valid");
         throw fromPostgrest(rpc.error);

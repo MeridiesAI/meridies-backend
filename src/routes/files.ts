@@ -92,7 +92,7 @@ const documentBody = z
 /** Only a counselor sets the two switches that decide what a student sees and what AI reads. */
 function assertCounselorSetsRestrictions(request: FastifyRequest, b: { aiAccess?: unknown; ferpaWaived?: unknown }): void {
   if ((b.aiAccess !== undefined || b.ferpaWaived !== undefined) && request.profile.role !== "counselor") {
-    throw forbidden("Only your counselor can change those settings");
+    throw forbidden("Only your consultant can change those settings");
   }
 }
 

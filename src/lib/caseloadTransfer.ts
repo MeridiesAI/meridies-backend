@@ -387,17 +387,17 @@ export function receiverEmail(t: ReceiverEmailInput) {
 }
 
 export function studentEmail(t: { receiverName: string; firmName: string; url: string }) {
-  const subject = `${t.receiverName} is now your counselor`;
+  const subject = `${t.receiverName} is now your consultant`;
   return {
     subject,
     template: {
       heading: subject,
       paragraphs: [
-        `${t.receiverName} is now your counselor at ${t.firmName}.`,
+        `${t.receiverName} is now your consultant at ${t.firmName}.`,
         "Everything you have in Meridies stays where it is: your tasks, documents, college list and messages.",
       ],
       cta: { label: "Open Meridies", url: t.url },
-      footnote: "You're receiving this because your counseling practice moved you to a new counselor.",
+      footnote: "You're receiving this because your counseling practice moved you to a new consultant.",
     },
   };
 }
@@ -421,11 +421,11 @@ export function fromEmail(t: {
       .slice(0, 10)
       .map((m) => `${cleanName(m.title, "Meeting")} (${when(m.startsAt, t.timezone)})`)
       .join("; ");
-    paragraphs.push(`These group meetings stay on your calendar because their students now have different counselors: ${list}.`);
+    paragraphs.push(`These group meetings stay on your calendar because their students now have different consultants: ${list}.`);
   }
   if (t.supplementDocs) {
     paragraphs.push(
-      `${plural(t.supplementDocs, "supplement Doc for these students is", "supplement Docs for these students are")} in your Google Drive. Please share or transfer them to the new counselor.`
+      `${plural(t.supplementDocs, "supplement Doc for these students is", "supplement Docs for these students are")} in your Google Drive. Please share or transfer them to the new consultant.`
     );
   }
   if (t.removed) paragraphs.push(`You are no longer a member of ${t.firmName}.`);
@@ -577,7 +577,7 @@ export async function notifyTransfer(
       await send(
         people.get(s.id),
         studentEmail({
-          receiverName: nameOf(s.toId, r.receivers.find((p) => p.id === s.toId)?.name ?? "Your new counselor"),
+          receiverName: nameOf(s.toId, r.receivers.find((p) => p.id === s.toId)?.name ?? "Your new consultant"),
           firmName,
           url: `${base}/dashboard/student`,
         }),

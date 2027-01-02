@@ -238,7 +238,7 @@ export async function saveMyAnswer(request: FastifyRequest, taskId: string, answ
     .maybeSingle();
   if (error) throw fromPostgrest(error);
   if (!task || !task.intake_request_id) throw notFound("That request isn't yours");
-  if (task.status === "review" || task.status === "complete") throw conflict("This is with your counselor now.");
+  if (task.status === "review" || task.status === "complete") throw conflict("This is with your consultant now.");
 
   const { error: updateError } = await request.db
     .from("deliverables")
@@ -418,7 +418,7 @@ export async function sendItemBack(
 
   const svc = serviceClient();
   if (!svc) return;
-  const heading = oneLine(`Your counselor needs your ${title} again`, 200);
+  const heading = oneLine(`Your consultant needs your ${title} again`, 200);
   await svc.from("notifications").insert({
     recipient_id: inv.acceptedBy,
     student_id: inv.acceptedBy,

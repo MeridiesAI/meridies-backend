@@ -35,7 +35,7 @@ import { HELD_ELSEWHERE, heldAtAddresses, heldForSomeoneElse, type HeldAtAddress
 type Row = Record<string, unknown>;
 
 export const HELD_MESSAGE = "Waiting for a quick check from Meridies (usually within a day)";
-export const UPLOADER_ONLY = "Invitations go out in the name of the counselor who uploaded this import";
+export const UPLOADER_ONLY = "Invitations go out in the name of the consultant who uploaded this import";
 const BATCH = 25;
 
 export type InviteOutcome = { sent: number; failed: number; held: boolean; remaining: number; reason: string | null };
@@ -142,8 +142,8 @@ async function recordHold(importId: string): Promise<boolean> {
 export async function notifyInviteReview(request: FastifyRequest, importId: string, count: number): Promise<void> {
   const to = env.ACCESS_REVIEW_EMAIL ?? "team@meridiesai.com";
   const lines = [
-    `A counselor's imports would send ${count} invitations in all, so this import's invitations are held for a check.`,
-    `Counselor: ${request.profile.full_name ?? "(no name)"} <${request.profile.email ?? request.auth.email ?? ""}>`,
+    `A consultant's imports would send ${count} invitations in all, so this import's invitations are held for a check.`,
+    `Consultant: ${request.profile.full_name ?? "(no name)"} <${request.profile.email ?? request.auth.email ?? ""}>`,
     `Import: ${importId}`,
     `To approve (every import of theirs, earlier and later), as postgres: update public.roster_imports set invites_approved_at = now() where id = '${importId}';`,
   ];

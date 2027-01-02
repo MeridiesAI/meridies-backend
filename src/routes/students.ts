@@ -258,7 +258,7 @@ export default async function studentRoutes(app: FastifyInstance) {
       // a student can neither archive nor restore themselves (the database
       // refuses it too, 20261024000025).
       if (patch.archived !== undefined && !canArchive(request.profile.role, request.auth.userId, id)) {
-        throw forbidden("Only the student's counselor can archive or restore them");
+        throw forbidden("Only the student's consultant can archive or restore them");
       }
 
       // Read only when the profile is being merged: a failed read must not

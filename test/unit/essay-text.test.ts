@@ -323,7 +323,7 @@ test("a connection problem passes its own words through to the counselor only", 
   assert.ok(unreadDocsMessage([statementUnread("no-access", msg)], "counselor").includes(msg));
   const student = unreadDocsMessage([statementUnread("no-access", msg)], "student");
   assert.ok(!student.includes("App Integrations"));
-  assert.match(student, /Ask your counselor/);
+  assert.match(student, /Ask your consultant/);
 });
 
 test("several unread documents are each named, with one closing line", () => {

@@ -30,7 +30,7 @@ export async function buildStudentContext(
   opts?: { only?: SectionName[]; trustedOnly?: boolean; shortOnly?: boolean }
 ): Promise<StudentContext> {
   // Counselors only (spec §4): a student's own session never builds a context, even for themselves.
-  if (request.profile.role !== "counselor") throw forbidden("Only counselors can do that");
+  if (request.profile.role !== "counselor") throw forbidden("Only consultants can do that");
   await assertCanViewStudent(request, studentId);
   const profile = { ...PROFILES[feature], sections: selectSections(PROFILES[feature].sections, opts?.only) };
   const { settings } = await loadPracticeSettings(request);

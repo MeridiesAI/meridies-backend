@@ -106,7 +106,7 @@ export async function createUploadUrl(
 ) {
   const imp = await loadImportRow(request, importId, "id, status, counselor_id");
   if (imp.status !== "draft") throw conflict("Files can only be added before mapping");
-  if (imp.counselor_id !== request.auth.userId) throw conflict("Only the counselor who started this import can add files");
+  if (imp.counselor_id !== request.auth.userId) throw conflict("Only the consultant who started this import can add files");
   const { count, error: countErr } = await request.db
     .from("import_files")
     .select("id", { count: "exact", head: true })

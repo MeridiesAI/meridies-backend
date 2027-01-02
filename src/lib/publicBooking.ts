@@ -126,7 +126,7 @@ export const bookingLinkNotFound = () => new HttpError(404, "This booking link i
 export const typeNotFound = () => new HttpError(404, "That meeting type isn't available", "type_not_found");
 export const slotUnavailable = () => new HttpError(409, "That time isn't available any more. Pick another.", "slot_unavailable");
 export const calendarWriteFailed = () =>
-  new HttpError(503, "The counselor's calendar couldn't be updated, so nothing was booked. Try again shortly.", "calendar_write_failed");
+  new HttpError(503, "The consultant's calendar couldn't be updated, so nothing was booked. Try again shortly.", "calendar_write_failed");
 
 /** Whether a link takes visitors: approved, booking set up and on (not replaced by a Google page), the link on. */
 export function publicLinkOpen(i: { approved: boolean; row: Row | null }): boolean {
@@ -165,7 +165,7 @@ export async function publicCounselor(svc: SupabaseClient, counselorId: string):
   const { data, error } = await svc.from("profiles").select("full_name, firm_id, email").eq("id", counselorId).maybeSingle();
   if (error) throw fromPostgrest(error);
   const p = (data as Row | null) ?? {};
-  const name = plainLine(str(p.full_name), 120) || "Your counselor";
+  const name = plainLine(str(p.full_name), 120) || "Your consultant";
   const firmId = typeof p.firm_id === "string" ? p.firm_id : null;
   const practice = await readPractice(svc, { firmId, counselorId }, name);
   const logo = practice.logoUrl && /^https:\/\/[^\s"<>]+$/.test(practice.logoUrl) && practice.logoUrl.length <= 2000 ? practice.logoUrl : null;
@@ -282,7 +282,7 @@ export async function bookPublic(io: PublicBookingIo, i: { type: MeetingTypeDto;
 
   const email = i.body.email.trim().toLowerCase();
   if ((await io.countUpcomingForEmail(email)) >= MAX_UPCOMING_PER_EMAIL) {
-    throw new HttpError(409, `You already have ${MAX_UPCOMING_PER_EMAIL} upcoming bookings with this counselor`, "too_many_bookings");
+    throw new HttpError(409, `You already have ${MAX_UPCOMING_PER_EMAIL} upcoming bookings with this consultant`, "too_many_bookings");
   }
   if (!(await io.slotOpen(i.type, i.body.startsAt))) throw slotUnavailable();
 
@@ -381,7 +381,7 @@ export function publicBookingIcs(
     method,
     startsAt: str(b.starts_at),
     endsAt: str(b.ends_at),
-    title: `${str(b.type_name)} with ${method === "PUBLISH" ? str(b.name) : organizer.name ?? "your counselor"}`,
+    title: `${str(b.type_name)} with ${method === "PUBLISH" ? str(b.name) : organizer.name ?? "your consultant"}`,
     agenda: method === "PUBLISH" ? (b.note ? str(b.note) : null) : null,
     mode: str(b.mode) as IcsMode,
     location: null,
@@ -396,7 +396,7 @@ export function publicBookingIcs(
 /** The booker's confirmation email: what, when (in the counselor's zone, named), where, and how to change it. */
 export function bookerEmail(b: Row, counselorName: string, timeZone: string): { subject: string; html: string; text: string } {
   const type = plainLine(str(b.type_name), 80) || "Meeting";
-  const who = plainLine(counselorName, 120) || "your counselor";
+  const who = plainLine(counselorName, 120) || "your consultant";
   const body = {
     heading: `Booked: ${type} with ${who}`,
     paragraphs: [

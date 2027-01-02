@@ -639,14 +639,14 @@ export async function sendInviteEmail(
   args: SendInviteArgs
 ): Promise<{ id: string | null; sent: boolean }> {
   const { to, counselorName, acceptUrl, studentId = null, invitationId = null, logger, note = null, audience = "student" } = args;
-  const who = counselorName ?? "Your counselor";
+  const who = counselorName ?? "Your consultant";
 
   const template: BrandedEmail = {
     heading: "You've been invited",
     paragraphs: [
       audience === "family"
-        ? `${who} has invited your family to Meridies. Share this link with your student: it is where they and their counselor track college applications, deadlines, and their profile together in one place.`
-        : `${who} has invited you to join Meridies — where you and your counselor track your college applications, deadlines, and profile together in one place.`,
+        ? `${who} has invited your family to Meridies. Share this link with your student: it is where they and their consultant track college applications, deadlines, and their profile together in one place.`
+        : `${who} has invited you to join Meridies — where you and your consultant track your college applications, deadlines, and profile together in one place.`,
       ...(note?.trim() ? [note.trim()] : []),
     ],
     cta: { label: "Accept invitation", url: acceptUrl },
@@ -686,7 +686,7 @@ export type TaskNotification = {
 };
 
 export function taskAssignmentEmail(t: TaskNotification): BrandedEmail {
-  const who = t.counselorName ?? "Your counselor";
+  const who = t.counselorName ?? "Your consultant";
   const stageLines = t.stages.map((s) =>
     s.dueDate ? `${s.name} — due ${s.dueDate}` : `${s.name} — no date set`
   );
@@ -706,7 +706,7 @@ export function taskAssignmentEmail(t: TaskNotification): BrandedEmail {
         ? [`Due ${t.dueDate}`]
         : undefined,
     cta: { label: "Open the task", url: t.url },
-    footnote: "You're receiving this because your counselor assigned you work in Meridies.",
+    footnote: "You're receiving this because your consultant assigned you work in Meridies.",
   };
 }
 
@@ -715,7 +715,7 @@ export function taskAssignmentSms(t: TaskNotification): string {
   const first = t.stages[0];
   const when = first?.dueDate ?? t.dueDate;
   return [
-    `Meridies: ${t.counselorName ?? "Your counselor"} assigned you "${t.title}"`,
+    `Meridies: ${t.counselorName ?? "Your consultant"} assigned you "${t.title}"`,
     when ? ` (first due ${when})` : "",
     `. ${t.url}`,
   ].join("");

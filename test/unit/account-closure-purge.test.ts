@@ -212,7 +212,7 @@ test("a profile that isn't a counselor is failed, never deleted", async () => {
   assert.equal(out.ran && out.blocked, 1);
   assert.deepEqual(removed, []);
   assert.equal(t.account_closures![0]!.status, "failed");
-  assert.match(String(t.account_closures![0]!.last_error), /Only a counselor/);
+  assert.match(String(t.account_closures![0]!.last_error), /Only a consultant/);
 });
 
 test("a precondition that fails at purge time holds the account (failed, reason kept)", async () => {

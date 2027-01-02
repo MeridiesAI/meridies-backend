@@ -129,9 +129,9 @@ function page(reply: FastifyReply, status: number, body: string) {
 }
 
 const NOT_AVAILABLE = "<h1>This page is not available</h1>";
-const INVALID = "<h1>This link isn't valid</h1><p>Use the link in the email you received, or ask your counselor to send it again.</p>";
-const EXPIRED = "<h1>This link has expired</h1><p>Ask your counselor to send the agreement again.</p>";
-const VOID = "<h1>This agreement was withdrawn</h1><p>There's nothing to accept. Ask your counselor if you have questions.</p>";
+const INVALID = "<h1>This link isn't valid</h1><p>Use the link in the email you received, or ask your consultant to send it again.</p>";
+const EXPIRED = "<h1>This link has expired</h1><p>Ask your consultant to send the agreement again.</p>";
+const VOID = "<h1>This agreement was withdrawn</h1><p>There's nothing to accept. Ask your consultant if you have questions.</p>";
 const UNAVAILABLE = "<h1>Agreements aren't available right now</h1><p>Try again later.</p>";
 const TOO_MANY = "<h1>Too many tries</h1><p>Wait a few minutes and try again.</p>";
 const FORM_ERROR = "Type your full name (2 to 120 characters) and tick the box to accept.";

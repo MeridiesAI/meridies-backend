@@ -38,7 +38,7 @@ const delivered = await sql(
 );
 check("the parent is greeted by name", /Dear Pat,/.test(delivered), delivered.slice(0, 120));
 check("the footer tells the parent a reply reaches the counselor", /Reply to this email and pc-counselor will receive it directly/.test(delivered), delivered.slice(-160));
-check("it no longer says 'your counselor directly' to a parent", !/Reply to your counselor directly/.test(delivered));
+check("it no longer says 'your consultant directly' to a parent", !/Reply to your consultant directly/.test(delivered));
 const routes = await sql(`select count(*) from public.messaging_routes where student_id = '${S.id}' and guardian_id = '${guardianId}' and party = 'parent'`);
 // Reply routing is on only when the API runs with REPLY_DOMAIN (the inbound suite does); off, Reply-To is the counselor's own address.
 check("a reply address is minted for that guardian when routing is on", routes === (process.env.REPLY_DOMAIN ? "1" : "0"), `routes=${routes}`);

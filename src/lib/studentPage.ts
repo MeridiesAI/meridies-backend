@@ -412,7 +412,7 @@ export async function applyInfoPatch(
     // may change it: a student who could rewrite it could route their own
     // accountability alerts to an inbox they control.
     if (request.profile.role !== "counselor") {
-      throw forbidden("Ask your counselor to update your parent's contact details");
+      throw forbidden("Ask your consultant to update your parent's contact details");
     }
     const { data: existing, error: readError } = await db
       .from("guardians")

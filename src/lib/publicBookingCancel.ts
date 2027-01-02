@@ -94,7 +94,7 @@ export function publicBookingCancelIcs(
     method: "CANCEL",
     startsAt: str(b.starts_at),
     endsAt: str(b.ends_at),
-    title: `${str(b.type_name)} with ${organizer.name ?? "your counselor"}`,
+    title: `${str(b.type_name)} with ${organizer.name ?? "your consultant"}`,
     agenda: null,
     mode: str(b.mode) as IcsMode,
     location: null,
@@ -109,7 +109,7 @@ export function publicBookingCancelIcs(
 /** The booker's cancellation email: what was cancelled, when it was (the counselor's zone, named), how to rebook. */
 export function bookerCancelEmail(b: Row, counselorName: string, timeZone: string): { subject: string; html: string; text: string } {
   const type = plainLine(str(b.type_name), 80) || "Meeting";
-  const who = plainLine(counselorName, 120) || "your counselor";
+  const who = plainLine(counselorName, 120) || "your consultant";
   const body = {
     heading: `Cancelled: ${type} with ${who}`,
     paragraphs: [

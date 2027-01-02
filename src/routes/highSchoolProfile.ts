@@ -25,7 +25,7 @@ export default async function highSchoolProfileRoutes(app: FastifyInstance) {
     },
     async (request) => {
       const role = request.profile.role;
-      if (role !== "student" && role !== "counselor") throw forbidden("Only counselors and students can do that");
+      if (role !== "student" && role !== "counselor") throw forbidden("Only consultants and students can do that");
       const b = body.parse(request.body ?? {});
       const studentId = await resolveStudentId(request, b.studentId, "view");
       return findSchoolProfile(request, studentId);

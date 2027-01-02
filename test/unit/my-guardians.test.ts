@@ -145,15 +145,15 @@ test("the notice's words: who added them, the counselor by name, reply to reach 
   const withCounselor = parentAddedEmail({ studentName: "Maya Lee", parentName: "Ana Ruiz", counselorName: "Dr. Jordan Park" });
   assert.equal(withCounselor.subject, "Maya added you as a parent on Meridies");
   const all = [withCounselor.heading, ...withCounselor.paragraphs, withCounselor.footnote].join("\n");
-  assert.match(all, /Maya added you as a parent on Meridies, where they and their counselor/);
+  assert.match(all, /Maya added you as a parent on Meridies, where they and their consultant/);
   assert.doesNotMatch(all, /Maya Lee/, "the first name only");
   assert.match(all, /Dear Ana,/);
-  assert.match(all, /Dr\. Jordan Park is Maya's counselor and may email you updates about Maya's college applications/);
+  assert.match(all, /Dr\. Jordan Park is Maya's consultant and may email you updates about Maya's college applications/);
   assert.match(withCounselor.footnote, /Reply to this email to reach Dr\. Jordan Park/);
   assert.doesNotMatch(all, /https?:|log ?in|sign in|portal|password/i);
 
   const alone = parentAddedEmail({ studentName: "Maya Lee", parentName: "", counselorName: null });
-  assert.match(alone.paragraphs.join("\n"), /Once Maya connects with a counselor/);
+  assert.match(alone.paragraphs.join("\n"), /Once Maya connects with a consultant/);
   assert.match(alone.paragraphs[0] as string, /^Hello,/);
   assert.doesNotMatch(alone.footnote, /Reply/);
 
@@ -178,9 +178,9 @@ test("the notice is no phishing relay: the student's own text never reaches the 
   assert.equal(blank.subject, "A student added you as a parent on Meridies");
   assert.equal(blank.heading, "A student added you on Meridies");
   assert.equal(blank.paragraphs[0], "Hello,");
-  assert.match(blank.paragraphs.join("\n"), /Jordan Park is the student's counselor and may email you updates about the student's college applications/);
+  assert.match(blank.paragraphs.join("\n"), /Jordan Park is the student's consultant and may email you updates about the student's college applications/);
   const none = parentAddedEmail({ studentName: "", parentName: "", counselorName: null, invite: { kind: "join", url: "u" } });
-  assert.match(none.paragraphs.join("\n"), /Once the student connects with a counselor/);
+  assert.match(none.paragraphs.join("\n"), /Once the student connects with a consultant/);
   assert.match(none.paragraphs.join("\n"), /follow the student's tasks/);
   assert.doesNotMatch([none.subject, ...none.paragraphs].join("\n"), /Your child|A student's/);
 });
@@ -483,6 +483,6 @@ test("database errors: the trigger's cap reads as guardians_full; other refusals
   const check = guardianDbError({ code: "23514", message: 'new row for relation "guardians" violates check constraint' });
   assert.equal(check.statusCode, 400);
   assert.notEqual(check.code, "guardians_full");
-  assert.equal(guardianDbError({ code: "42501", message: "Your counselor has switched this parent on." }).code, "guardian_contact_locked");
+  assert.equal(guardianDbError({ code: "42501", message: "Your consultant has switched this parent on." }).code, "guardian_contact_locked");
   assert.equal(guardianDbError({ code: "42703", message: "column added_by does not exist" }).code, "guardians_unavailable");
 });

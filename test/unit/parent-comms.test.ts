@@ -26,14 +26,14 @@ test("a parent's email greets the parent, names the student, and promises a repl
   assert.ok(t.paragraphs.includes("Maya finished her draft."));
   assert.match(t.footnote, /Brandon Cha/);
   assert.match(t.footnote, /Reply to this email/i);
-  assert.doesNotMatch(t.footnote, /your counselor directly/i, "that line is written for the student");
+  assert.doesNotMatch(t.footnote, /your consultant directly/i, "that line is written for the student");
 });
 
 test("a student's email keeps the student wording", () => {
   const t = composerEmailTemplate({ subject: null, body: "See you Friday." }, student, ctx);
-  assert.equal(t.heading, "A note from your counselor");
+  assert.equal(t.heading, "A note from your consultant");
   assert.equal(t.paragraphs[0], "See you Friday.");
-  assert.match(t.footnote, /Reply to your counselor directly/);
+  assert.match(t.footnote, /Reply to your consultant directly/);
 });
 
 test("a subject the counselor wrote is kept, and a greeting they wrote is not doubled", () => {
@@ -45,7 +45,7 @@ test("a subject the counselor wrote is kept, and a greeting they wrote is not do
 
 test("with no counselor name the parent footer still says who answers", () => {
   const t = composerEmailTemplate({ subject: null, body: "Hello" }, guardian, { counselorName: null, studentName: "Maya Lee" });
-  assert.match(t.footnote, /your child's counselor|the counselor/i);
+  assert.match(t.footnote, /your child's consultant|the consultant/i);
   assert.match(t.footnote, /Reply to this email/i);
 });
 
@@ -129,7 +129,7 @@ test("guardianFootnote is the one parent footer, with and without a name", () =>
 
 test("alertFootnote: parent hears who wrote and can reply; the student is pointed at their counselor", () => {
   assert.match(alertFootnote("guardian", "Maya Lee", "Brandon Cha"), /Brandon Cha.*Reply to this email/);
-  assert.match(alertFootnote("guardian", "Maya Lee", null), /Maya's counselor/);
-  assert.doesNotMatch(alertFootnote("guardian", "Maya Lee", null), /Contact your counselor directly/);
-  assert.match(alertFootnote("student", "Maya Lee", "Brandon Cha"), /Reply to your counselor directly/);
+  assert.match(alertFootnote("guardian", "Maya Lee", null), /Maya's consultant/);
+  assert.doesNotMatch(alertFootnote("guardian", "Maya Lee", null), /Contact your consultant directly/);
+  assert.match(alertFootnote("student", "Maya Lee", "Brandon Cha"), /Reply to your consultant directly/);
 });

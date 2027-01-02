@@ -481,7 +481,7 @@ export default async function accountabilityRoutes(app: FastifyInstance) {
         .parse(request.body);
 
       if (request.profile.role === "student") {
-        throw forbidden("Only your counselor can change a red flag");
+        throw forbidden("Only your consultant can change a red flag");
       }
 
       const { data: existing } = await request.db

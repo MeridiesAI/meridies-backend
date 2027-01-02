@@ -41,7 +41,7 @@ export function familyAddressNoticeWords(f: { changedBy: string | null; studentN
   heading: string;
   paragraphs: string[];
 } {
-  const who = line(f.changedBy) ?? "Your counselor";
+  const who = line(f.changedBy) ?? "Your consultant";
   const student = line(f.studentName);
   const family = student ? `${student}'s family` : "your family";
   return {

@@ -40,7 +40,7 @@ check("a student cannot ask", (await call(student.token, "POST", "/auth/request-
 // ---- Opening the link changes nothing ---------------------------------------------
 const token = await plant(p);
 const get1 = await page("GET", token);
-check("the link opens a confirm page", get1.status === 200 && /Approve this counselor/.test(get1.html), `status ${get1.status}`);
+check("the link opens a confirm page", get1.status === 200 && /Approve this consultant/.test(get1.html), `status ${get1.status}`);
 check("it shows who is being approved", get1.html.includes(p.email) && get1.html.includes("Bold"));
 check("the name and practice are escaped", !get1.html.includes("<script>alert") && !get1.html.includes("<b>Bold") && get1.html.includes("&lt;script&gt;"));
 check("the page is not cached and not indexed", get1.headers.get("cache-control") === "no-store" && /noindex/.test(get1.headers.get("x-robots-tag") ?? ""));

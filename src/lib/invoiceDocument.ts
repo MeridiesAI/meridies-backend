@@ -90,7 +90,7 @@ export const AGREEMENT_HEADING = "Agreement to review";
 export const AGREEMENT_BUTTON = "Review and accept the agreement";
 /** What the pay page says in place of the Review button on a pay link that wasn't the one sent to the family. */
 export const AGREEMENT_FAMILY_LINK_ONLY =
-  "To review and accept this agreement, use the link in the invoice email or text that was sent to the family. If you can't find it, ask your counselor to send the invoice again.";
+  "To review and accept this agreement, use the link in the invoice email or text that was sent to the family. If you can't find it, ask your consultant to send the invoice again.";
 export function agreementIntro(title: string, beforePaying: boolean): string {
   return beforePaying
     ? `This invoice comes with an agreement, "${title}". Please read it before you pay. If you agree, accept it by typing your name.`
@@ -126,7 +126,7 @@ export async function readPractice(
   scope: { firmId: string | null; counselorId: string },
   fallbackName: string | null = null
 ): Promise<PracticeIdentity> {
-  const fallback = (fallbackName ?? "").trim() || "Your counselor";
+  const fallback = (fallbackName ?? "").trim() || "Your consultant";
   try {
     if (scope.firmId) {
       const { data } = await db.from("firms").select("name, logo_url, accent_color").eq("id", scope.firmId).maybeSingle();
@@ -147,7 +147,7 @@ export async function readPractice(
 export function practiceFrom(row: Row | null, fallbackName: string | null): PracticeIdentity {
   const r = row ?? {};
   return {
-    name: String(r.name ?? "").trim() || (fallbackName ?? "").trim() || "Your counselor",
+    name: String(r.name ?? "").trim() || (fallbackName ?? "").trim() || "Your consultant",
     logoUrl: typeof r.logo_url === "string" ? r.logo_url : null,
     accentColor: isHex(r.accent_color) ? r.accent_color : null,
   };

@@ -29,7 +29,7 @@ export async function loadWorkspace(request: FastifyRequest): Promise<Workspace>
 
 /** The workspace a row names (`crm_my_workspace`, or a one-trip read that carries it); no row is refused. */
 export function workspaceFrom(row: Row | null | undefined): Workspace {
-  if (!row) throw forbidden("Only counselors have a practice workspace");
+  if (!row) throw forbidden("Only consultants have a practice workspace");
   return { firmId: (row.firm_id as string | null) ?? null, isAdmin: row.is_admin === true };
 }
 

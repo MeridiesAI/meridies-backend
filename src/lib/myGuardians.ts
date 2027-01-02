@@ -103,11 +103,11 @@ export function toMyGuardian(r: GuardianRow, me: string): MyGuardian {
 export const unavailableError = () =>
   new HttpError(503, "Adding parents isn't switched on yet", "guardians_unavailable");
 export const lockedError = (who: string) =>
-  new HttpError(403, `Your counselor manages ${who}'s details. Ask them to change it.`, "guardian_locked");
+  new HttpError(403, `Your consultant manages ${who}'s details. Ask them to change it.`, "guardian_locked");
 export const contactLockedError = () =>
   new HttpError(
     403,
-    "Your counselor has switched this parent on, so ask them to change the email or phone.",
+    "Your consultant has switched this parent on, so ask them to change the email or phone.",
     "guardian_contact_locked"
   );
 export const notFoundError = () => new HttpError(404, "That parent isn't on your list", "guardian_not_found");
@@ -237,7 +237,7 @@ export async function removeMine(store: GuardianStore, me: string, id: string): 
   const view = toMyGuardian(current, me);
   if (view.editable === "none") throw lockedError(current.full_name);
   if (!view.removable) {
-    throw new HttpError(403, `Your counselor has switched ${current.full_name} on. Ask them to remove them.`, "guardian_locked");
+    throw new HttpError(403, `Your consultant has switched ${current.full_name} on. Ask them to remove them.`, "guardian_locked");
   }
   if (!(await store.remove(id, me))) throw notFoundError();
 }

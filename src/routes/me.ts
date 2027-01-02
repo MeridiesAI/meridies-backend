@@ -95,7 +95,7 @@ async function counselorOf(request: FastifyRequest) {
 
 /** A counselor who hid the strength profile keeps it from the data too, not only the screen. */
 function assertPolygonShown(hidden: boolean): void {
-  if (hidden) throw new HttpError(403, "Your counselor has hidden your strength profile", "polygon_hidden");
+  if (hidden) throw new HttpError(403, "Your consultant has hidden your strength profile", "polygon_hidden");
 }
 
 /** Everything the student's Dashboard opens on, in one trip (lib/studentReads.ts). */

@@ -58,7 +58,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String
 export const slotUnavailable = () => new HttpError(409, "That time isn't available any more. Pick another.", "slot_unavailable");
 export const slotTaken = () => new HttpError(409, "Someone just booked that time. Pick another.", "slot_taken");
 export const calendarWriteFailed = () =>
-  new HttpError(503, "Your counselor's calendar couldn't be updated, so nothing was changed. Try again shortly.", "calendar_write_failed");
+  new HttpError(503, "Your consultant's calendar couldn't be updated, so nothing was changed. Try again shortly.", "calendar_write_failed");
 const notFoundMeeting = () => new HttpError(404, "That meeting doesn't exist", "meeting_not_found");
 
 /** book_meeting_slot / reschedule_meeting_slot errors, by message, as the routes answer them. */
@@ -66,7 +66,7 @@ export function rpcError(error: { code?: string; message?: string }): HttpError 
   const m = error.message ?? "";
   if (m.includes("slot_taken")) return slotTaken();
   if (m.includes("booking_disabled") || m.includes("not_your_counselor")) {
-    return new HttpError(404, "Your counselor isn't taking bookings right now", "booking_not_available");
+    return new HttpError(404, "Your consultant isn't taking bookings right now", "booking_not_available");
   }
   if (m.includes("meeting_not_found")) return notFoundMeeting();
   if (m.includes("invalid_slot")) return slotUnavailable();
@@ -149,15 +149,15 @@ export function studentChangeRefusal(i: {
   }
   const others = i.attendees.some((id) => id !== i.studentId);
   if (m.counselor_id !== i.counselorId || others || m.guardians_invited === true) {
-    return new HttpError(409, "Ask your counselor to change this meeting", "ask_your_counselor");
+    return new HttpError(409, "Ask your consultant to change this meeting", "ask_your_counselor");
   }
   if (!i.settings.studentsCanReschedule) {
-    return new HttpError(403, "Your counselor changes meetings themselves. Message them to move or cancel it.", "student_changes_off");
+    return new HttpError(403, "Your consultant changes meetings themselves. Message them to move or cancel it.", "student_changes_off");
   }
   if (insideCutoff(str(m.starts_at), i.settings.cancelCutoffHours, i.now)) {
     return new HttpError(
       409,
-      `It's too close to the meeting to change it here (${i.settings.cancelCutoffHours} hours). Message your counselor.`,
+      `It's too close to the meeting to change it here (${i.settings.cancelCutoffHours} hours). Message your consultant.`,
       "inside_cutoff"
     );
   }
@@ -320,7 +320,7 @@ export async function rescheduleBooking(
   const oldStart = str(m.starts_at);
   const oldEnd = m.ends_at ? str(m.ends_at) : null;
   const minutes = oldEnd ? Math.round((Date.parse(oldEnd) - Date.parse(oldStart)) / MINUTE) : 60;
-  if (!(minutes >= 15 && minutes <= 180)) throw new HttpError(409, "Ask your counselor to change this meeting", "ask_your_counselor");
+  if (!(minutes >= 15 && minutes <= 180)) throw new HttpError(409, "Ask your consultant to change this meeting", "ask_your_counselor");
 
   // A Zoom meeting isn't on the counselor's Google/Outlook calendar, so there is no own event to ignore in its busy time.
   const ignore: IgnoreMeeting = { id: str(m.id), startsAt: oldStart, endsAt: oldEnd, onCalendar: pointerOf(m) && m.calendar_provider !== "zoom" };

@@ -178,8 +178,8 @@ export default async function matchLinkRoutes(app: FastifyInstance) {
   app.post("/me/match-student-link", { preHandler: [...student, limit("me:match-student-link:propose", 10, 3600)] }, async (request, reply) => {
     gate();
     const counselorId = request.profile.counselor_id;
-    if (!counselorId) throw new HttpError(409, "Connect with a counselor first.", "match_link_no_counselor");
-    if (!(await isCounselorApproved(svc(), counselorId))) throw new HttpError(409, "Your counselor can't link yet.", "match_link_counselor_unavailable");
+    if (!counselorId) throw new HttpError(409, "Connect with a consultant first.", "match_link_no_counselor");
+    if (!(await isCounselorApproved(svc(), counselorId))) throw new HttpError(409, "Your consultant can't link yet.", "match_link_counselor_unavailable");
     return reply.code(201).send(toDto(await insertLink(request.auth.userId, counselorId, "student"), "student"));
   });
 
