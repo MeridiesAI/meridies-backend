@@ -258,7 +258,7 @@ export default async function workItemRoutes(app: FastifyInstance) {
       .select(SELECT)
       .single();
     // RLS refuses an assignee outside the caller's firm; say so plainly.
-    if (error?.code === "42501") throw notFound("That counselor isn't in your practice");
+    if (error?.code === "42501") throw notFound("That consultant isn't in your practice");
     if (error) throw fromPostgrest(error);
     return reply.code(201).send(toWorkItem(data as unknown as Row, me));
   });
@@ -276,7 +276,7 @@ export default async function workItemRoutes(app: FastifyInstance) {
       .or(`counselor_id.eq.${me},assigned_by.eq.${me}`)
       .select(SELECT)
       .maybeSingle();
-    if (error?.code === "42501") throw notFound("That counselor isn't in your practice");
+    if (error?.code === "42501") throw notFound("That consultant isn't in your practice");
     if (error) throw fromPostgrest(error);
     if (!data) throw notFound("That item isn't on your queue");
     return toWorkItem(data as unknown as Row, me);

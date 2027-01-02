@@ -127,14 +127,14 @@ function afterPublicCancel(request: FastifyRequest, booking: Row): void {
     const svc = serviceClient();
     const me = svc
       ? await publicCounselor(svc, counselorId).catch(() => null)
-      : { name: request.profile.full_name ?? "Your counselor", email: (request.profile.email as string | null | undefined) ?? null };
+      : { name: request.profile.full_name ?? "Your consultant", email: (request.profile.email as string | null | undefined) ?? null };
     const organizerEmail = validEmail(me?.email ?? request.profile.email);
     const bookerAddress = validEmail(booking.email);
     if (!organizerEmail || !bookerAddress) {
       log.warn({ bookingId: id }, "public booking cancel: no address to email the booker from or to");
       return;
     }
-    const name = me?.name || request.profile.full_name || "Your counselor";
+    const name = me?.name || request.profile.full_name || "Your consultant";
     try {
       const ics = publicBookingCancelIcs(booking, { name, email: organizerEmail }, { name: String(booking.name), email: bookerAddress }, fromAddress());
       await sendEmail({

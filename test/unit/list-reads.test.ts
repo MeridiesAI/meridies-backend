@@ -179,5 +179,5 @@ test("the Payment Tracker page from its rows: balances per family, and who has n
 test("a practice's header: the firm's name, or a solo counselor's own under their branding", () => {
   assert.deepEqual(practiceFrom({ name: "Hart Prep", logo_url: "https://x/l.png", accent_color: "#112233" }, null), { name: "Hart Prep", logoUrl: "https://x/l.png", accentColor: "#112233" });
   assert.deepEqual(practiceFrom({ logo_url: null, accent_color: "red" }, "Pat Perf"), { name: "Pat Perf", logoUrl: null, accentColor: null });
-  assert.deepEqual(practiceFrom(null, null), { name: "Your counselor", logoUrl: null, accentColor: null });
+  assert.deepEqual(practiceFrom(null, null), { name: "Your consultant", logoUrl: null, accentColor: null });
 });

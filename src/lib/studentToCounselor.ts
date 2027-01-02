@@ -52,13 +52,13 @@ export async function sendStudentMessage(
   if (body.length > STUDENT_MESSAGE_MAX) throw new HttpError(400, `Keep it under ${STUDENT_MESSAGE_MAX} characters`);
 
   const svc = serviceClient();
-  if (!svc) throw unavailable("Messaging your counselor isn't switched on yet");
+  if (!svc) throw unavailable("Messaging your consultant isn't switched on yet");
 
   const me = request.profile;
   const counselorId = me.counselor_id;
-  if (!counselorId) throw new HttpError(409, "You don't have a counselor yet", "no_counselor");
+  if (!counselorId) throw new HttpError(409, "You don't have a consultant yet", "no_counselor");
   if (!(await isCounselorApproved(svc, counselorId))) {
-    throw new HttpError(409, "Your counselor can't receive messages right now", "no_counselor");
+    throw new HttpError(409, "Your consultant can't receive messages right now", "no_counselor");
   }
 
   const { data: counselor, error } = await svc
@@ -66,9 +66,9 @@ export async function sendStudentMessage(
     .select("email, full_name, firm_id")
     .eq("id", counselorId)
     .maybeSingle();
-  if (error) throw unavailable("Couldn't reach your counselor right now. Try again.");
+  if (error) throw unavailable("Couldn't reach your consultant right now. Try again.");
   const to = String((counselor as Row | null)?.email ?? "").trim();
-  if (!to) throw new HttpError(409, "Your counselor has no email on file", "no_counselor");
+  if (!to) throw new HttpError(409, "Your consultant has no email on file", "no_counselor");
 
   const studentName = (me.full_name ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Your student";
   const studentEmail = String(me.email ?? request.auth.email ?? "").trim();

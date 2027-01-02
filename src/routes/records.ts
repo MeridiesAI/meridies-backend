@@ -216,7 +216,7 @@ export default async function recordRoutes(app: FastifyInstance) {
     // says the same through is_counselor_of); a student gets a plain 403.
     authorColumn: "counselor_id",
     beforeWrite: async (request) => {
-      if (request.profile.role !== "counselor") throw forbidden("Only a counselor writes meeting notes");
+      if (request.profile.role !== "counselor") throw forbidden("Only a consultant writes meeting notes");
     },
   });
 

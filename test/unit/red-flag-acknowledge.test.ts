@@ -93,7 +93,7 @@ test("a student can't acknowledge their own red flag: 403, and the flag stays op
   const t = world();
   const r = await patchFlag(t, student, "acknowledged");
   assert.equal(r.status, 403, JSON.stringify(r.body));
-  assert.match(String(r.body.error), /counselor/i);
+  assert.match(String(r.body.error), /consultant/i);
   assert.equal(flagIn(t).status, "open");
   assert.equal(flagIn(t).acknowledged_at, null);
 });
@@ -142,7 +142,7 @@ test("a counselor's acknowledge works as before: 200, acknowledged and stamped, 
 
   const s = await sweep(t);
   assert.deepEqual([s.escalated, s.skipped], [0, []]);
-  assert.equal(t.parent_alerts!.length, 0, "a flag the counselor acknowledged never reaches the parents");
+  assert.equal(t.parent_alerts!.length, 0, "a flag the consultant acknowledged never reaches the parents");
   assert.equal(flagIn(t).status, "acknowledged");
 });
 

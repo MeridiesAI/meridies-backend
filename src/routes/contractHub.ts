@@ -119,7 +119,7 @@ export default async function contractHubRoutes(app: FastifyInstance) {
   async function emailLink(request: FastifyRequest, signer: Row, title: string, reminder: boolean, token: string) {
     const m = signRequestEmail({
       signerName: String(signer.name),
-      senderName: request.profile.full_name ?? "Your counselor",
+      senderName: request.profile.full_name ?? "Your consultant",
       title,
       url: signUrl(token),
       reminder,

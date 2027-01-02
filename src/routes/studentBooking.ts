@@ -99,8 +99,8 @@ const moveBody = z.object({ startsAt: z.string().datetime({ offset: true }) }).s
 const idParam = z.object({ id: z.string().uuid() });
 
 const NOT_AVAILABLE_MESSAGE = {
-  no_counselor: "You don't have a counselor to book with yet",
-  not_available: "Your counselor isn't taking bookings right now",
+  no_counselor: "You don't have a consultant to book with yet",
+  not_available: "Your consultant isn't taking bookings right now",
 } as const;
 
 const RATE_MESSAGE = "Too many booking changes in an hour. Try again later.";

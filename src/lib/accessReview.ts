@@ -64,9 +64,9 @@ export function reviewEmail(
   url: string
 ): { subject: string; content: Parameters<typeof brandedEmail>[0] } {
   return {
-    subject: `Counselor access request: ${oneLine(a.email, 120)}`,
+    subject: `Consultant access request: ${oneLine(a.email, 120)}`,
     content: {
-      heading: "A counselor is asking for access",
+      heading: "A consultant is asking for access",
       paragraphs: [
         `Name: ${oneLine(a.fullName ?? "") || "Not given"}`,
         `Email: ${oneLine(a.email)}`,
@@ -115,12 +115,12 @@ export function reviewPage(v: ReviewView): string {
     body =
       "<h1>This link is no longer valid</h1>" +
       "<p>It was already used, it expired, or a newer one was sent. If the account still needs review, " +
-      "the counselor's next visit sends a fresh link.</p>";
+      "the consultant's next visit sends a fresh link.</p>";
   } else if (v.kind === "approved") {
     body = `<h1>Approved</h1>${who(v.applicant)}<p>They have been emailed and can use Meridies now.</p>`;
   } else {
     body =
-      `<h1>Approve this counselor?</h1>${who(v.applicant)}` +
+      `<h1>Approve this consultant?</h1>${who(v.applicant)}` +
       (v.applicant.revokedAt
         ? `<p class="warn">This account's access was revoked on ${esc(day(v.applicant.revokedAt))}.</p>`
         : "") +

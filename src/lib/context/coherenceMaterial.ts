@@ -51,7 +51,7 @@ const docName = (d: UnreadDoc): string => {
 /** What went wrong and what to do about it, in the words of whoever ran the report. */
 function unreadLine(reason: UnreadReason, audience: "counselor" | "student", message?: string): { what: string; fix: string } {
   const notReadYet = "its Google Doc hasn't been read in yet";
-  const askCounselor = "Ask your counselor to open your Essays so it's read in, or upload the file instead.";
+  const askCounselor = "Ask your consultant to open your Essays so it's read in, or upload the file instead.";
   switch (reason) {
     case "not-picked":
       return audience === "student"

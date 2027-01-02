@@ -321,7 +321,7 @@ test("an unreadable roster or organizer skips the whole round", async () => {
   assert.match(String(emails(await resolveRound(fakeDb(baseTables({ profiles: { error: { code: "XX000", message: "x" } } })), p))), /Couldn't read/);
   const t = baseTables();
   (t.profiles as Record<string, unknown>[])[0]!.email = null;
-  assert.match(String(emails(await resolveRound(fakeDb(t), p))), /counselor/);
+  assert.match(String(emails(await resolveRound(fakeDb(t), p))), /consultant/i);
 });
 
 test("a contact email the student wrote is never followed, and its read isn't needed", async () => {
@@ -447,7 +447,7 @@ test("subject and times in the counselor's zone", () => {
 
   const c = inviteEmail({ kind: "student", template: "meeting-cancel", studentName: null }, m({ mode: "teams" }), "UTC", null);
   assert.match(c.subject, /^Cancelled: /);
-  assert.match(c.text, /Your counselor booked this/);
+  assert.match(c.text, /Your consultant booked this/);
   assert.equal(c.text.includes("Where:"), false);
   assert.equal(c.html.includes("<script"), false);
   assert.ok(inviteEmail({ kind: "student", template: "meeting-invite", studentName: null }, m({ title: "<script>x</script>" }), "UTC", null).html.includes("&lt;script&gt;"));

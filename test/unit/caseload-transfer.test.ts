@@ -241,7 +241,7 @@ test("names render as text: markup in a name is escaped, control characters drop
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /A &amp; B &lt;Partners&gt;/);
-  assert.match(brandedText(m.template), /is now your counselor at A & B <Partners>\./);
+  assert.match(brandedText(m.template), /is now your consultant at A & B <Partners>\./);
 });
 
 test("receiver email: students listed (50, then a count), attention items said once, no em dashes", () => {

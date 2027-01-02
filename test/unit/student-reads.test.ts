@@ -208,7 +208,7 @@ test("a hidden strength profile answers 403 with its code and none of the data",
   answer = () => ({ body: [{ ...onFile([axis({})]), counselor_id: COUNSELOR, settings: { hidden_by_counselor: true } }] });
   const res = await app("student", STUDENT).inject({ url: `/student-page/${STUDENT}/polygon` });
   assert.equal(res.statusCode, 403);
-  assert.deepEqual(res.json(), { error: "Your counselor has hidden your strength profile", code: "polygon_hidden" });
+  assert.deepEqual(res.json(), { error: "Your consultant has hidden your strength profile", code: "polygon_hidden" });
 });
 
 test("Getting started's facts from one row", () => {

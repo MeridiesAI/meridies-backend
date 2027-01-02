@@ -261,7 +261,7 @@ export async function runClosurePurge(
         const who = prof.data as DeletionSubject | null;
         if (!who || who.role !== "counselor") {
           // Only a counselor can ask to close; anything else is a row nobody should act on.
-          await fail("Only a counselor account can be closed this way. Ask Meridies to close it.");
+          await fail("Only a consultant account can be closed this way. Ask Meridies to close it.");
           await note("account.closure.blocked", { code: "not_counselor" });
           tally.blocked += 1;
           continue;

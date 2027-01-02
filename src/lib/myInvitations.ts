@@ -94,7 +94,7 @@ export async function listMyInvitations(request: FastifyRequest): Promise<MyInvi
 
 /** Accept one of the caller's own invitations; the token never leaves the server. */
 export async function acceptMyInvitation(request: FastifyRequest, id: string): Promise<void> {
-  if (!(await isUnconnected(request))) throw badRequest("You're already connected to a counselor");
+  if (!(await isUnconnected(request))) throw badRequest("You're already connected to a consultant");
   const email = await confirmedEmail(request.auth.userId);
   if (!email) throw badRequest("Confirm your email address first");
   const invite = (await pendingFor(email)).find((r) => r.id === id);

@@ -77,9 +77,9 @@ const LEASE_TTL_SECONDS = 10 * 60;
 export const parentAlertCapKey = (counselorId: string): string => `parent-alerts:dispatch:${counselorId}`;
 
 export const EXPIRED_REASON = `Not sent: it waited more than ${ALERT_MAX_AGE_HOURS} hours, so it was cancelled rather than sent late`;
-export const NO_COUNSELOR_REASON = "Not sent: the counselor who wrote it no longer has an account";
-export const NOT_APPROVED_REASON = "Not sent: the counselor's account isn't approved to send messages";
-export const NOT_ON_ROSTER_REASON = "Not sent: the student is no longer on this counselor's roster";
+export const NO_COUNSELOR_REASON = "Not sent: the consultant who wrote it no longer has an account";
+export const NOT_APPROVED_REASON = "Not sent: the consultant's account isn't approved to send messages";
+export const NOT_ON_ROSTER_REASON = "Not sent: the student is no longer on this consultant's roster";
 export const NO_TEXT_PROVIDER_REASON = "Not sent: texts can't go out yet because no text provider is set up";
 
 const COLUMNS =

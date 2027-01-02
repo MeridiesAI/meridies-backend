@@ -368,7 +368,7 @@ export function signatureVerdict(s: StoredSignature | null, bodyText: string): "
 // ---- Emails ----------------------------------------------------------------------------------
 
 export function agreementSentEmail(p: { title: string; url: string; senderName: string | null; recipientName: string }) {
-  const from = p.senderName?.trim() || "Your counselor";
+  const from = p.senderName?.trim() || "Your consultant";
   const template = {
     heading: p.title,
     paragraphs: [

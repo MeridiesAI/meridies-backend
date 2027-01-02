@@ -67,7 +67,7 @@ export type CopyContext = {
 export function guardianFootnote(counselorName: string | null): string {
   return counselorName
     ? `Sent by ${counselorName} through Meridies. Reply to this email and ${counselorName} will receive it directly.`
-    : "Sent through Meridies on behalf of your child's counselor. Reply to this email and the counselor will receive it directly.";
+    : "Sent through Meridies on behalf of your child's consultant. Reply to this email and the consultant will receive it directly.";
 }
 
 export type EmailTemplate = { heading: string; paragraphs: string[]; footnote: string };
@@ -97,18 +97,18 @@ export function composerEmailTemplate(
     const parentFirst = firstWord(to.name);
     const greeted = ctx.translated === true || (paragraphs[0] ? GREETING.test(paragraphs[0]) : false);
     return {
-      heading: msg.subject?.trim() || (studentFirst ? `A note about ${studentFirst}` : "A note from your child's counselor"),
+      heading: msg.subject?.trim() || (studentFirst ? `A note about ${studentFirst}` : "A note from your child's consultant"),
       paragraphs: greeted || !parentFirst ? paragraphs : [`Dear ${parentFirst},`, ...paragraphs],
       footnote: guardianFootnote(ctx.counselorName),
     };
   }
 
   return {
-    heading: msg.subject?.trim() || "A note from your counselor",
+    heading: msg.subject?.trim() || "A note from your consultant",
     paragraphs,
     footnote: ctx.counselorName
-      ? `Sent by ${ctx.counselorName} through Meridies. Reply to your counselor directly with any questions.`
-      : "Sent by your counselor through Meridies. Reply to your counselor directly with any questions.",
+      ? `Sent by ${ctx.counselorName} through Meridies. Reply to your consultant directly with any questions.`
+      : "Sent by your consultant through Meridies. Reply to your consultant directly with any questions.",
   };
 }
 
@@ -122,7 +122,7 @@ export function parentTextBody(body: string, to: Pick<Recipient, "name">, ctx: C
   if (ctx.translated === true || GREETING.test(text)) return text.slice(0, SMS_MAX_CHARS);
   const parentFirst = firstWord(to.name);
   const studentFirst = firstWord(ctx.studentName);
-  const sender = ctx.counselorName ?? "your child's counselor";
+  const sender = ctx.counselorName ?? "your child's consultant";
   const opener = `${parentFirst ? `Hi ${parentFirst}, ` : "Hi, "}it's ${sender}${studentFirst ? ` about ${studentFirst}` : ""}: `;
   return (opener + text).slice(0, SMS_MAX_CHARS);
 }
@@ -145,12 +145,12 @@ export function pickParentRecipients(family: FamilyContact[], channel: "email" |
  */
 export function alertFootnote(to: "guardian" | "student", studentName: string | null, counselorName: string | null): string {
   if (to === "guardian") {
-    const who = counselorName ?? (studentName ? `${firstWord(studentName)}'s counselor` : "your child's counselor");
+    const who = counselorName ?? (studentName ? `${firstWord(studentName)}'s consultant` : "your child's consultant");
     return `Sent by ${who} through Meridies. Reply to this email and ${counselorName ?? "they"} will receive it directly.`;
   }
   return studentName
-    ? `Sent by ${counselorName ?? "your counselor"} through Meridies. Reply to your counselor directly with any questions.`
-    : "Sent by your counselor through Meridies. Reply to your counselor directly with any questions.";
+    ? `Sent by ${counselorName ?? "your consultant"} through Meridies. Reply to your consultant directly with any questions.`
+    : "Sent by your consultant through Meridies. Reply to your consultant directly with any questions.";
 }
 
 /**
@@ -167,7 +167,7 @@ export function contactTextBody(
   const text = body.trim();
   if (GREETING.test(text)) return text.slice(0, SMS_MAX_CHARS);
   const first = firstWord(to.name);
-  const sender = ctx.counselorName ?? "your counselor";
+  const sender = ctx.counselorName ?? "your consultant";
   return `${first ? `Hi ${first}, ` : "Hi, "}it's ${sender}: ${text}`.slice(0, SMS_MAX_CHARS);
 }
 

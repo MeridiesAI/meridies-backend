@@ -66,4 +66,4 @@ export const NOT_OWNER_SKIP =
 
 /** Refusal for `createConference` on a meeting the caller doesn't own. */
 export const NOT_OWNER_CONFERENCE =
-  "Only the counselor who owns this meeting can put it on their calendar";
+  "Only the consultant who owns this meeting can put it on their calendar";

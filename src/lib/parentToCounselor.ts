@@ -55,19 +55,19 @@ export async function sendParentMessage(request: FastifyRequest, studentId: stri
   const child = await linkedChild(request, studentId);
   const counselorId = (child.counselor_id as string | null) ?? null;
   if (!counselorId || child.counselor_ready !== true) {
-    throw new HttpError(409, "There's no counselor to write to yet", "no_counselor");
+    throw new HttpError(409, "There's no consultant to write to yet", "no_counselor");
   }
   if (child.can_message !== true) {
-    throw new HttpError(409, "The counselor hasn't switched on messages from you yet", "parent_not_switched_on");
+    throw new HttpError(409, "The consultant hasn't switched on messages from you yet", "parent_not_switched_on");
   }
 
   const svc = serviceClient();
-  if (!svc) throw unavailable("Messaging the counselor isn't switched on yet");
-  if (!(await isCounselorApproved(svc, counselorId))) throw new HttpError(409, "The counselor can't receive messages right now", "no_counselor");
+  if (!svc) throw unavailable("Messaging the consultant isn't switched on yet");
+  if (!(await isCounselorApproved(svc, counselorId))) throw new HttpError(409, "The consultant can't receive messages right now", "no_counselor");
   const { data: counselor, error } = await svc.from("profiles").select("email, firm_id").eq("id", counselorId).maybeSingle();
-  if (error) throw unavailable("Couldn't reach the counselor right now. Try again.");
+  if (error) throw unavailable("Couldn't reach the consultant right now. Try again.");
   const to = String((counselor as Row | null)?.email ?? "").trim();
-  if (!to) throw new HttpError(409, "The counselor has no email on file", "no_counselor");
+  if (!to) throw new HttpError(409, "The consultant has no email on file", "no_counselor");
 
   // The proven address (no client writes it), read here: `authenticate` doesn't load it, so a database without the
   // migration still signs everyone in.

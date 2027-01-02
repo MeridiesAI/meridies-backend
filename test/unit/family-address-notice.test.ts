@@ -13,7 +13,7 @@ test("the notice names who changed it and the student, never the new address", (
 
 test("without names it falls back to plain words", () => {
   const w = familyAddressNoticeWords({ changedBy: null, studentName: "   " });
-  assert.match(w.paragraphs[0], /^Your counselor changed the email address Meridies uses to reach your family/);
+  assert.match(w.paragraphs[0], /^Your consultant changed the email address Meridies uses to reach your family/);
 });
 
 test("a long or multi-line name is one short line", () => {

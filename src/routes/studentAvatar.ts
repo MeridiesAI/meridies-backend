@@ -60,7 +60,7 @@ async function loadTarget(request: FastifyRequest, studentId: string): Promise<{
   if (error) throw fromPostgrest(error);
   if (!data || data.role !== "student") throw notFound("That student isn't on your roster");
   if (request.auth.userId !== studentId && data.counselor_id !== request.auth.userId) {
-    throw forbidden("Only the student and their own counselor can change their photo");
+    throw forbidden("Only the student and their own consultant can change their photo");
   }
   return data;
 }
@@ -148,7 +148,7 @@ export default async function studentAvatarRoutes(app: FastifyInstance) {
       .select("id, avatar_url")
       .maybeSingle();
     if (error) throw fromPostgrest(error);
-    if (!data) throw forbidden("Only the student and their own counselor can change their photo");
+    if (!data) throw forbidden("Only the student and their own consultant can change their photo");
 
     // The photo this replaced or cleared goes, best effort, and only from this student's own folder.
     const svc = serviceClient();

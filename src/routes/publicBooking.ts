@@ -265,7 +265,7 @@ export default async function publicBookingRoutes(app: FastifyInstance) {
     noStore(reply);
     if (!isHoneypot(body)) {
       await enforceRateLimit(`public-book:email:${emailKey(body.email)}`, PUBLIC_BOOKS_PER_EMAIL_PER_DAY, 86_400, TOO_MANY);
-      await enforceRateLimit(`public-book:counselor:${ctx.counselorId}`, PUBLIC_BOOKS_PER_COUNSELOR_PER_DAY, 86_400, "This counselor can't take more bookings today. Try again tomorrow.");
+      await enforceRateLimit(`public-book:counselor:${ctx.counselorId}`, PUBLIC_BOOKS_PER_COUNSELOR_PER_DAY, 86_400, "This consultant can't take more bookings today. Try again tomorrow.");
     }
     const counselor = isHoneypot(body) ? null : await publicCounselor(svc, ctx.counselorId);
     const out = await bookPublic(counselor ? publicIo(request, ctx, counselor) : HONEYPOT_IO, { type, body });

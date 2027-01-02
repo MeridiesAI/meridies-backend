@@ -50,7 +50,7 @@ export const oneLine = (s: string | null | undefined, max = 80): string => (s ??
 export function whatParentsSee(studentFirst: string, counselor: string | null): string {
   return counselor
     ? `With a parent account you can see ${studentFirst}'s tasks, college list and deadlines, essay progress and upcoming meetings, as ${counselor} shares them, and send ${counselor} a message. It's read-only: nothing you do there changes ${studentFirst}'s work.`
-    : `With a parent account you can follow ${studentFirst}'s tasks, college list and essay progress once ${studentFirst}'s counselor is on Meridies. It's read-only: nothing you do there changes ${studentFirst}'s work.`;
+    : `With a parent account you can follow ${studentFirst}'s tasks, college list and essay progress once ${studentFirst}'s consultant is on Meridies. It's read-only: nothing you do there changes ${studentFirst}'s work.`;
 }
 
 export type InviteEmailCopy = {
@@ -70,7 +70,7 @@ export function parentInviteEmail(c: InviteEmailCopy) {
   const first = safeFirstName(c.studentName) || "Your child";
   const parentFirst = safeFirstName(c.parentName);
   const counselor = oneLine(c.counselorName) || null;
-  const who = counselor ?? `${first}'s counselor`;
+  const who = counselor ?? `${first}'s consultant`;
   return {
     subject:
       c.kind === "join"
@@ -80,7 +80,7 @@ export function parentInviteEmail(c: InviteEmailCopy) {
     paragraphs: [
       parentFirst ? `Dear ${parentFirst},` : "Hello,",
       c.kind === "join"
-        ? `${who} invited you to create a parent account on Meridies, where ${first} and ${counselor ? "they" : "their counselor"} keep track of college applications.`
+        ? `${who} invited you to create a parent account on Meridies, where ${first} and ${counselor ? "they" : "their consultant"} keep track of college applications.`
         : `${who} added ${first} to your Meridies parent account. Sign in to see where things stand.`,
       whatParentsSee(first, counselor),
       c.kind === "join" ? `The link works for ${INVITE_DAYS} days and only once.` : "",
@@ -374,14 +374,14 @@ export function claimDecision(i: ClaimInput): ClaimDecision {
       kind: "refuse",
       status: 404,
       code: "no_parent_account",
-      message: "There's no parent account for this Google address. A parent account starts from the invitation email your student's counselor sends.",
+      message: "There's no parent account for this Google address. A parent account starts from the invitation email your student's consultant sends.",
       deleteFresh: fresh,
     };
   }
   const p = i.preview;
   if (!p.valid || !p.email) {
     if (p.reason === "used" || p.hasAccount) return { kind: "refuse", status: 409, code: "invite_used", message: "This invitation has already been used. Log in instead.", deleteFresh: fresh };
-    if (p.reason === "expired" || p.reason === "removed") return { kind: "refuse", status: 410, code: `invite_${p.reason}`, message: "This invitation has run out. Ask your student's counselor to send a new one.", deleteFresh: fresh };
+    if (p.reason === "expired" || p.reason === "removed") return { kind: "refuse", status: 410, code: `invite_${p.reason}`, message: "This invitation has run out. Ask your student's consultant to send a new one.", deleteFresh: fresh };
     return { kind: "refuse", status: 404, code: "invite_invalid", message: "This invitation link isn't valid. Open it again from the email.", deleteFresh: fresh };
   }
   const invited = p.email.trim().toLowerCase();

@@ -219,8 +219,8 @@ export default async function opportunityRoutes(app: FastifyInstance) {
         urgency: "normal",
         title:
           matches.length === 1
-            ? `Your counselor recommended ${matches[0].name}`
-            : `Your counselor sent ${matches.length} program recommendations`,
+            ? `Your consultant recommended ${matches[0].name}`
+            : `Your consultant sent ${matches.length} program recommendations`,
         body: b.note ?? "Open your dashboard to see why each one fits and how to apply.",
         href: "/dashboard/student/updates",
         created_by: request.auth.userId,

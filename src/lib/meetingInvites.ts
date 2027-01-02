@@ -356,7 +356,7 @@ export function validEmail(v: unknown): string | null {
 }
 
 /** Skip reason for a meeting whose stored owner doesn't hold its student. */
-export const NOT_OWNERS_STUDENT = "The meeting's student isn't on its counselor's caseload, so no invites were emailed";
+export const NOT_OWNERS_STUDENT = "The meeting's student isn't on its consultant's caseload, so no invites were emailed";
 
 function ownerHolds(student: Row | undefined, owner: string, sharedWithOwner: boolean): boolean {
   return Boolean(student) && (student!.counselor_id === owner || sharedWithOwner);
@@ -370,7 +370,7 @@ export async function resolveRound(db: SupabaseClient, plan: InvitePlan): Promis
 
   const { data: org, error: orgErr } = await db.from("profiles").select("id, full_name, email").eq("id", owner).maybeSingle();
   const organizerEmail = orgErr ? null : validEmail((org as Row | null)?.email);
-  if (!organizerEmail) return { skip: "Couldn't read the email address of the meeting's counselor" };
+  if (!organizerEmail) return { skip: "Couldn't read the email address of the meeting's consultant" };
   const organizer = { name: s((org as Row).full_name), email: organizerEmail };
 
   const studentIds = uniq([
@@ -562,7 +562,7 @@ export function inviteEmail(
   counselorName: string | null
 ): { subject: string; html: string; text: string } {
   const title = plainLine(m.title, 150) || "Meeting";
-  const who = plainLine(counselorName ?? "", 120) || "Your counselor";
+  const who = plainLine(counselorName ?? "", 120) || "Your consultant";
   const cancel = r.template === "meeting-cancel";
   const lead =
     r.template === "meeting-invite"
@@ -608,7 +608,7 @@ export function seriesEmail(
 ): { subject: string; html: string; text: string } {
   const m = rows[0]!;
   const title = plainLine(m.title, 150) || "Meeting";
-  const who = plainLine(counselorName ?? "", 120) || "Your counselor";
+  const who = plainLine(counselorName ?? "", 120) || "Your consultant";
   const cancel = r.template === "meeting-cancel";
   const n = rows.length;
   const dates = n === 1 ? "1 date" : `${n} dates`;

@@ -302,7 +302,7 @@ export default async function reportRoutes(app: FastifyInstance) {
 
       // The dispatcher sends a message only for the student's own counselor, so only they may approve one.
       const { plan, counselorId } = await recipientPlan(request, owner);
-      if (counselorId !== request.auth.userId) throw forbidden("Only the student's counselor can send a report to their family");
+      if (counselorId !== request.auth.userId) throw forbidden("Only the student's consultant can send a report to their family");
       if (plan.recipients.length === 0) {
         throw badRequest(
           plan.skipped.parentsOff > 0
