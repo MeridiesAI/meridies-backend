@@ -1297,7 +1297,8 @@ forget it.
   made and the email skipped. No texts. **Firm roster:** `GET /management/firm-roster` (owner/admin only, 403 otherwise)
   reads `firm_roster()` (SECURITY DEFINER, refuses anyone but an approved owner/admin of their current firm with 42501):
   every active student of the firm's approved consultants as `{ id, name, gradYear, counselorId }`, plus `consultants` from
-  `firm_consultants()` for the filter. Names only: it does not widen `can_view_student`. **Deploy order:** either; not in
+  `firm_consultants()` for the filter. Names only: it does not widen `can_view_student`. With the firm's Shared roster on
+  (below), every Consultant gets the list, `shared` is true and `canOpen: true` marks who they may open. **Deploy order:** either; not in
   `REQUIRED_SCHEMA`. Without the file the set routes answer 503 `task_sets_unavailable` and the roster 503
   `firm_roster_unavailable`; `POST /tasks` never names the new columns. Tests: `test/unit/task-sets.test.ts`,
   `test/integration/task-sets.test.mjs`.
@@ -6254,6 +6255,21 @@ code `lib/caseloadTransfer.ts`, routes in `routes/management.ts` and
   `20261024000021`). A firm_members row is what makes someone a member to
   `firm_consultant_students`, `can_assign_work` and the staff blast, so it
   must never be writable by an admin directly.
+- **Shared roster** (`20270102020000`, `lib/sharedRoster.ts`): `practice_settings.shared_roster`, off by default,
+  switched by a firm owner or admin (`GET`/`PATCH /firms/mine/shared-roster`; each change is in `audit_log`). On, every
+  approved Consultant of the firm can read the other Consultants' active students, view only, through two SECURITY
+  DEFINER functions: `shared_roster()` (the list) and `shared_student(id)` (a fixed list of fields, behind
+  `GET /management/firm-roster/:id`, one 404 for every refusal). **It widens no policy and adds no collaborator row, on
+  purpose:** about 70 tables, AxIS, the jobs and every "my students" read ask `can_view_student`, which also opens
+  private things and would put colleagues' students in everyone's queue. Never teach `can_view_student`,
+  `viewable_student_ids` or `is_counselor_of` about it. Who may read is worked out at each read (firm membership,
+  approval, the student's Consultant now, not archived, not an alum), so leaving, a transfer or the switch counts at
+  once. Assistant seats, pending Consultants, students, parents and other firms get nothing.
+  Never sent: notes, status and strength scores, learning support, list preferences, aid and family finances, contacts,
+  parents, demographics, essay text, files, letters, messages, meetings, tasks hidden from the student or that name an
+  accommodation or a money form, and Reach/Target/Safety labels. Adding a field means adding it to the function, to
+  `toSharedStudent`, to the app's confirm, and a private marker for it in `test/integration/shared-roster.test.mjs`.
+  Not in `REQUIRED_SCHEMA`: without the file the setting answers 503 `shared_roster_unavailable`, the rest as before.
 - **Guardians.** A student may add a guardian, but one they add starts with
   `alerts_enabled = false`, and only the counselor side changes or removes a
   guardian (`private.can_manage_guardians`). Otherwise a student could redirect
@@ -6473,7 +6489,9 @@ code `lib/caseloadTransfer.ts`, routes in `routes/management.ts` and
   (forged owners and calendar pointers, read-only collaborators),
   `submission-hardening` (a hand-in can't read another object, skip the AI
   rule, flood the counselor or re-run Submit), `student-reminders`
-  (reminders reach the student only), `college-photos`,
+  (reminders reach the student only), `shared-roster` (who reads a colleague's
+  student, every field that must not come out, and every other table and route
+  still shut), `college-photos`,
   `ownership-rls` (each table-level path a signed-in user could take
   straight through PostgREST, tried as the attacker, beside the path that
   still works),
