@@ -40,6 +40,7 @@ import { badRequest, conflict, forbidden, HttpError, notFound } from "../lib/err
 import { requireRole } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { listRead } from "../lib/listReads.js";
+import { loadSharedRoster, toSharedStudent } from "../lib/sharedRoster.js";
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 
 type Row = Record<string, unknown>;
@@ -212,14 +213,18 @@ export default async function managementRoutes(app: FastifyInstance) {
    * consultants, NAMES ONLY (id, name, class year, counselor), for an owner or admin to filter Student
    * Profiles by consultant. Opening a student still needs `can_view_student`; this widens nothing.
    * A member, a solo counselor or a student is refused (403); 503 before the migration.
+   *
+   * With the firm's shared roster on (migration 20270102020000, `shared_roster()`), every Consultant in the firm gets
+   * the list, `shared` is true and `canOpen` marks the students GET /management/firm-roster/:id answers for.
    */
   app.get("/firm-roster", { preHandler: [...counselor, limit("management:read", 120, 60)] }, async (request) => {
     const refused = (error: { code?: string; message?: string }) =>
       error.code === "42501" ? forbidden("Only a firm owner or admin can see the firm roster") : crmError(error);
-    // One trip (migration 20261223300003), and the whole firm: PostgREST cut the older read at 1,000 students.
-    const all = await listRead<{ students: Row[]; consultants: Row[] }>(request.db, "firm_roster_read", {}, refused);
-    let students = all?.students ?? [];
-    if (!all) {
+    const sharing = loadSharedRoster(request);
+    const loadAll = async () => {
+      // One trip (migration 20261223300003), and the whole firm: PostgREST cut the older read at 1,000 students.
+      const all = await listRead<{ students: Row[]; consultants: Row[] }>(request.db, "firm_roster_read", {}, refused);
+      if (all) return { students: all.students, consultants: toConsultants(all.consultants, request.auth.userId) };
       const { data, error } = await request.db.rpc("firm_roster");
       if (error) {
         if (isResultsNotApplied(error)) {
@@ -227,18 +232,46 @@ export default async function managementRoutes(app: FastifyInstance) {
         }
         throw refused(error);
       }
-      students = (data ?? []) as Row[];
-    }
-    const consultants = all ? toConsultants(all.consultants, request.auth.userId) : await loadConsultants(request);
-    return {
+      return { students: (data ?? []) as Row[], consultants: await loadConsultants(request) };
+    };
+    const everyone = loadAll();
+    everyone.catch(() => undefined); // read below, once the shared roster has answered
+    const shared = await sharing;
+    const openable = new Set(shared?.students.map((r) => String(r.id)));
+    const answer = (students: Row[], consultants: { id: string; name: string; seatRole?: string; studentCount?: number }[]) => ({
+      shared: shared !== null,
       students: students.map((r) => ({
         id: String(r.id),
         name: String(r.full_name ?? ""),
         gradYear: (r.grad_year as string | null) ?? null,
         counselorId: String(r.counselor_id),
+        ...(openable.has(String(r.id)) ? { canOpen: true } : {}),
       })),
-      consultants: consultants.map((c) => ({ id: c.id, name: c.name, seatRole: c.seatRole, studentCount: c.studentCount })),
-    };
+      consultants,
+    });
+    try {
+      const all = await everyone;
+      return answer(
+        all.students,
+        all.consultants.map((c) => ({ id: c.id, name: c.name, seatRole: c.seatRole, studentCount: c.studentCount }))
+      );
+    } catch (error) {
+      // Not an owner or admin: the shared roster, when the firm has it on.
+      if (!shared || !(error instanceof HttpError && error.statusCode === 403)) throw error;
+      return answer(shared.students, shared.consultants.map((c) => ({ id: String(c.id), name: String(c.full_name ?? "") })));
+    }
+  });
+
+  /**
+   * One colleague's student, view only (`shared_student()`, migration 20270102020000): a fixed list of fields, chosen in
+   * the function and again in `toSharedStudent`. The database decides who may; everyone else gets one 404, whatever
+   * the reason. Nothing here writes, and no other route opens for a colleague.
+   */
+  app.get("/firm-roster/:id", { preHandler: [...counselor, limit("management:read", 120, 60)] }, async (request) => {
+    const { id } = idParam.parse(request.params);
+    const row = await listRead<Row | null>(request.db, "shared_student", { p_student: id }, crmError);
+    if (!row) throw notFound("This student isn't shared with you");
+    return toSharedStudent(row, request.auth.userId);
   });
 
   /** The tasks assigned to the caller, for My Work Queue. */

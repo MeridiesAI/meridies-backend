@@ -22,6 +22,8 @@
  *          ?releaseStudents=true           (owner/admin) let them take their students
  *   GET    /firms/mine/caseload-policy     what Remove offers when someone leaves
  *   PATCH  /firms/mine/caseload-policy     change it (owner/admin)
+ *   GET    /firms/mine/shared-roster       may Consultants open each other's students (view only)
+ *   PATCH  /firms/mine/shared-roster       switch it on or off (owner/admin)
  *
  * Removing someone who still has students is refused (409
  * caseload_not_transferred) until Management's caseload transfer has moved
@@ -40,6 +42,7 @@ import { newInviteToken } from "../lib/invites.js";
 import { requireRole } from "../lib/guards.js";
 import { limit } from "../lib/limits.js";
 import { toFirm } from "../lib/serialize.js";
+import { sharedRosterUnavailable } from "../lib/sharedRoster.js";
 import { accentColorSource, assertFirmBrandingEditor, firmBrandingUpdate, hexColor } from "../lib/branding.js";
 
 const brandingBody = z
@@ -297,5 +300,38 @@ export default async function firmRoutes(app: FastifyInstance) {
           .single();
     if (error) throw transferUnavailable(error) ?? crmError(error);
     return toPolicy(data as Record<string, unknown>, ws.firmId, true);
+  });
+
+  // ---- Shared roster (migration 20270102020000): the switch. What it opens is GET /management/firm-roster. ----------
+
+  app.get("/mine/shared-roster", { preHandler: [...counselor, limit("firms:policy", 120, 60)] }, async (request) => {
+    const ws = await loadWorkspace(request);
+    if (!ws.firmId) return { on: false, canEdit: false };
+    const { data, error } = await request.db.from("practice_settings").select("shared_roster").eq("firm_id", ws.firmId).maybeSingle();
+    if (error) throw sharedRosterUnavailable(error) ?? fromPostgrest(error);
+    return { on: data?.shared_roster === true, canEdit: ws.isAdmin };
+  });
+
+  app.patch("/mine/shared-roster", { preHandler: [...counselor, limit("firms:policy", 60, 60)] }, async (request) => {
+    const { on } = z.object({ on: z.boolean() }).strict().parse(request.body);
+    const ws = await loadWorkspace(request);
+    if (!ws.firmId) throw notFound("Shared roster is a firm setting. Start a firm first.");
+    if (!ws.isAdmin) throw forbidden("Only a firm owner or admin can change this");
+
+    const values = { shared_roster: on, updated_by: request.auth.userId };
+    const update = () =>
+      request.db.from("practice_settings").update(values).eq("firm_id", ws.firmId).select("shared_roster").maybeSingle();
+    let saved = await update();
+    if (!saved.error && !saved.data) {
+      // The firm's first saved setting. Someone else saving one at the same moment (23505) leaves a row to update.
+      saved = await request.db
+        .from("practice_settings")
+        .insert({ ...values, firm_id: ws.firmId, counselor_id: null })
+        .select("shared_roster")
+        .maybeSingle();
+      if (saved.error?.code === "23505") saved = await update();
+    }
+    if (saved.error) throw sharedRosterUnavailable(saved.error) ?? crmError(saved.error);
+    return { on: saved.data?.shared_roster === true, canEdit: true };
   });
 }
