@@ -14,7 +14,7 @@ import { gpaLabel } from "../gpa.js";
 import { TtlLru, sharedLoad } from "./cache.js";
 import type { DateWindow } from "./dates.js";
 import { RosterIndex, type RosterRow } from "./entities.js";
-import { addDays, counselorZone, dayIn, startOfDayIn } from "./tz.js";
+import { addDays, counselorZone, dayIn, startOfDayIn, timeIn } from "./tz.js";
 
 type Row = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -218,7 +218,8 @@ export async function upcomingItems(
       outside: false,
       studentId: String(m.student_id ?? ""),
       title: str(m.title) || "Meeting",
-      detail: null,
+      // The clock time in the counselor's zone: a meeting listed with only its day isn't an answer.
+      detail: str(m.starts_at) && !Number.isNaN(Date.parse(str(m.starts_at))) ? timeIn(zone, new Date(str(m.starts_at))) : null,
       // The day it falls on for the counselor, not in UTC (a 6pm Pacific meeting is the next day in UTC).
       date: str(m.starts_at) && !Number.isNaN(Date.parse(str(m.starts_at))) ? dayIn(zone, new Date(str(m.starts_at))) : "",
       status: null,

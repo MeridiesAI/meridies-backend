@@ -83,6 +83,9 @@ const RISK_WHO = /\b(who|which students?|which of my students|anyone|anybody|who
 const WHY = /\b(why|how come|whats wrong|what is wrong|whats going on|what is going on|reasons?)\b/;
 const MY_STUDENTS = /\b(my students|students|my caseload|caseload|my roster|roster)\b/;
 const UPCOMING = /\b(due|deadlines?|coming up|upcoming|next deadline|next meeting|whats next|on the calendar|this week|next week)\b/;
+/** Only meetings were asked about: "what meetings do I have next week?" is not a list of deadlines. */
+const MEETING_WORD = /\b(meetings?|calls?|sessions?)\b/;
+const WORK_WORD = /\b(due|deadlines?|tasks?|to ?dos?|applications?|work|everything|calendar)\b/;
 const SINGULAR_NEXT = /\bnext (deadline|meeting|task|thing)\b/;
 /** Time words the date parser didn't turn into a window: answering with a default window would answer a different question. */
 const UNPARSED_TIME =
@@ -210,7 +213,8 @@ export async function compileDirect(u: Understanding, ctx: CompileContext): Prom
   }
   if (u.colleges.length || u.ambiguousColleges.length) return null;
 
-  const asksDue = UPCOMING.test(u.norm) && !studentAttrs.length;
+  const nextOne = SINGULAR_NEXT.test(u.norm);
+  const asksDue = (UPCOMING.test(u.norm) || (MEETING_WORD.test(u.norm) && u.window !== null)) && !studentAttrs.length;
   // "Before winter break": the school sets the date, so ask for it (once the student, if any, is certain).
   const breakName = !u.window ? schoolBreak(u.text) : null;
   if (asksDue && breakName && u.attributes.includes("deadline")) {
@@ -219,7 +223,7 @@ export async function compileDirect(u: Understanding, ctx: CompileContext): Prom
     return askBreakDate(u, breakName);
   }
 
-  if (asksDue && (u.attributes.includes("deadline") || u.window) && !timeUnclear) {
+  if (asksDue && (u.attributes.includes("deadline") || u.window || nextOne) && !timeUnclear) {
     const who = targetStudent(u, ctx);
     if (who === "ambiguous") return null;
     if (who && "ask" in who) return askWhichStudent(u, ctx, who.ask, now);
@@ -268,29 +272,50 @@ async function caseloadRisk(ctx: CompileContext, horizon: number, why = false): 
 async function upcoming(ctx: CompileContext, u: Understanding, studentId: string | null, now: Date): Promise<DirectAnswer> {
   const id = studentId ? await resolveStudentId(ctx.request, studentId, "view") : null;
   const today = isoDay(counselorZone(ctx.request), now);
-  const window: DateWindow = u.window ?? { ...SHORT_DEFAULT_WINDOW, to: addDays(today, 14) };
+  // "The next meeting" has no window of its own: two weeks is too short to say there isn't one.
+  const nextOne = SINGULAR_NEXT.test(u.norm);
+  const window: DateWindow = u.window ?? (nextOne ? { from: today, to: addDays(today, 60), label: "next 60 days" } : { ...SHORT_DEFAULT_WINDOW, to: addDays(today, 14) });
   const meetings = /\b(meeting|meetings|call|calls|session|sessions|calendar|schedule|coming up)\b/.test(u.norm) || !u.attributes.includes("deadline");
-  const items = await upcomingItems(ctx.request, { studentId: id, window, meetings, roster: ctx.roster, limit: 100 });
+  const onlyMeetings = MEETING_WORD.test(u.norm) && !WORK_WORD.test(u.norm);
+  const load = (w: DateWindow, withMeetings: boolean) => upcomingItems(ctx.request, { studentId: id, window: w, meetings: withMeetings, roster: ctx.roster, limit: 100 });
+  // "Due this week" starts today, so what is already late would be left out without a word. And asked on a Friday,
+  // "this week" ends in two days: Monday's deadlines are named too, apart from the list.
+  const fromToday = !onlyMeetings && !nextOne && window.from === today && window.to > today;
+  const thisWeek = window.label === "this week";
+  const peek = fromToday && thisWeek && window.to <= addDays(today, 2);
+  const [all, late, after] = await Promise.all([
+    load(window, meetings),
+    fromToday ? load({ from: null, to: addDays(today, -1), label: "overdue" }, false) : Promise.resolve([]),
+    peek ? load({ from: addDays(window.to, 1), to: addDays(window.to, 3), label: "" }, meetings) : Promise.resolve([]),
+  ]);
+  const items = onlyMeetings ? all.filter((i) => i.kind === "meeting") : all;
   const who = (it: UpcomingItem) => (id ? "" : `${plain(ctx.roster.get(it.studentId)?.name ?? "Student", 60)} · `);
   // What a line shows of an item someone else wrote: free text when over 80 characters (the title shows up to 100).
   const freeIn = (it: UpcomingItem) => it.outside && anyLong([plain(it.title, 100)]);
   const freeOf = (list: UpcomingItem[]) => list.filter(freeIn).map((it) => ({ source: it.kind, text: plain(it.title, 100) }));
   const line = (it: UpcomingItem) =>
-    `${shortDate(it.date, today)}${it.overdue ? " (overdue)" : ""} · ${who(it)}${plain(it.title, 100)}${it.detail ? `, ${plain(it.detail, 60)}` : ""}${it.kind === "task" && it.status ? ` · ${it.status.replace("-", " ")}` : it.kind === "meeting" ? " · meeting" : ""}`;
+    `${shortDate(it.date, today)}${it.overdue ? " (overdue)" : ""} · ${who(it)}${plain(it.title, 100)}${it.detail && !plain(it.title, 100).toLowerCase().endsWith(it.detail.toLowerCase()) ? `, ${plain(it.detail, 60)}` : ""}${it.kind === "task" && it.status ? ` · ${it.status.replace("-", " ")}` : it.kind === "meeting" ? " · meeting" : ""}`;
   const name = id ? firstName(ctx.roster.get(id)?.name ?? (await studentFacts(ctx.request, id))?.name ?? "") : "";
+  const when = thisWeek ? `this week (through ${shortDate(window.to, today)})` : window.label.replace(/^next (?=\d)/, "in the next ");
+  const extra = (title: string, list: UpcomingItem[]) =>
+    list.length ? [`${title}:`, ...list.slice(0, 6).map((i) => `- ${line({ ...i, overdue: false })}`), ...(list.length > 6 ? [`- and ${list.length - 6} more`] : [])] : [];
+  const extras = [...extra("Already overdue", late), ...extra("Right after that", after)];
+  const shownExtra = [...late.slice(0, 6), ...after.slice(0, 6)];
   if (!items.length) {
     return {
       frame: "upcoming",
-      text: `Nothing open is due ${window.label}${name ? ` for ${name}` : ""}.`,
+      text: [onlyMeetings ? `No meetings ${when}${name ? ` with ${name}` : ""}.` : `Nothing open is due ${when}${name ? ` for ${name}` : ""}.`, ...extras].join("\n"),
       trace: ["Checked deadlines, tasks and meetings"],
       sources: ["Calendar", "Tasks"],
-      outside: false,
-      freeText: false,
+      outside: shownExtra.some((i) => i.outside),
+      freeText: shownExtra.some(freeIn),
+      freeBlocks: freeOf(shownExtra),
     };
   }
-  if (SINGULAR_NEXT.test(u.norm)) {
+  if (nextOne) {
     const kind = /\bmeeting\b/.test(u.norm) ? "meeting" : /\btask\b/.test(u.norm) ? "task" : /\bdeadline\b/.test(u.norm) ? "deadline" : null;
     const next = items.find((i) => !i.overdue && (!kind || i.kind === kind));
+    if (!next && kind) return { frame: "upcoming", text: `No ${kind} ${when}${name ? ` for ${name}` : ""}.`, trace: ["Checked deadlines, tasks and meetings"], sources: ["Calendar", "Tasks"], outside: false, freeText: false };
     if (next) return { frame: "upcoming", text: `Next${kind ? ` ${kind}` : ""}: ${line(next)}.`, trace: ["Checked deadlines, tasks and meetings"], sources: ["Calendar", "Tasks"], outside: next.outside, freeText: freeIn(next), freeBlocks: freeOf([next]) };
   }
   const shown = items.slice(0, 12);
@@ -298,16 +323,25 @@ async function upcoming(ctx: CompileContext, u: Understanding, studentId: string
   return {
     frame: "upcoming",
     text: [
-      `${items.length} open item${items.length === 1 ? "" : "s"} ${window.label}${name ? ` for ${name}` : ""}:`,
+      `${items.length} ${onlyMeetings ? "meeting" : "open item"}${items.length === 1 ? "" : "s"} ${when}${name ? ` ${onlyMeetings ? "with" : "for"} ${name}` : ""}:`,
       ...shown.map((i) => `- ${line(i)}`),
       ...(more > 0 ? [`- and ${more} more`] : []),
+      ...extras,
     ].join("\n"),
     trace: ["Checked deadlines, tasks and meetings"],
     sources: ["Calendar", "Tasks"],
-    outside: shown.some((i) => i.outside),
-    freeText: shown.some(freeIn),
-    freeBlocks: freeOf(shown),
+    outside: [...shown, ...shownExtra].some((i) => i.outside),
+    freeText: [...shown, ...shownExtra].some(freeIn),
+    freeBlocks: freeOf([...shown, ...shownExtra]),
   };
+}
+
+/** Both GPAs in one sentence, their shared scale said once: "3.87 unweighted and 4.32 weighted (4.0 scale)". */
+function gpaPair(n: string, unweighted: string, weighted: string): string {
+  const scale = / (\([^()]* scale\))$/.exec(unweighted)?.[1];
+  const same = scale && weighted.endsWith(` ${scale}`);
+  const bare = (v: string) => (same ? v.slice(0, -scale.length - 1) : v);
+  return `${n}'s GPA is ${bare(unweighted)} unweighted and ${bare(weighted)} weighted${same ? ` ${scale}` : ""}.`;
 }
 
 async function studentFactsAnswer(ctx: CompileContext, studentId: string, viaChat: boolean, attrs: Attribute[]): Promise<DirectAnswer | null> {
@@ -341,7 +375,7 @@ async function studentFactsAnswer(ctx: CompileContext, studentId: string, viaCha
     if (a === "gpa") {
       lines.push(
         f.gpaUnweighted && f.gpaWeighted
-          ? `${n}'s GPA is ${f.gpaUnweighted} unweighted and ${f.gpaWeighted} weighted.`
+          ? gpaPair(n, f.gpaUnweighted, f.gpaWeighted)
           : f.gpaUnweighted
             ? `${n}'s unweighted GPA is ${f.gpaUnweighted}.`
             : f.gpaWeighted

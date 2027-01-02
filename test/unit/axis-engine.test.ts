@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setBudgetBackend, type BudgetBackend, type ReserveLine, type SettleLine } from "../../src/lib/aiBudget.js";
 import { runAxisTurn, type Emit } from "../../src/lib/axis/engine.js";
-import { reserveTurn } from "../../src/lib/axis/llm.js";
+import Anthropic from "@anthropic-ai/sdk";
+import { isModelDown, reserveTurn } from "../../src/lib/axis/llm.js";
 import { AXIS_MODEL, PER_MESSAGE_EFFORT_BETA, resetFeatures } from "../../src/lib/axis/models.js";
 import { fakeRequest, scriptedApi } from "./axis-fakes.js";
 import { DEFAULT_ZONE, daysFromToday } from "../../src/lib/axis/tz.js";
@@ -80,7 +81,7 @@ test("why is anyone behind: reasons per student in code, not just the ranking (P
 test("a named student's GPA in a roster chat: answered from the row, exactly", async () => {
   const { res, text } = await turn("What's Ethan's GPA?", null);
   assert.equal(res.path, "direct");
-  assert.equal(text(), "Ethan's GPA is 3.912 (4.0 scale) unweighted and 4.31 (4.0 scale) weighted.");
+  assert.equal(text(), "Ethan's GPA is 3.912 unweighted and 4.31 weighted (4.0 scale).");
 });
 
 test("a school's admit rate: answered from the catalog with its data year and a citation", async () => {
@@ -918,4 +919,58 @@ test("the turn log line carries each planner step's time in ms", async () => {
   assert.ok(colleges, "the college lookup step is logged");
   assert.equal(typeof colleges.ms, "number");
   assert.equal(colleges.outcome, "ok");
+});
+
+// ---- What is due, and the after-answer check's material (AxIS launch check, 2027-01-01) ----
+
+/** As fakeRequest's tables, with other rows for some: the fake ignores date filters, so a test picks its rows per window. */
+async function turnWith(tables: Record<string, unknown>, content: string, studentId: string | null, api = scriptedApi([{ text: "unused" }]).api) {
+  const ev = collect();
+  const res = await runAxisTurn({ request: fakeRequest({ ...TABLES, ...tables } as typeof TABLES, ME), conversationId: "conv-1", studentId, content, emit: ev.emit, signal: new AbortController().signal, api });
+  return { res, ...ev };
+}
+
+test("only meetings asked about: no deadlines or tasks in the list, and each meeting has its time", async () => {
+  const at = new Date(Date.now() + 3 * 86_400_000);
+  const meetings = [{ student_id: "s2", counselor_id: ME, status: "scheduled", title: "Essay check-in", starts_at: at.toISOString() }];
+  const { res, text } = await turnWith({ meetings }, "What meetings do I have in the next 7 days?", null);
+  assert.equal(res.path, "direct");
+  assert.match(text(), /^1 meeting in the next 7 days:\n- .* · Ethan Park · Essay check-in, \d{1,2}:\d{2} [AP]M · meeting$/);
+  const none = await turn("What meetings do I have in the next 7 days?", null);
+  assert.equal(none.text(), "No meetings in the next 7 days.");
+});
+
+test("what's due in the next days also names what is already overdue, and says it once", async () => {
+  const { res, text } = await turn("What's due in the next 7 days for Sophia?", null);
+  assert.equal(res.path, "direct");
+  const t = text();
+  assert.match(t, /in the next 7 days for Sophia/);
+  assert.match(t, /\nAlready overdue:\n- .*Common App essay/);
+});
+
+test("a fact the answer got from a tool reaches the after-answer check", async () => {
+  const scripted = scriptedApi([
+    { tools: [{ id: "a", name: "get_student_record", input: { student_id: "00000000-0000-4000-8000-000000000002", sections: ["academics"] } }, { id: "b", name: "find_student", input: { name: "Ethan" } }] },
+    { text: "Ethan's ACT is 99." },
+  ]);
+  const { res } = await turn("Compare how my students are doing on tests and tell me who should retake.", null, scripted.api);
+  assert.equal(res.path, "agent");
+  assert.ok(res.verify.material.some((m) => m.startsWith("id s2:")), "find_student's answer is in the material");
+});
+
+test("the next meeting: the meeting itself with its time, or a plain no", async () => {
+  const at = new Date(Date.now() + 30 * 86_400_000);
+  const meetings = [{ student_id: "s1", counselor_id: ME, status: "scheduled", title: "Essay check-in", starts_at: at.toISOString() }];
+  const { res, text } = await turnWith({ meetings }, "next meeting with Sophia", null);
+  assert.equal(res.path, "direct");
+  assert.match(text(), /^Next meeting: .*Essay check-in, \d{1,2}:\d{2} [AP]M/);
+  const none = await turn("next meeting with Sophia", null);
+  assert.equal(none.text(), "No meetings in the next 60 days with Sophia.");
+});
+
+test("a model that refused the call is told apart from the counselor pressing Stop", () => {
+  assert.equal(isModelDown(new Anthropic.AuthenticationError(401, undefined, "invalid x-api-key", new Headers())), true);
+  assert.equal(isModelDown(new Anthropic.APIConnectionError({ message: "down" })), true);
+  assert.equal(isModelDown(new Anthropic.APIUserAbortError()), false);
+  assert.equal(isModelDown(new Error("bad json")), false);
 });

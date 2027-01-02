@@ -134,7 +134,8 @@ const academics: Loader = async (db, studentId) => {
   const rigor = num(r.rigor_count);
   const body = compact([
     ...(scaleIsSafe ? gpaLines : []),
-    sat !== null && `SAT: ${sat}`,
+    // Said as a superscore when that is the column it came from, as the direct answers say it (lib/axis/compiler.ts).
+    sat !== null && `SAT${num(r.sat_superscore) !== null ? " (superscore)" : ""}: ${sat}`,
     num(r.sat_ebrw) !== null && `SAT evidence-based reading and writing: ${num(r.sat_ebrw)}`,
     num(r.sat_math) !== null && `SAT math: ${num(r.sat_math)}`,
     act !== null && `ACT: ${act}`,

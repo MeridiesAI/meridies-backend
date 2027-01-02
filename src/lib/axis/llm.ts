@@ -136,6 +136,9 @@ export function usageColumns(usage: Usage) {
  * null as "no result" (the adjudicator skips, the memory keeps its old
  * summary), never as an error for the counselor.
  */
+/** The model itself couldn't be reached or refused the call (a dead key, an outage, a limit), not an answer we couldn't use. */
+export const isModelDown = (err: unknown): boolean => err instanceof Anthropic.APIError && !(err instanceof Anthropic.APIUserAbortError);
+
 export async function structured<T>(o: {
   request: FastifyRequest;
   module: AiModule;
@@ -150,6 +153,8 @@ export async function structured<T>(o: {
   signal?: AbortSignal;
   /** A reservation already made for this call (the AxIS route reserves a turn's first call before streaming). */
   hold?: Hold;
+  /** Told when the call failed, before null comes back: for a caller that must say so (essayAdvice). */
+  onError?: (err: unknown) => void;
 }): Promise<T | null> {
   await assertAiAllowed(o.request, o.module);
   const effort = o.effort ?? "low";
@@ -188,6 +193,7 @@ export async function structured<T>(o: {
     if (!answered) used = failedUsage(err, o.signal);
     await closeRun(run, "failed", emptyUsage(), {}, err instanceof Error ? err.message : "unknown error");
     o.request.log.warn({ err: errInfo(err), module: o.module }, "axis structured call failed");
+    o.onError?.(err);
     return null;
   } finally {
     await settle(hold, used, o.request.log);
