@@ -20,7 +20,9 @@ export type Job =
   | "account-closure-purge"
   | "push-dispatch"
   | "invoice-drafts"
-  | "invoice-reminders";
+  | "invoice-reminders"
+  // No row until the agent is switched on (AGENTS.md, "Agents"), so /internal/status doesn't call an idle job overdue.
+  | "agent-follow-up";
 
 export async function beat(job: Job, ok: boolean, error?: string, log?: { warn: (o: object, m?: string) => void }) {
   const svc = serviceClient();

@@ -30,6 +30,7 @@
  *   (emailTitle): their own to-dos are reminded with a generic line.
  */
 
+import { localDate } from "./localDate.js";
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -49,22 +50,14 @@ const LEASE_TTL_SECONDS = 10 * 60;
 const MAX_STUDENTS = 2000;
 
 export const REMINDER_TEMPLATE = "task-due-reminder";
+export { localDate };
+
 /** Reminders per channel, per student, per due date. */
 export const MAX_REMINDERS_PER_DAY = 5;
 /** The longest task title a text carries. */
 export const SMS_TITLE_MAX = 60;
 
 export type ReminderTally = { ran: boolean; sent: number; skipped: number; reason?: string };
-
-/** The calendar date `days` after `now`, in `timeZone`, as YYYY-MM-DD. */
-export function localDate(timeZone: string, now = new Date(), days = 0): string {
-  const shifted = new Date(now.getTime() + days * 86_400_000);
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(shifted);
-  } catch {
-    return shifted.toISOString().slice(0, 10);
-  }
-}
 
 export function reminderTemplate(dueDate: string): string {
   return `${REMINDER_TEMPLATE}:${dueDate}`;

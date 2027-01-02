@@ -21,7 +21,6 @@ import { env } from "../env.js";
 import { priceTableFrom, spendUsd, weightedInput, type CallUsage, type PriceTable } from "./aiPricing.js";
 import { isSchemaMissing } from "./axis/failsafe.js";
 import { fileTokens } from "./axis/fileTokens.js";
-import { escapeHtml, sendEmail } from "./email.js";
 import { HttpError } from "./errors.js";
 import { consumeQuota, consumeRateLimit } from "./limits.js";
 import { serviceClient } from "./supabase.js";
@@ -41,8 +40,12 @@ export const SYSTEM_CALLS_PER_MONTH: Record<SystemSubject, number> = {
   "college-features": 1500,
 };
 
-/** `role` only selects the daily limits: a student's are lower than a counselor's (AI_STUDENT_DAILY_*). Unset means the counselor's. */
-export type BudgetSubject = { userId: string; role?: "student" | "counselor" } | { system: SystemSubject };
+/**
+ * `role` only selects the daily limits: a student's are lower than a counselor's (AI_STUDENT_DAILY_*). Unset means the
+ * counselor's. `agentFor` is a nightly agent working for that counselor (lib/agents/): it has its own spend line
+ * (`user:<id>:agent`) and never touches the allowance the counselor uses in the day.
+ */
+export type BudgetSubject = { userId: string; role?: "student" | "counselor" } | { agentFor: string; dailyUsd: number } | { system: SystemSubject };
 
 /**
  * The budget subject of a signed-in caller's model call. Every request-driven call picks its subject here, so a
@@ -107,7 +110,9 @@ const pausedError = (now: Date) => new HttpError(429, `AI features are paused fo
 const dayOf = (now: Date) => now.toISOString().slice(0, 10);
 const monthOf = (now: Date) => `${now.toISOString().slice(0, 7)}-01`;
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
-const subjectKey = (s: BudgetSubject) => ("userId" in s ? `user:${s.userId}` : `system:${s.system}`);
+const subjectKey = (s: BudgetSubject) => ("userId" in s ? `user:${s.userId}` : "agentFor" in s ? `user:${s.agentFor}:agent` : `system:${s.system}`);
+/** The code on a refusal at an agent's own nightly cap, so its run can say it was cut short. */
+export const AGENT_CAP_CODE = "agent_budget_spent";
 
 function caps() {
   return {
@@ -157,6 +162,14 @@ function rpcBackend(): BudgetBackend | null {
 
 let backendOverride: BudgetBackend | null = null;
 let alertOverride: ((a: CeilingAlert) => Promise<void>) | null = null;
+/**
+ * The ceiling email's sender (lib/ceilingEmail.ts), handed over when the app starts. Kept out of this file's imports
+ * on purpose: the nightly agents use the gate, and nothing they import may reach code that sends (lib/agents/).
+ */
+let ceilingSender: ((a: CeilingAlert, log: BudgetLog) => Promise<void>) | null = null;
+export function setCeilingSender(fn: ((a: CeilingAlert, log: BudgetLog) => Promise<void>) | null): void {
+  ceilingSender = fn;
+}
 let productionOverride: boolean | null = null;
 
 let ready = false;
@@ -234,6 +247,9 @@ function linesFor(subject: BudgetSubject, est: CallEstimate, t: PriceTable, now:
     const key = subjectKey(subject);
     return [{ subject: key, metric: "calls", period: "month", period_start: month, amount: 1, limit: SYSTEM_CALLS_PER_MONTH[subject.system] }, company];
   }
+  if ("agentFor" in subject) {
+    return [{ subject: subjectKey(subject), metric: "spend_usd", period: "day", period_start: day, amount: spend, limit: subject.dailyUsd }, company];
+  }
   const user = subjectKey(subject);
   const daily = dailyLimits(subject);
   const input = round6(weightedInput(t, est.model, { input: est.promptTokens, output: 0, cacheRead: 0, cacheWrite: 0 }));
@@ -248,6 +264,7 @@ function linesFor(subject: BudgetSubject, est: CallEstimate, t: PriceTable, now:
 
 function refusalFor(r: { subject: string; metric: string }, now: Date): HttpError {
   if (r.subject === "company") return pausedError(now);
+  if (r.subject.endsWith(":agent")) return new HttpError(429, "Tonight's AI limit was reached.", AGENT_CAP_CODE);
   if (r.subject.startsWith("system:")) return new HttpError(429, SYSTEM_SPENT);
   if (r.metric === "calls" || r.metric === "spend_usd") return dailyError(now);
   return new HttpError(429, MONTHLY);
@@ -259,10 +276,16 @@ function alertOnce(pct: CeilingAlert["pct"], day: string, spend: number | (() =>
   if (alerted.has(memo)) return;
   alerted.add(memo);
   const ceilingUsd = caps().ceiling;
+  const sender = ceilingSender;
+  const send = alertOverride ?? (sender ? (a: CeilingAlert) => sender(a, log) : null);
+  if (!send) {
+    // A script, not the API: say so and leave the day's one email for the API to claim.
+    log.error({ pct }, "AI ceiling email not sent: no sender in this process");
+    return;
+  }
   void (async () => {
     if (!(await consumeRateLimit(`ai-ceiling:${day}:${pct}`, 1, 172_800))) return;
     const spendUsd = typeof spend === "number" ? spend : await spend().catch(() => ceilingUsd);
-    const send = alertOverride ?? ((a: CeilingAlert) => sendCeilingEmail(a, log));
     await send({ pct, day, spendUsd, ceilingUsd });
   })().catch((err) => log.error({ err: err instanceof Error ? err.message : String(err), pct }, "AI ceiling email not sent"));
 }
@@ -280,7 +303,7 @@ function memoryReserve(subject: BudgetSubject, est: CallEstimate, now: Date): Ho
   const key = subjectKey(subject);
   const calls = `${key}|calls|${dayOf(now)}`;
   const output = `${key}|output|${monthOf(now)}`;
-  const callLimit = "system" in subject ? SYSTEM_CALLS_PER_MONTH[subject.system] : dailyLimits(subject).calls;
+  const callLimit = "agentFor" in subject ? Infinity : "system" in subject ? SYSTEM_CALLS_PER_MONTH[subject.system] : dailyLimits(subject).calls;
   if ((memory.get(calls) ?? 0) + 1 > callLimit) throw "system" in subject ? new HttpError(429, SYSTEM_SPENT) : dailyError(now);
   if ((memory.get(output) ?? 0) + est.maxOutputTokens > c.output) throw new HttpError(429, MONTHLY);
   memory.set(calls, (memory.get(calls) ?? 0) + 1);
@@ -428,6 +451,17 @@ export function usageAfterError(err: unknown, o: { signal?: AbortSignal; started
   return err instanceof Anthropic.APIError && !(err instanceof Anthropic.APIUserAbortError) ? "unused" : null;
 }
 
+/** What a call's tokens cost at today's price table, in USD; null when prices can't be read (never a made-up 0). */
+export async function usageUsd(model: string, usage: { input: number; output: number }, log: BudgetLog): Promise<number | null> {
+  const b = backend();
+  if (!b) return null;
+  try {
+    return round6(spendUsd(await priceTable(b, log), model, { ...usage, cacheRead: 0, cacheWrite: 0 }));
+  } catch {
+    return null;
+  }
+}
+
 // ---- Status, account deletion, estimates ----
 
 /** "enforced", "fallback" (the migration isn't in, or development without a service key), or "unavailable" (every AI call is refused). */
@@ -473,50 +507,4 @@ export function estimatePromptTokens(p: { system?: unknown; tools?: unknown; mes
     return value;
   });
   return Math.ceil(json.length / 3) + fileTokens(files);
-}
-
-// ---- The ceiling email ----
-
-async function sendCeilingEmail(a: CeilingAlert, log: BudgetLog): Promise<void> {
-  const svc = serviceClient();
-  let top: { subject: string; amount: number; role: string }[] = [];
-  let modules: [string, number][] = [];
-  if (svc) {
-    const { data: rows } = await svc.rpc("ai_budget_top", { p_period_start: a.day, p_limit: 5 });
-    const list = ((rows ?? []) as { subject: string; amount: number }[]).map((r) => ({ subject: r.subject, amount: Number(r.amount) }));
-    const ids = list.map((r) => r.subject).filter((s) => s.startsWith("user:")).map((s) => s.slice(5));
-    const { data: profiles } = ids.length ? await svc.from("profiles").select("id, role").in("id", ids) : { data: [] };
-    const roleOf = new Map(((profiles ?? []) as { id: string; role: string | null }[]).map((p) => [p.id, p.role ?? "unknown"]));
-    top = list.map((r) => ({ ...r, role: r.subject.startsWith("user:") ? roleOf.get(r.subject.slice(5)) ?? "unknown" : "system" }));
-    // PostgREST answers at most 1,000 rows, so this counts today's latest 1,000 calls (and says so).
-    const { data: runs } = await svc.from("ai_runs").select("module").gte("created_at", `${a.day}T00:00:00Z`).order("created_at", { ascending: false }).limit(1_000);
-    const counts = new Map<string, number>();
-    for (const r of (runs ?? []) as { module: string }[]) counts.set(r.module, (counts.get(r.module) ?? 0) + 1);
-    modules = [...counts.entries()].sort((x, y) => y[1] - x[1]).slice(0, 5);
-  }
-  const headline =
-    a.pct === 100
-      ? `AI is paused for the rest of ${a.day} (UTC): estimated spend reached the $${a.ceilingUsd} daily ceiling.`
-      : `Estimated AI spend reached ${a.pct}% of the $${a.ceilingUsd} daily ceiling on ${a.day} (UTC).`;
-  const lines = [
-    headline,
-    `Spend so far today: $${a.spendUsd.toFixed(2)}.`,
-    "",
-    "Top subjects by estimated spend (profile ids, no names):",
-    ...(top.length ? top.map((t) => `- ${t.subject} (${t.role}): $${t.amount.toFixed(2)}`) : ["- none recorded"]),
-    "",
-    "Top modules among today's latest 1,000 calls:",
-    ...(modules.length ? modules.map(([m, n]) => `- ${m}: ${n}`) : ["- none recorded"]),
-  ];
-  const sent = await sendEmail({
-    to: env.COMPANY_CONTACT_EMAIL,
-    recipient_kind: "counselor",
-    logger: log,
-    subject: a.pct === 100 ? `AI paused: daily ceiling reached (${a.day})` : `AI spend at ${a.pct}% of the daily ceiling (${a.day})`,
-    text: lines.join("\n"),
-    html: lines.map((l) => (l ? `<p style="margin:0 0 6px;">${escapeHtml(l)}</p>` : "<br>")).join(""),
-    template: `ai-ceiling-${a.pct}`,
-    idempotencyKey: `ai-ceiling:${a.day}:${a.pct}`,
-  });
-  if (!sent.sent) log.error({ pct: a.pct, err: sent.error }, "AI ceiling email not sent");
 }

@@ -8,7 +8,7 @@
  * school only ("Personal statement", "Boston University supplement"). The student is named by first name only.
  */
 
-import { localDate } from "./studentReminders.js";
+import { localDate } from "./localDate.js";
 import { firstNameOf, settingsFor, type SettingsRow } from "./inactivity.js";
 
 /** The zone a counselor's week is counted in when their profile has none (or an unknown one). */

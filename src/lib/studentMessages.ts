@@ -422,6 +422,8 @@ export async function deliverMessage(
         text: brandedText(template),
         replyTo,
         fromName: counselorName,
+        // One message, one person, one email: a row sent again (after a crash or a timeout) is answered from the first.
+        idempotencyKey: `student-message:${row.id}:${r.id}`,
       });
       attempts.push({
         recipient: r.name,
@@ -786,14 +788,18 @@ export const dispatchCapKey = (counselorId: string): string => `communication:di
 export async function dispatchDueMessages(
   svc: SupabaseClient,
   logger: Log,
-  max = 200
+  max = 200,
+  /** Only this message: an approved agent draft going out in the Consultant's own click (lib/agents/followUpSend.ts). */
+  onlyId?: string
 ): Promise<{ sent: number; queued: number; failed: number; held: number }> {
   const now = new Date();
-  const { data, error } = await svc
+  let due = svc
     .from("student_messages")
     .select("*")
     .eq("status", "scheduled")
-    .lte("scheduled_for", now.toISOString())
+    .lte("scheduled_for", now.toISOString());
+  if (onlyId) due = due.eq("id", onlyId);
+  const { data, error } = await due
     .order("scheduled_for", { ascending: true })
     .limit(max);
   if (error) throw fromPostgrest(error);
