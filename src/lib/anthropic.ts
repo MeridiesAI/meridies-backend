@@ -272,7 +272,9 @@ export type AiModule =
   // A college's disability services and learning support, read off its own pages (lib/collegeAccessibility.ts); 20261127000003.
   | "college-accessibility"
   // Estimate with AI on the stat polygon (routes/ai.ts, lib/polygonEstimate.ts); 20261125000002.
-  | "polygon-estimate";
+  | "polygon-estimate"
+  // The Follow-up agent's nightly drafts (lib/agents/followUpWriter.ts); 20270101010000.
+  | "agent-follow-up";
 
 /**
  * A file the model reads directly: a PDF as a document block, an image as an
@@ -357,12 +359,13 @@ export async function runStructured<T>(opts: RunOptions<T>): Promise<T> {
  * does NOT check the practice's Data & privacy switches, because there is no
  * signed-in caller to read them for. The caller must have decided that already
  * (`studentPracticeSettings`, failing closed) before it spends anything.
+ * `budget`: whose allowance it spends when that isn't the actor's own (a nightly agent's, lib/agents/).
  */
 export async function runStructuredUnattended<T>(
-  opts: Omit<RunOptions<T>, "request"> & { actorId: string; log: CallContext["log"] }
+  opts: Omit<RunOptions<T>, "request"> & { actorId: string; log: CallContext["log"]; budget?: BudgetSubject }
 ): Promise<T> {
-  const { actorId, log, ...rest } = opts;
-  return structuredCall(rest, { actorId, log });
+  const { actorId, log, budget, ...rest } = opts;
+  return structuredCall(rest, { actorId, subject: budget, log });
 }
 
 /**
@@ -490,7 +493,9 @@ async function structuredCall<T>(opts: Omit<RunOptions<T>, "request">, ctx: Call
     // Log server-side; hand the client something safe with no key hints.
     ctx.log.error({ module, err }, "AI call failed");
     if (err && typeof err === "object" && "statusCode" in err) throw err;
-    throw unavailable("The AI service is unavailable right now. Try again shortly.");
+    // `cause` stays on the server (the error handler sends the message and code only); a job reads it to know a refused
+    // key, which no retry will fix, from a busy moment.
+    throw Object.assign(unavailable("The AI service is unavailable right now. Try again shortly."), { cause: err });
   } finally {
     await settle(hold, used, ctx.log);
   }

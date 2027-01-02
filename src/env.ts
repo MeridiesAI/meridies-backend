@@ -48,6 +48,12 @@ const envSchema = z.object({
   AGREEMENTS_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
   // The student/consultant link to Meridies Match (routes/matchLinks.ts). Off unless "true".
   MATCH_LINK_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
+  // Agents (lib/agents/, routes/agents.ts): the nightly Follow-up agent and the app's Agents page. Off unless "true":
+  // nothing runs, GET /agents says available: false and every other /agents route is a 404. On, only Consultants in
+  // agent_access have it.
+  AGENTS_ENABLED: blankIsUnset(z.enum(["true", "false"]).default("false")),
+  // The most AI money one Consultant's agents may spend in a day (UTC), in dollars. At it the night's run stops and says so.
+  AGENT_NIGHTLY_USD: blankIsUnset(z.coerce.number().positive().max(20).default(0.25)),
   // List-match scoring (lib/listMatch.ts, lib/listMatchLoad.ts): Build College Lists ranks each band by match score
   // instead of odds alone, and the server loads the embedding model at boot. Off unless "true"; off, the list
   // builder's answer is byte for byte what it was.

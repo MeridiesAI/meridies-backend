@@ -466,6 +466,8 @@ const HANDLED = new Set([
 const STAYS = new Set([
   "ai_conversations.owner_id", "axis_actions.owner_id", "notifications.recipient_id", "kpi_completions.counselor_id",
   "messaging_routes.counselor_id", "inbound_messages.counselor_id", "family_consent_requests.counselor_id", "match_student_links.counselor_id",
+  // A move takes the unsent draft back and blanks it (trigger profiles_withdraw_agent_drafts, 20270101010000).
+  "agent_drafts.counselor_id",
 ]);
 const fks = (await sql(`
   select c.conrelid::regclass::text || '.' || a.attname

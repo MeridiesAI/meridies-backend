@@ -21,6 +21,8 @@
  * and every 10-15 minutes, the scheduled invoices that are due (lib/invoiceDispatch.ts), and hourly, invoice reminders:
  *     "$API_URL/internal/invoice-drafts/dispatch"
  *     "$API_URL/internal/invoice-reminders/dispatch"
+ * and hourly, the Follow-up agent's night (off unless AGENTS_ENABLED=true; writes drafts, never sends):
+ *     "$API_URL/internal/agents/follow-up/run"
  * and, per college, cited catalog proposals from the school's own pages (body {"collegeId"} or {"unitid"}):
  *     "$API_URL/internal/catalog/propose"
  */
@@ -40,6 +42,7 @@ import { dispatchDueInvoiceDrafts, dispatchInvoiceReminders } from "../lib/invoi
 import { isResultsNotApplied } from "../lib/resultsAvailability.js";
 import { recoverExtractions } from "../lib/documentExtraction.js";
 import { runImportSweep } from "../lib/imports/jobs.js";
+import { startFollowUpNight } from "../lib/agents/followUpStart.js";
 import { startEventsDiscovery } from "../lib/eventsDiscovery.js";
 import { startLinkCheck } from "../lib/ingest/linkCheck.js";
 import { serviceClient } from "../lib/supabase.js";
@@ -336,6 +339,26 @@ export default async function internalRoutes(app: FastifyInstance) {
               : "Event discovery could not take its lease";
         return reply.code(503).send({ started: false, reason });
       }
+      return reply.code(202).send({ started: true });
+    }
+  );
+
+  /**
+   * Hourly: the Follow-up agent, for each allowed Consultant with it on where it is the middle of the night (2 to 5 AM)
+   * and tonight isn't done. Writes drafts only. It can take minutes, so it runs on after a 202; agent_runs says how
+   * it went. `?wait=1` answers when it is finished (a check by hand, and the tests).
+   */
+  app.post(
+    "/agents/follow-up/run",
+    { preHandler: [cronGate], errorHandler: cronErrorHandler, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const r = startFollowUpNight(request.log);
+      if (!r) return reply.code(200).send({ started: false, reason: "AGENTS_ENABLED is off" });
+      if ((request.query as { wait?: string } | undefined)?.wait === "1") {
+        const tally = await r;
+        return reply.code(tally.reason === "locked" ? 409 : tally.ran ? 200 : 503).send(tally);
+      }
+      void r.catch(() => undefined);
       return reply.code(202).send({ started: true });
     }
   );

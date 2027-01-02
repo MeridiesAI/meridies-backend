@@ -68,6 +68,7 @@ import {
   type ComposerStudent,
   type MessageRow,
 } from "../lib/studentMessages.js";
+import { recoverAgentMessages } from "../lib/agents/followUpSend.js";
 import { dispatchParentAlerts } from "../lib/parentAlertDispatch.js";
 import { cronErrorHandler, cronGate } from "../lib/cronGuard.js";
 import { sendStudentReminders } from "../lib/studentReminders.js";
@@ -787,6 +788,9 @@ export default async function communicationRoutes(app: FastifyInstance) {
       const svc = serviceClient();
       if (!svc) return reply.code(503).send({ ran: false, reason: "Scheduled sends need the service role key" });
       try {
+        // A message from an agent's draft whose send was cut off (a crash between claiming it and sending it) is put
+        // back first, so this run sends it, once. Never fails the dispatch.
+        await recoverAgentMessages(svc, request.log).catch((err: unknown) => request.log.error({ err }, "agent message recovery failed"));
         const tally = await dispatchDueMessages(svc, request.log);
         await beat("message-dispatch", true, undefined, request.log);
         // Parent alerts the escalation sweep or quiet hours left for later. Only

@@ -74,6 +74,8 @@ const SUMMARY_MODULES: ReadonlySet<AiModule> = new Set<AiModule>([
   "polygon-estimate",
   // A college's disability services page summarized for the Consultant (lib/collegeAccessibility.ts).
   "college-accessibility",
+  // The Follow-up agent writes to a student or family from their record (lib/agents/).
+  "agent-follow-up",
 ]);
 
 /**
