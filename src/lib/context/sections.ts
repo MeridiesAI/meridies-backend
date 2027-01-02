@@ -27,6 +27,7 @@ import type { ContextUsage, StudentContext } from "./types.js";
 import { plainGradYear, plainName } from "./identity.js";
 import { researchTaskIds } from "../research/origin.js";
 import { anyLong } from "./freeText.js";
+import { stampIn } from "../axis/tz.js";
 
 type Row = Record<string, unknown>;
 type Omitted = ContextUsage["omitted"][number];
@@ -35,6 +36,8 @@ export type LoaderOptions = {
   practiceReadsDocuments: boolean;
   /** Only what a counselor wrote: the profile's name and class year, the counselor's own tasks. */
   trustedOnly?: boolean;
+  /** The counselor's timezone: a meeting's time is written as their clock reads it, never in UTC. */
+  zone?: string;
   /** Puts back the columns no client reads (the list's `fit`, lib/fitColumns.ts); without it they stay null. */
   fill?: HiddenFiller;
 };
@@ -267,13 +270,13 @@ const meetingNotes: Loader = async (db, studentId) => {
   };
 };
 
-const upcomingMeetings: Loader = async (db, studentId) => {
+const upcomingMeetings: Loader = async (db, studentId, opts) => {
   const rows = await many(db.from("meetings")
     .select(columns("meetings", ["title", "starts_at", "status", "agenda"]))
     .eq("student_id", studentId).gte("starts_at", new Date().toISOString()).neq("status", "cancelled")
     .order("starts_at").limit(8));
   return textSection("upcomingMeetings", "Upcoming meetings", "upcoming-meetings",
-    rows.map((m) => compact([str(m.starts_at), str(m.title), kv("status", m.status), kv("agenda", m.agenda)]).join("; ")), false);
+    rows.map((m) => compact([stampIn(opts.zone, m.starts_at), str(m.title), kv("status", m.status), kv("agenda", m.agenda)]).join("; ")), false);
 };
 
 const deadlines: Loader = async (db, studentId) => {

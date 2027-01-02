@@ -23,13 +23,13 @@
  * student, asks.
  *
  * The meetings routes take UTC times only; an op accepts any ISO time with an
- * offset and sends it as UTC. Cards show a time as the model wrote it, with
- * its offset (and the UTC time beside it), so it is never a bare clock time.
+ * offset and sends it as UTC. Cards show the time in the counselor's own zone,
+ * with the zone's name, whatever offset the model wrote.
  */
 import { z } from "zod";
 import { BUILTIN_TYPES, isTimeZone } from "../../../calendarFeed.js";
 import { op, type OpGroup, type UndoStep } from "../types.js";
-import { DEFAULT_ZONE, daysFromToday } from "../../tz.js";
+import { DEFAULT_ZONE, daysFromToday, stampIn } from "../../tz.js";
 import { asArray, asRecord, changeLines, dayLabel, defined, idOf, isoDateTime, listReply, plainText, qs, seg, str, untrusted, uuid } from "../util.js";
 
 type Get = { get<T>(url: string): Promise<T | null>; zone?: string };
@@ -39,44 +39,6 @@ type Row = Record<string, unknown>;
 
 /** Any ISO time, as the UTC form the meetings routes accept (they refuse an offset). */
 const utc = (iso: string): string => new Date(iso).toISOString();
-
-const ISO_PARTS = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i;
-
-/** The offset in minutes east of UTC an ISO string was written in, or null for Z / none. */
-function offsetMinutes(iso: string): number | null {
-  const m = ISO_PARTS.exec(iso);
-  if (!m?.[3] || m[3].toUpperCase() === "Z") return null;
-  const [, sign, hh, mm] = /^([+-])(\d{2}):?(\d{2})$/.exec(m[3])!;
-  const n = Number(hh) * 60 + Number(mm);
-  return n === 0 ? null : sign === "-" ? -n : n;
-}
-
-/** "Nov 3, 2026 at 16:00 UTC-05:00", read off the ISO string as written. */
-function whenLabel(iso: unknown): string {
-  const s = str(iso);
-  if (!s) return "";
-  const m = ISO_PARTS.exec(s);
-  if (!m) return plainText(s, 40);
-  const off = offsetMinutes(s);
-  const zone = off === null ? "UTC" : `UTC${m[3]!.length === 5 ? `${m[3]!.slice(0, 3)}:${m[3]!.slice(3)}` : m[3]}`;
-  return `${dayLabel(m[1])} at ${m[2]} ${zone}`;
-}
-
-/** The same instant written in the offset `like` was written in (so an old and a new time read alike). */
-function sameOffset(iso: unknown, like: string): string {
-  const s = str(iso);
-  if (!s || Number.isNaN(Date.parse(s))) return "";
-  const off = offsetMinutes(like);
-  if (off === null) return whenLabel(new Date(s).toISOString());
-  const local = new Date(Date.parse(s) + off * 60_000).toISOString().slice(0, 16);
-  const abs = Math.abs(off);
-  return whenLabel(`${local}${off < 0 ? "-" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`);
-}
-
-/** The card's full form: as written, plus the UTC time when it was written with an offset. */
-function whenDetail(iso: string): string {
-  return offsetMinutes(iso) === null ? whenLabel(iso) : `${whenLabel(iso)} (${whenLabel(utc(iso))})`;
-}
 
 /** The update that puts back exactly the keys `i` changed, or null when the old values don't pass the op's own input. */
 function restore(
@@ -160,10 +122,10 @@ const meetingBody = (i: MeetingInput) =>
     meetingNoteId: i.meeting_note_id,
   });
 
-function meetingDetails(i: MeetingInput & { attendee_ids?: string[] }, h: { studentName(id: string): string }): string[] {
+function meetingDetails(i: MeetingInput & { attendee_ids?: string[] }, h: { studentName(id: string): string; zone?: string }): string[] {
   const lines: string[] = [];
-  if (typeof i.starts_at === "string") lines.push(`Starts: ${whenDetail(i.starts_at)}`);
-  if (i.ends_at !== undefined) lines.push(`Ends: ${typeof i.ends_at === "string" ? whenDetail(i.ends_at) : "cleared"}`);
+  if (typeof i.starts_at === "string") lines.push(`Starts: ${stampIn(h.zone, i.starts_at)}`);
+  if (i.ends_at !== undefined) lines.push(`Ends: ${typeof i.ends_at === "string" ? stampIn(h.zone, i.ends_at) : "cleared"}`);
   const { attendee_ids, ...rest } = i;
   lines.push(...changeLines(rest, MEETING_LABELS));
   if (attendee_ids) lines.push(`Students invited: ${attendee_ids.map((id) => h.studentName(id)).join(", ") || "only the student it's for"}`);
@@ -194,8 +156,8 @@ async function findMeeting(h: Get, id: string): Promise<Meeting | null> {
   return m.id ? (m as Meeting) : null;
 }
 
-const meetingLabel = (m: Meeting | null) =>
-  m ? `"${plainText(m.title, 80)}"${m.startsAt ? ` (${whenLabel(m.startsAt)})` : ""}` : "a meeting";
+const meetingLabel = (m: Meeting | null, zone?: string) =>
+  m ? `"${plainText(m.title, 80)}"${m.startsAt ? ` (${stampIn(zone, m.startsAt)})` : ""}` : "a meeting";
 
 const meetingUpdateInput = z
   .object({
@@ -246,12 +208,12 @@ export const meetings: OpGroup = {
           limit: i.limit,
         })}`,
       }),
-      reply: (body) =>
+      reply: (body, _i, zone) =>
         listReply(
           asArray(body),
           (m) => {
             const others = Array.isArray(m.attendeeIds) ? m.attendeeIds.length : 1;
-            return `id ${str(m.id)}: ${utcOrNull(m.startsAt) ?? "no time"} [${str(m.status)}, ${str(m.mode)}${m.calendarProvider ? ", on the connected calendar" : ""}${m.sendInvites === true ? ", invites on" : ""}] ${untrusted(m.title)} · student ${str(m.studentId)}${others > 1 ? ` (+${others - 1} more invited)` : ""}`;
+            return `id ${str(m.id)}: ${utcOrNull(m.startsAt) ? `${stampIn(zone, m.startsAt)} (${utcOrNull(m.startsAt)})` : "no time"} [${str(m.status)}, ${str(m.mode)}${m.calendarProvider ? ", on the connected calendar" : ""}${m.sendInvites === true ? ", invites on" : ""}] ${untrusted(m.title)} · student ${str(m.studentId)}${others > 1 ? ` (+${others - 1} more invited)` : ""}`;
           },
           "No meetings."
         ),
@@ -285,7 +247,7 @@ export const meetings: OpGroup = {
       request: (i) => ({ method: "POST", url: "/meetings", body: { studentId: i.student_id, ...meetingBody(i) } }),
       describe: (i, h) => {
         const others = (i.attendee_ids ?? []).filter((id) => id !== i.student_id).length;
-        return `Book "${plainText(i.title, 80)}" with ${h.studentName(i.student_id)}${others ? ` and ${others} more` : ""} on ${whenDetail(i.starts_at)}`;
+        return `Book "${plainText(i.title, 80)}" with ${h.studentName(i.student_id)}${others ? ` and ${others} more` : ""} on ${stampIn(h.zone, i.starts_at)}`;
       },
       details: (i, h) => {
         const { title: _title, starts_at: _starts, student_id: _student, ...rest } = i;
@@ -323,11 +285,11 @@ export const meetings: OpGroup = {
       describe: async (i, h) => {
         const m = await findMeeting(h, i.meeting_id);
         const who = m?.studentId ? ` with ${h.studentName(m.studentId)}` : "";
-        if (i.status === "cancelled") return `Cancel ${meetingLabel(m)}${who}`;
-        if (i.starts_at) return `Move ${m ? `"${plainText(m.title, 80)}"${m.startsAt ? ` (${sameOffset(m.startsAt, i.starts_at)})` : ""}` : "a meeting"}${who} to ${whenDetail(i.starts_at)}`;
-        if (i.status && Object.keys(i).length === 2) return `Mark ${meetingLabel(m)}${who} as ${i.status}`;
-        if (i.attendee_ids && Object.keys(i).length === 2) return `Change who's invited to ${meetingLabel(m)}${who}`;
-        return `Update ${meetingLabel(m)}${who}`;
+        if (i.status === "cancelled") return `Cancel ${meetingLabel(m, h.zone)}${who}`;
+        if (i.starts_at) return `Move ${m ? `"${plainText(m.title, 80)}"${m.startsAt ? ` (${stampIn(h.zone, m.startsAt)})` : ""}` : "a meeting"}${who} to ${stampIn(h.zone, i.starts_at)}`;
+        if (i.status && Object.keys(i).length === 2) return `Mark ${meetingLabel(m, h.zone)}${who} as ${i.status}`;
+        if (i.attendee_ids && Object.keys(i).length === 2) return `Change who's invited to ${meetingLabel(m, h.zone)}${who}`;
+        return `Update ${meetingLabel(m, h.zone)}${who}`;
       },
       details: (i, h) => meetingDetails(i, h),
       warning: "On a meeting booked on your Google or Outlook calendar (or as a Zoom meeting), cancelling or changing the mode removes that event. Students added to the meeting see it, its title and agenda. Emailed invites go to every invitee.",
@@ -372,7 +334,7 @@ export const meetings: OpGroup = {
       request: (i) => ({ method: "DELETE", url: `/meetings/${seg(i.meeting_id)}` }),
       describe: async (i, h) => {
         const m = await findMeeting(h, i.meeting_id);
-        return `Delete ${meetingLabel(m)}${m?.studentId ? ` with ${h.studentName(m.studentId)}` : ""}`;
+        return `Delete ${meetingLabel(m, h.zone)}${m?.studentId ? ` with ${h.studentName(m.studentId)}` : ""}`;
       },
       warning: "The meeting is deleted, not cancelled, along with any event on your connected calendar. Invitees with an emailed invite get a cancellation.",
     }),
@@ -386,7 +348,7 @@ export const meetings: OpGroup = {
       request: (i) => ({ method: i.sent ? "POST" : "DELETE", url: `/meetings/${seg(i.meeting_id)}/notes-sent` }),
       describe: async (i, h) => {
         const m = await findMeeting(h, i.meeting_id);
-        return `${i.sent ? "Mark notes sent for" : "Clear notes sent on"} ${meetingLabel(m)}${m?.studentId ? ` with ${h.studentName(m.studentId)}` : ""}`;
+        return `${i.sent ? "Mark notes sent for" : "Clear notes sent on"} ${meetingLabel(m, h.zone)}${m?.studentId ? ` with ${h.studentName(m.studentId)}` : ""}`;
       },
       undo: (i) => ({ op: "meetings.mark_notes_sent", input: { meeting_id: i.meeting_id, sent: !i.sent } }),
     }),
@@ -471,7 +433,7 @@ async function findPracticeEvent(h: Get, id: string): Promise<PracticeEvent | nu
 const eventLabel = (e: PracticeEvent | null) => (e ? `"${plainText(e.title, 80)}" (${dayLabel(e.onDate)})` : "a calendar event");
 
 async function feedItemLabel(h: Get, kind: string, ref: string): Promise<string> {
-  if (kind === "meeting") return `meeting ${meetingLabel(await findMeeting(h, ref))}`;
+  if (kind === "meeting") return `meeting ${meetingLabel(await findMeeting(h, ref), h.zone)}`;
   if (kind === "milestone") return eventLabel(await findPracticeEvent(h, ref));
   if (kind === "deadline") {
     const d = asArray(await h.get<unknown[]>("/deadlines?includeDone=true")).find((r) => r.id === ref);
@@ -550,8 +512,8 @@ const practiceUpdateInput = z
 
 async function practiceDetails(i: Row, h: Get & { studentName(id: string | null | undefined): string }): Promise<string[]> {
   const lines = changeLines(defined(i), PRACTICE_LABELS);
-  if (i.starts_at !== undefined) lines.push(`Starts: ${typeof i.starts_at === "string" ? whenDetail(i.starts_at) : "cleared (all day)"}`);
-  if (i.ends_at !== undefined) lines.push(`Ends: ${typeof i.ends_at === "string" ? whenDetail(i.ends_at) : "cleared"}`);
+  if (i.starts_at !== undefined) lines.push(`Starts: ${typeof i.starts_at === "string" ? stampIn(h.zone, i.starts_at) : "cleared (all day)"}`);
+  if (i.ends_at !== undefined) lines.push(`Ends: ${typeof i.ends_at === "string" ? stampIn(h.zone, i.ends_at) : "cleared"}`);
   if (i.student_id !== undefined) lines.push(`Student: ${i.student_id === null ? "none (practice-wide)" : h.studentName(str(i.student_id))}`);
   if (i.type_id !== undefined) lines.push(`Event type: ${i.type_id === null ? "none" : await typeLabel(h, String(i.type_id))}`);
   return lines;
@@ -587,7 +549,7 @@ export const calendar: OpGroup = {
           includeCancelled: i.include_cancelled ? "true" : undefined,
         })}`,
       }),
-      reply: (body) =>
+      reply: (body, _i, zone) =>
         listReply(
           asArray(asRecord(body).items),
           (e) => {
@@ -600,7 +562,7 @@ export const calendar: OpGroup = {
               e.taskId && e.taskId !== e.ref ? `task ${str(e.taskId)}` : null,
             ].filter(Boolean);
             const at = e.allDay ? null : utcOrNull(e.startsAt);
-            const time = at ? ` ${at}` : "";
+            const time = at ? ` ${stampIn(zone, at)} (${at})` : "";
             return `id ${str(e.ref)}: ${str(e.date)}${time} [${flags.join(", ")}] ${untrusted(e.title)}${e.school ? ` · ${untrusted(e.school)}` : ""}${e.studentId ? ` · student ${str(e.studentId)}` : " · practice-wide"}`;
           },
           "Nothing on the calendar in that window.",

@@ -370,7 +370,7 @@ export async function runRead(ctx: OpContext, name: string, raw: unknown): Promi
   if (call.method !== "GET") return { content: `${name} isn't a lookup AxIS can run.`, isError: true, fresh: false };
   const res = await dispatch(ctx.request, call);
   if (res.status >= 400) return { content: failureMessage(res), isError: true, fresh: false };
-  const content = def.reply ? (safelySync(() => def.reply!(res.body, input)) ?? "That lookup's answer couldn't be read.") : "Done.";
+  const content = def.reply ? (safelySync(() => def.reply!(res.body, input, counselorZone(ctx.request))) ?? "That lookup's answer couldn't be read.") : "Done.";
   // Declared outside: under the free-text rule it flags only when the reply holds free text (a document, a
   // value over 80 characters), judged on the blocks it actually shows the model.
   const blocks = readsOutside(def, res.body) ? freeBlocks(content) : [];
@@ -491,7 +491,7 @@ export async function runWrite(ctx: OpContext, name: string, raw: unknown, opts:
   if (!ctx.signal.aborted) {
     ctx.onOperation({ id: rec.id ?? `local-${randomUUID()}`, type: "operation", studentId, payload: show("executed", !!(undo && rec.id)) });
   }
-  const extra = (def.reply ? safelySync(() => def.reply!(res.body, input)) : null) ?? defaultReply(res.body, call.method);
+  const extra = (def.reply ? safelySync(() => def.reply!(res.body, input, counselorZone(ctx.request))) : null) ?? defaultReply(res.body, call.method);
   return { content: `Done: ${wrapUntrusted("action", summary)}.${extra ? ` ${extra}` : ""}`, fresh: true };
 }
 

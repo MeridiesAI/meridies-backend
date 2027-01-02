@@ -9,6 +9,7 @@ import { LOADERS } from "./sections.js";
 import type { ContextUsage, StudentContext } from "./types.js";
 import { attachHidden } from "../fitColumns.js";
 import { serviceClient } from "../supabase.js";
+import { counselorZone } from "../axis/tz.js";
 
 export type { ContextUsage, StudentContext, Feature };
 
@@ -39,6 +40,7 @@ export async function buildStudentContext(
       essayBodies: profile.essayBodies,
       practiceReadsDocuments: settings.autoParseDocuments,
       trustedOnly: opts?.trustedOnly === true,
+      zone: counselorZone(request),
       // A counselor's context (refused to anyone else above): the stored list tags, read by the rows' ids.
       fill: (table, rows) => attachHidden(serviceClient(), table, rows, request.log),
     }))

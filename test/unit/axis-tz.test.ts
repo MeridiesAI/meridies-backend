@@ -13,8 +13,7 @@ import {
   startOfDayIn,
   timeIn,
   validZone,
-  weekdayIn,
-} from "../../src/lib/axis/tz.js";
+  weekdayIn, stampIn } from "../../src/lib/axis/tz.js";
 import type { FastifyRequest } from "fastify";
 
 // 4:30pm Pacific on Wednesday Nov 25 is already Thursday Nov 26 in UTC: the bug this fixes.
@@ -122,4 +121,12 @@ test("CORS lets the app send the X-Timezone header to AxIS", async () => {
   } finally {
     await app.close();
   }
+});
+
+test("a card's time is the counselor's clock with its zone, whatever offset it was written with", () => {
+  assert.equal(stampIn("America/New_York", "2027-01-06T21:00:00Z"), "Jan 6, 2027 at 4:00 PM EST");
+  assert.equal(stampIn("America/New_York", "2027-01-06T16:00:00-05:00"), "Jan 6, 2027 at 4:00 PM EST");
+  assert.equal(stampIn("America/Los_Angeles", "2027-07-02T02:30:00Z"), "Jul 1, 2027 at 7:30 PM PDT");
+  assert.equal(stampIn(undefined, "not a time"), "not a time");
+  assert.equal(stampIn("UTC", null), "");
 });

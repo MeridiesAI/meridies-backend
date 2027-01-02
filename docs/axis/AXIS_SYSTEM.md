@@ -95,7 +95,7 @@ Measured intent accuracy: the tuning set scored 45 of 45. A second set scored 25
 | Frame | Example | Source |
 |---|---|---|
 | Caseload risk | "Who's behind this week?" | The ranking in 3.5 |
-| What is due | "What's due this week?", "When is her next deadline?" | Deadlines, open tasks, booked meetings |
+| What is due | "What's due this week?", "When is her next deadline?", "What meetings do I have next week?" | Deadlines, open tasks, booked meetings. A window that starts today also names what is already overdue, and "this week" asked in its last days names the three days after it, each under its own heading. Asked only about meetings, it lists only meetings, each with its clock time in the counselor's zone |
 | A student's facts | "What's Ethan's GPA?", "her SAT?", "intended major" | Academics, profile, personal details |
 | School figures | "Cornell's admit rate", "SAT range at MIT and UCLA" | College Scorecard rows, with data year and a citation |
 | Roster count | "How many students do I have?" | The roster |
@@ -203,6 +203,8 @@ Each figure is:
 A cited sentence also gets a support score: the share of its content words that appear in the passages it cites. Under 0.2 is a weak citation. Each sentence with figures or citations goes to the client as a `grounding` event while the answer is still streaming.
 
 **By model, after the answer.** Only sentences with a missing figure or a weak citation go to Haiku 5.5 at low effort, with the material they should rest on. It rules each one supported, general knowledge, or unsupported. The counselor sees what is still unsupported under the answer. This runs after `done`.
+
+**Looked-up facts.** The after-answer check also reads what this turn's tools returned (`toolTexts` in `engine.ts`), so a fact the model looked up isn't called unsupported.
 
 **Attached files.** A chat's files are read once, after the turn they arrive in, and stored as text (`extractChatFiles` in `attachments.ts`: a PDF's text layer, else a word-for-word transcription, which is also how an image is read). From then on that stored text is evidence like any other: it is in the index while the answer streams, and the after-answer check gets it as material too (each file cut at 12,000 characters, the most the model saw of it). So a chat with a PDF or an image is checked like any other on every later turn. Grounding is off only on a turn where a PDF or an image still goes to the model as a file (`FileBlocks.opaque`): the turn it is attached in (its text isn't stored until after the answer), a turn sent before that reading finished or while it waits to be retried, or a file whose reading failed (which goes as a file every turn, so its chat stays unchecked). Text files are always read back as text.
 
